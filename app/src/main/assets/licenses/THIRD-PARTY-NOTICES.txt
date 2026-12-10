@@ -1,0 +1,8 @@
+电能表速查 2.1 — 开源组件声明
+
+ZXing Core 3.5.3
+Copyright ZXing authors.
+https://github.com/zxing/zxing/tree/zxing-3.5.3
+Apache License 2.0: ZXING-LICENSE.txt / Apache-2.0.txt.
+
+数据库使用 Android 系统内置 SQLite。本版本不集成 SQLCipher、AndroidX SQLite 或 OpenSSL，不执行数据库加密。

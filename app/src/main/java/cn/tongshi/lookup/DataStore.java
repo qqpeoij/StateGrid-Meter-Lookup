@@ -1,0 +1,2053 @@
+package cn.tongshi.lookup;
+
+import android.content.ContentValues;
+import android.content.Context;
+import android.database.Cursor;
+import android.database.sqlite.SQLiteDatabase;
+import android.database.sqlite.SQLiteStatement;
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+import java.io.BufferedInputStream;
+import java.io.BufferedWriter;
+import java.io.ByteArrayInputStream;
+import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.io.OutputStreamWriter;
+import java.io.Writer;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+
+/** Local, offline database. All calls belong on the application's single data worker. */
+public final class DataStore {
+    static final String DATABASE_NAME = "tongshi-local.db";
+    private static final String BUNDLED_SEED_MARKER = "bundledSeed:testing-11-v1";
+    private static final int ID_CHUNK = 400;
+    private static final int MAX_ADVANCED_CONDITIONS = 20;
+    private static final int SUGGEST_CACHE_MAX_COLUMNS = 6;
+    private static final int SUGGEST_CACHE_MAX_DISTINCT = 20000;
+
+    public interface ImportProgress {
+        void onProgress(int importedRows);
+    }
+
+    private final Context context;
+    private SQLiteDatabase db;
+    private boolean ready;
+    private String activeId = "";
+    private String scanProfileDatabaseId;
+    private JSONObject cachedScanProfile;
+    private String advancedCacheKey = "";
+    private final List<Long> advancedCacheIds = new ArrayList<>();
+    private String suggestCacheDatasetId = "";
+    private final Map<Integer, List<FieldValueCount>> suggestCache =
+            new LinkedHashMap<Integer, List<FieldValueCount>>(8, 0.75f, true) {
+                @Override protected boolean removeEldestEntry(Map.Entry<Integer, List<FieldValueCount>> eldest) {
+                    return size() > SUGGEST_CACHE_MAX_COLUMNS;
+                }
+            };
+
+    public DataStore(Context context) { this.context = context.getApplicationContext(); }
+
+    public void ensureSeed() throws IOException, JSONException {
+        if (ready) return;
+        try {
+            openDatabase();
+            migrateLegacy();
+            activeId = meta("activeDataset", "");
+            if (!"1".equals(meta(BUNDLED_SEED_MARKER, ""))) {
+                try (InputStream input = context.getAssets().open("seed.csv")) {
+                    importCsvStream(input, "测试用户数据库11条", false, BUNDLED_SEED_MARKER, null);
+                }
+            } else if (count("SELECT COUNT(*) FROM datasets WHERE id=?", new String[]{activeId}) == 0) {
+                activeId = mostRecentDataset();
+                putMeta("activeDataset", activeId);
+            }
+            ready = true;
+        } catch (IOException | JSONException | RuntimeException error) {
+            closeDatabase();
+            ready = false;
+            throw error;
+        }
+    }
+
+    private void requireReady() {
+        if (ready) return;
+        try { ensureSeed(); }
+        catch (IOException | JSONException error) { throw new IllegalStateException(error.getMessage(), error); }
+    }
+
+    private void openDatabase() throws IOException {
+        if (db != null) return;
+        File path = context.getDatabasePath(DATABASE_NAME);
+        File directory = path.getParentFile();
+        if (!directory.isDirectory() && !directory.mkdirs()) throw new IOException("无法创建应用数据库目录。");
+        db = SQLiteDatabase.openDatabase(path.getPath(), null, SQLiteDatabase.CREATE_IF_NECESSARY,
+                database -> { throw new android.database.sqlite.SQLiteDatabaseCorruptException("数据库校验失败，原文件已保留。"); });
+        db.setForeignKeyConstraintsEnabled(true);
+        db.beginTransaction();
+        try {
+            db.execSQL("CREATE TABLE IF NOT EXISTS datasets(id TEXT PRIMARY KEY,name TEXT NOT NULL,source TEXT NOT NULL,headers TEXT NOT NULL,encoding TEXT NOT NULL,createdAt INTEGER NOT NULL,isDemo INTEGER NOT NULL DEFAULT 0)");
+            db.execSQL("CREATE TABLE IF NOT EXISTS records(id INTEGER PRIMARY KEY AUTOINCREMENT,dataset_id TEXT NOT NULL REFERENCES datasets(id),account TEXT NOT NULL,name TEXT NOT NULL,asset TEXT NOT NULL,area TEXT NOT NULL,phone TEXT NOT NULL DEFAULT '',boxAsset TEXT NOT NULL DEFAULT '',boxRow TEXT NOT NULL DEFAULT '',boxColumn TEXT NOT NULL DEFAULT '',areaCode TEXT NOT NULL DEFAULT '',standardArea TEXT NOT NULL DEFAULT '',address TEXT NOT NULL DEFAULT '',raw TEXT NOT NULL)");
+            db.execSQL("CREATE INDEX IF NOT EXISTS records_account ON records(dataset_id,account COLLATE NOCASE)");
+            db.execSQL("CREATE INDEX IF NOT EXISTS records_name ON records(dataset_id,name COLLATE NOCASE)");
+            db.execSQL("CREATE INDEX IF NOT EXISTS records_asset ON records(dataset_id,asset COLLATE NOCASE)");
+            db.execSQL("CREATE INDEX IF NOT EXISTS records_dataset_id ON records(dataset_id,id)");
+            db.execSQL("CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY,value TEXT NOT NULL)");
+            db.execSQL("CREATE TABLE IF NOT EXISTS history(id INTEGER PRIMARY KEY AUTOINCREMENT,dataset_id TEXT NOT NULL REFERENCES datasets(id),query TEXT NOT NULL,mode TEXT NOT NULL,recordId INTEGER NOT NULL,name TEXT NOT NULL,account TEXT NOT NULL,area TEXT NOT NULL,time INTEGER NOT NULL)");
+            db.execSQL("CREATE INDEX IF NOT EXISTS history_dataset_time ON history(dataset_id,time DESC,id DESC)");
+            db.execSQL("CREATE TABLE IF NOT EXISTS notes(dataset_id TEXT NOT NULL REFERENCES datasets(id),record_id INTEGER NOT NULL,phone TEXT NOT NULL DEFAULT '',remark TEXT NOT NULL DEFAULT '',updatedAt INTEGER NOT NULL,PRIMARY KEY(dataset_id,record_id))");
+            upgradeBoxAssets();
+            upgradeBoxPositions();
+            upgradeLocationFields();
+            db.setVersion(4);
+            db.setTransactionSuccessful();
+        } finally { db.endTransaction(); }
+    }
+
+    private void upgradeBoxAssets() {
+        boolean hasColumn = false;
+        try (Cursor columns = db.rawQuery("PRAGMA table_info(records)", null)) {
+            while (columns.moveToNext()) if ("boxAsset".equals(columns.getString(1))) hasColumn = true;
+        }
+        if (!hasColumn) db.execSQL("ALTER TABLE records ADD COLUMN boxAsset TEXT NOT NULL DEFAULT ''");
+        if (!hasColumn || !"1".equals(meta("boxAssetsBackfilled:v1", ""))) {
+            try (Cursor datasets = db.rawQuery("SELECT id,headers FROM datasets", null);
+                 SQLiteStatement statement = db.compileStatement("UPDATE records SET boxAsset=? WHERE dataset_id=? AND id=?")) {
+                while (datasets.moveToNext()) {
+                    int boxColumn;
+                    try {
+                        JSONArray headers = new JSONArray(datasets.getString(1));
+                        List<String> labels = new ArrayList<>();
+                        for (int i = 0; i < headers.length(); i++) labels.add(headers.optString(i));
+                        boxColumn = CsvParser.findBoxAssetColumn(labels);
+                    } catch (JSONException invalidHeaders) { continue; }
+                    if (boxColumn < 0) continue;
+                    String datasetId = datasets.getString(0);
+                    try (Cursor records = db.rawQuery("SELECT id,raw FROM records WHERE dataset_id=?", new String[]{datasetId})) {
+                        while (records.moveToNext()) {
+                            String box = recoverBoxAsset(records.getString(1), boxColumn);
+                            if (box.isEmpty()) continue;
+                            statement.clearBindings(); statement.bindString(1, box); statement.bindString(2, datasetId);
+                            statement.bindLong(3, records.getLong(0)); statement.executeUpdateDelete();
+                        }
+                    }
+                }
+            }
+            putMeta("boxAssetsBackfilled:v1", "1");
+        }
+        db.execSQL("CREATE INDEX IF NOT EXISTS records_box_asset ON records(dataset_id,boxAsset COLLATE NOCASE)");
+    }
+
+    private static String recoverBoxAsset(String raw, int column) {
+        if (column < 0) return "";
+        try {
+            String value = CsvParser.normalizeIdentifier(extractRawField(raw, column));
+            return CsvParser.isScientificIdentifier(value) ? "" : value;
+        } catch (RuntimeException invalidRaw) { return ""; }
+    }
+
+    private void upgradeBoxPositions() {
+        boolean hasRow = false, hasColumn = false;
+        try (Cursor columns = db.rawQuery("PRAGMA table_info(records)", null)) {
+            while (columns.moveToNext()) {
+                if ("boxRow".equals(columns.getString(1))) hasRow = true;
+                if ("boxColumn".equals(columns.getString(1))) hasColumn = true;
+            }
+        }
+        if (!hasRow) db.execSQL("ALTER TABLE records ADD COLUMN boxRow TEXT NOT NULL DEFAULT ''");
+        if (!hasColumn) db.execSQL("ALTER TABLE records ADD COLUMN boxColumn TEXT NOT NULL DEFAULT ''");
+        if (hasRow && hasColumn && "1".equals(meta("boxPositionsBackfilled:v1", ""))) return;
+        try (Cursor datasets = db.rawQuery("SELECT id,headers FROM datasets", null);
+             SQLiteStatement statement = db.compileStatement("UPDATE records SET boxRow=?,boxColumn=? WHERE dataset_id=? AND id=?")) {
+            while (datasets.moveToNext()) {
+                int rowColumn, columnColumn;
+                try {
+                    JSONArray headers = new JSONArray(datasets.getString(1));
+                    List<String> labels = new ArrayList<>();
+                    for (int i = 0; i < headers.length(); i++) labels.add(headers.optString(i));
+                    rowColumn = CsvParser.findBoxRowColumn(labels);
+                    columnColumn = CsvParser.findBoxColumnColumn(labels);
+                } catch (JSONException invalidHeaders) { continue; }
+                if (rowColumn < 0 && columnColumn < 0) continue;
+                String datasetId = datasets.getString(0);
+                try (Cursor records = db.rawQuery("SELECT id,raw FROM records WHERE dataset_id=?", new String[]{datasetId})) {
+                    while (records.moveToNext()) {
+                        String raw = records.getString(1);
+                        statement.clearBindings();
+                        statement.bindString(1, recoverPosition(raw, rowColumn));
+                        statement.bindString(2, recoverPosition(raw, columnColumn));
+                        statement.bindString(3, datasetId); statement.bindLong(4, records.getLong(0));
+                        statement.executeUpdateDelete();
+                    }
+                }
+            }
+        }
+        putMeta("boxPositionsBackfilled:v1", "1");
+    }
+
+    private static String recoverPosition(String raw, int column) {
+        if (column < 0) return "";
+        return extractRawField(raw, column).trim();
+    }
+
+    private void upgradeLocationFields() {
+        boolean hasAreaCode = false, hasStandardArea = false, hasAddress = false;
+        try (Cursor columns = db.rawQuery("PRAGMA table_info(records)", null)) {
+            while (columns.moveToNext()) {
+                String name = columns.getString(1);
+                if ("areaCode".equals(name)) hasAreaCode = true;
+                if ("standardArea".equals(name)) hasStandardArea = true;
+                if ("address".equals(name)) hasAddress = true;
+            }
+        }
+        if (!hasAreaCode) db.execSQL("ALTER TABLE records ADD COLUMN areaCode TEXT NOT NULL DEFAULT ''");
+        if (!hasStandardArea) db.execSQL("ALTER TABLE records ADD COLUMN standardArea TEXT NOT NULL DEFAULT ''");
+        if (!hasAddress) db.execSQL("ALTER TABLE records ADD COLUMN address TEXT NOT NULL DEFAULT ''");
+        if (hasAreaCode && hasStandardArea && hasAddress
+                && "1".equals(meta("locationFieldsBackfilled:v1", ""))) {
+            createLocationIndexes();
+            return;
+        }
+        try (Cursor datasets = db.rawQuery("SELECT id,headers FROM datasets", null);
+             SQLiteStatement statement = db.compileStatement(
+                     "UPDATE records SET areaCode=?,standardArea=?,address=? WHERE dataset_id=? AND id=?")) {
+            while (datasets.moveToNext()) {
+                int areaCodeColumn, standardAreaColumn, addressColumn;
+                try {
+                    JSONArray headers = new JSONArray(datasets.getString(1));
+                    List<String> labels = new ArrayList<>();
+                    for (int i = 0; i < headers.length(); i++) labels.add(headers.optString(i));
+                    areaCodeColumn = CsvParser.findAreaCodeColumn(labels);
+                    standardAreaColumn = CsvParser.findStandardAreaColumn(labels);
+                    addressColumn = CsvParser.findAddressColumn(labels);
+                } catch (JSONException invalidHeaders) { continue; }
+                if (areaCodeColumn < 0 && standardAreaColumn < 0 && addressColumn < 0) continue;
+                String datasetId = datasets.getString(0);
+                try (Cursor records = db.rawQuery("SELECT id,raw FROM records WHERE dataset_id=?", new String[]{datasetId})) {
+                    while (records.moveToNext()) {
+                        String raw = records.getString(1);
+                        statement.clearBindings();
+                        statement.bindString(1, recoverLocation(raw, areaCodeColumn, true));
+                        statement.bindString(2, recoverLocation(raw, standardAreaColumn, false));
+                        statement.bindString(3, recoverLocation(raw, addressColumn, false));
+                        statement.bindString(4, datasetId);
+                        statement.bindLong(5, records.getLong(0));
+                        statement.executeUpdateDelete();
+                    }
+                }
+            }
+        }
+        putMeta("locationFieldsBackfilled:v1", "1");
+        createLocationIndexes();
+    }
+
+    private static String recoverLocation(String raw, int column, boolean identifier) {
+        if (column < 0) return "";
+        String value = extractRawField(raw, column).trim();
+        return identifier ? CsvParser.normalizeIdentifier(value) : value;
+    }
+
+    private void createLocationIndexes() {
+        db.execSQL("CREATE INDEX IF NOT EXISTS records_area_code ON records(dataset_id,areaCode COLLATE NOCASE)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS records_area ON records(dataset_id,area COLLATE NOCASE)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS records_standard_area ON records(dataset_id,standardArea COLLATE NOCASE)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS records_address ON records(dataset_id,address COLLATE NOCASE)");
+    }
+
+    public JSONObject stats() throws JSONException {
+        requireReady();
+        if (activeId.isEmpty()) return new JSONObject().put("databaseId", "").put("databaseName", "")
+                .put("count", 0).put("source", "").put("updatedAt", 0).put("isDemo", false).put("encrypted", false)
+                .put("noteCount", 0).put("fields", new JSONArray());
+        try (Cursor cursor = db.rawQuery("SELECT name,source,createdAt,isDemo FROM datasets WHERE id=?", new String[]{activeId})) {
+            if (!cursor.moveToFirst()) throw new IllegalStateException("当前数据库不存在，请重新选择数据库。");
+            long noteCount = count("SELECT COUNT(*) FROM notes WHERE dataset_id=? AND (remark<>'' OR phone<>'')", new String[]{activeId});
+            return new JSONObject().put("databaseId", activeId).put("databaseName", cursor.getString(0))
+                    .put("count", count("SELECT COUNT(*) FROM records WHERE dataset_id=?", new String[]{activeId}))
+                    .put("noteCount", noteCount)
+                    .put("source", cursor.getString(1)).put("updatedAt", cursor.getLong(2)).put("isDemo", cursor.getInt(3) == 1)
+                    .put("encrypted", false).put("fields", fields());
+        }
+    }
+
+    private JSONArray fields() throws JSONException {
+        JSONArray out = new JSONArray();
+        try (Cursor cursor = db.rawQuery("SELECT headers FROM datasets WHERE id=?", new String[]{activeId})) {
+            if (!cursor.moveToFirst()) return out;
+            JSONArray headers = new JSONArray(cursor.getString(0));
+            List<String> used = new ArrayList<>();
+            for (int i = 0; i < headers.length(); i++) {
+                String raw = headers.optString(i, "").trim();
+                if (raw.isEmpty()) continue;
+                String label = displayLabel(raw);
+                if (label.isEmpty()) continue;
+                String unique = label;
+                int suffix = 2;
+                while (used.contains(unique)) unique = label + "（" + suffix++ + "）";
+                used.add(unique);
+                out.put(new JSONObject().put("index", i).put("label", unique));
+            }
+        }
+        return out;
+    }
+
+    public JSONArray listDatabases() throws JSONException {
+        requireReady();
+        JSONArray result = new JSONArray();
+        try (Cursor cursor = db.rawQuery("SELECT d.id,d.name,d.source,d.createdAt,d.isDemo,(SELECT COUNT(*) FROM records r WHERE r.dataset_id=d.id),(SELECT COUNT(*) FROM notes n WHERE n.dataset_id=d.id AND (n.remark<>'' OR n.phone<>'')) FROM datasets d ORDER BY d.createdAt DESC,d.rowid DESC", null)) {
+            while (cursor.moveToNext()) result.put(new JSONObject().put("id", cursor.getString(0)).put("name", cursor.getString(1))
+                    .put("source", cursor.getString(2)).put("createdAt", cursor.getLong(3)).put("isDemo", cursor.getInt(4) == 1)
+                    .put("count", cursor.getLong(5)).put("noteCount", cursor.getLong(6)).put("active", activeId.equals(cursor.getString(0))));
+        }
+        return result;
+    }
+
+    public JSONObject renameDatabase(String id, String requestedName) throws JSONException {
+        requireReady();
+        getDatabaseName(id);
+        String name = requestedName == null ? "" : requestedName.trim();
+        if (name.isEmpty()) throw new IllegalArgumentException("数据库名称不能为空。");
+        if (name.length() > 80) throw new IllegalArgumentException("数据库名称不能超过 80 个字。");
+        if (count("SELECT COUNT(*) FROM datasets WHERE name=? AND id<>?", new String[]{name, id}) > 0) {
+            throw new IllegalArgumentException("已有同名数据库“" + name + "”，请换一个名称。");
+        }
+        db.execSQL("UPDATE datasets SET name=? WHERE id=?", new Object[]{name, id});
+        return stats();
+    }
+
+    public JSONObject scanProfile() throws JSONException {
+        requireReady();
+        if (cachedScanProfile != null && activeId.equals(scanProfileDatabaseId))
+            return new JSONObject(cachedScanProfile.toString());
+        boolean[] present = new boolean[129];
+        boolean numeric = true;
+        int validCount = 0;
+        try (Cursor cursor = db.rawQuery("SELECT asset,COUNT(*) FROM records WHERE dataset_id=? AND asset<>'' GROUP BY asset UNION ALL SELECT boxAsset,COUNT(*) FROM records WHERE dataset_id=? AND boxAsset<>'' GROUP BY boxAsset", new String[]{activeId, activeId})) {
+            while (cursor.moveToNext()) {
+                String value = cursor.getString(0).trim();
+                if (!ScanRules.isUsableIdentifier(value)) continue;
+                present[value.length()] = true;
+                validCount += cursor.getInt(1);
+                if (!ScanRules.isAsciiDigits(value)) numeric = false;
+            }
+        }
+        JSONArray lengths = new JSONArray();
+        for (int length = 1; length < present.length; length++) if (present[length]) lengths.put(length);
+        cachedScanProfile = new JSONObject().put("lengths", lengths).put("numericOnly", validCount > 0 && numeric)
+                .put("enabled", lengths.length() > 0).put("count", validCount);
+        scanProfileDatabaseId = activeId;
+        return new JSONObject(cachedScanProfile.toString());
+    }
+
+    public JSONObject switchDatabase(String id) throws JSONException {
+        requireReady();
+        if (id == null || count("SELECT COUNT(*) FROM datasets WHERE id=?", new String[]{id}) != 1)
+            throw new IllegalArgumentException("数据库不存在，请刷新列表后重试。");
+        putMeta("activeDataset", id);
+        activeId = id;
+        clearAdvancedCache();
+        return stats();
+    }
+
+    public String getDatabaseName(String id) {
+        requireReady();
+        if (id != null && !id.isEmpty()) {
+            try (Cursor cursor = db.rawQuery("SELECT name FROM datasets WHERE id=?", new String[]{id})) {
+                if (cursor.moveToFirst()) return cursor.getString(0);
+            }
+        }
+        throw new IllegalArgumentException("数据库不存在，请刷新列表后重试。");
+    }
+
+    public JSONObject deleteDatabase(String id) throws JSONException {
+        requireReady();
+        getDatabaseName(id);
+        String nextActive = activeId;
+        db.beginTransaction();
+        try {
+            db.delete("notes", "dataset_id=?", new String[]{id});
+            db.delete("history", "dataset_id=?", new String[]{id});
+            db.delete("records", "dataset_id=?", new String[]{id});
+            db.delete("datasets", "id=?", new String[]{id});
+            db.delete("meta", "key=?", new String[]{"filterPresets:" + id});
+            if (id.equals(activeId)) nextActive = mostRecentDataset();
+            JSONObject state;
+            try { state = new JSONObject(meta("uiState", "{}")); }
+            catch (JSONException invalidState) { state = new JSONObject(); }
+            if (id.equals(activeId) || id.equals(state.optString("databaseId")))
+                db.delete("meta", "key=?", new String[]{"uiState"});
+            putMeta("activeDataset", nextActive);
+            db.setTransactionSuccessful();
+        } finally { db.endTransaction(); }
+        activeId = nextActive;
+        clearAdvancedCache();
+        return stats();
+    }
+
+    private String mostRecentDataset() {
+        try (Cursor cursor = db.rawQuery("SELECT id FROM datasets ORDER BY createdAt DESC,rowid DESC LIMIT 1", null)) {
+            return cursor.moveToFirst() ? cursor.getString(0) : "";
+        }
+    }
+
+    /** Writes UTF-8 BOM CSV; includes local notes/backup phone columns only if notes exist for exported rows. */
+    public void exportCsv(String databaseId, OutputStream output) throws IOException, JSONException {
+        requireReady();
+        if (databaseId == null || databaseId.isEmpty()) throw new IOException("暂无数据库，请先导入 CSV 后再导出。");
+        getDatabaseName(databaseId);
+        if (count("SELECT COUNT(*) FROM records WHERE dataset_id=?", new String[]{databaseId}) == 0)
+            throw new IOException("这个数据库没有可导出的数据。");
+        boolean includeNotes = count("SELECT COUNT(*) FROM notes WHERE dataset_id=? AND (remark<>'' OR phone<>'')", new String[]{databaseId}) > 0;
+        exportIdsToCsv(databaseId, null, includeNotes, null, output);
+    }
+
+    public void exportFilteredCsv(String databaseId, String query, String requestedMode,
+                                  String filtersJson, boolean allFields, OutputStream output) throws IOException, JSONException {
+        requireReady();
+        if (databaseId == null || databaseId.isEmpty()) throw new IOException("暂无数据库，请先导入资料后再导出。");
+        getDatabaseName(databaseId);
+        List<Long> matched = collectAllMatchingIds(databaseId, query, requestedMode, filtersJson, allFields);
+        if (matched.isEmpty()) throw new IOException("当前筛选结果为空，没有可导出的记录。");
+        boolean includeNotes = count("SELECT COUNT(*) FROM notes WHERE dataset_id=? AND (remark<>'' OR phone<>'')", new String[]{databaseId}) > 0;
+        exportIdsToCsv(databaseId, matched, includeNotes, null, output);
+    }
+
+    public void exportBatchScanCsv(String databaseId, String barcodesJson, OutputStream output) throws IOException, JSONException {
+        requireReady();
+        if (databaseId == null || databaseId.isEmpty()) throw new IOException("暂无数据库，请先导入资料后再导出。");
+        getDatabaseName(databaseId);
+        String prev = activeId;
+        activeId = databaseId;
+        JSONObject batch;
+        try {
+            batch = batchScanSearch(barcodesJson);
+        } finally {
+            activeId = prev;
+        }
+        JSONArray items = batch.getJSONArray("items");
+        JSONArray unmatched = batch.getJSONArray("unmatched");
+        if (items.length() == 0 && unmatched.length() == 0) {
+            throw new IOException("没有可导出的扫码记录。");
+        }
+        List<Long> ids = new ArrayList<>();
+        for (int i = 0; i < items.length(); i++) ids.add(items.getJSONObject(i).getLong("id"));
+        List<String> unmatchedList = new ArrayList<>();
+        for (int i = 0; i < unmatched.length(); i++) unmatchedList.add(unmatched.getString(i));
+        boolean includeNotes = count("SELECT COUNT(*) FROM notes WHERE dataset_id=? AND (remark<>'' OR phone<>'')", new String[]{databaseId}) > 0;
+        exportIdsToCsv(databaseId, ids, includeNotes, unmatchedList, output);
+    }
+
+    private void exportIdsToCsv(String databaseId, List<Long> ids, boolean includeNotes, List<String> unmatchedCodes, OutputStream output) throws IOException, JSONException {
+        JSONArray headers;
+        try (Cursor cursor = db.rawQuery("SELECT headers FROM datasets WHERE id=?", new String[]{databaseId})) {
+            if (!cursor.moveToFirst()) throw new IOException("数据库不存在，请刷新后重试。");
+            headers = new JSONArray(cursor.getString(0));
+        }
+        int expectedLen = headers.length();
+        JSONArray outHeaders = new JSONArray(headers.toString());
+        if (includeNotes) {
+            outHeaders.put("本地备注");
+            outHeaders.put("备用电话");
+        }
+        Writer writer = new BufferedWriter(new OutputStreamWriter(output, StandardCharsets.UTF_8));
+        writer.write('\uFEFF');
+        writeCsvRow(writer, outHeaders);
+
+        if (ids == null) {
+            String sql = includeNotes
+                    ? "SELECT r.raw, COALESCE(n.remark,''), COALESCE(n.phone,'') FROM records r LEFT JOIN notes n ON n.dataset_id=r.dataset_id AND n.record_id=r.id WHERE r.dataset_id=? ORDER BY r.id"
+                    : "SELECT raw FROM records WHERE dataset_id=? ORDER BY id";
+            try (Cursor cursor = db.rawQuery(sql, new String[]{databaseId})) {
+                while (cursor.moveToNext()) {
+                    writeExportCursorRow(writer, cursor, expectedLen, includeNotes);
+                }
+            }
+        } else if (!ids.isEmpty()) {
+            for (int start = 0; start < ids.size(); start += ID_CHUNK) {
+                int end = Math.min(ids.size(), start + ID_CHUNK);
+                StringBuilder sql = new StringBuilder(includeNotes
+                        ? "SELECT r.raw, COALESCE(n.remark,''), COALESCE(n.phone,'') FROM records r LEFT JOIN notes n ON n.dataset_id=r.dataset_id AND n.record_id=r.id WHERE r.dataset_id=? AND r.id IN ("
+                        : "SELECT raw FROM records WHERE dataset_id=? AND id IN (");
+                List<String> args = new ArrayList<>();
+                args.add(databaseId);
+                for (int i = start; i < end; i++) {
+                    if (i > start) sql.append(',');
+                    sql.append('?');
+                    args.add(String.valueOf(ids.get(i)));
+                }
+                sql.append(includeNotes ? ") ORDER BY r.id" : ") ORDER BY id");
+                try (Cursor cursor = db.rawQuery(sql.toString(), array(args))) {
+                    while (cursor.moveToNext()) {
+                        writeExportCursorRow(writer, cursor, expectedLen, includeNotes);
+                    }
+                }
+            }
+        }
+        if (unmatchedCodes != null && !unmatchedCodes.isEmpty()) {
+            for (String code : unmatchedCodes) {
+                JSONArray tail = new JSONArray();
+                tail.put("未匹配条码：" + code);
+                for (int i = 1; i < outHeaders.length(); i++) tail.put("");
+                writeCsvRow(writer, tail);
+            }
+        }
+        writer.flush();
+    }
+
+    private static void writeExportCursorRow(Writer writer, Cursor cursor, int expectedLen, boolean includeNotes) throws IOException, JSONException {
+        JSONArray row = new JSONArray(cursor.getString(0));
+        if (row.length() != expectedLen) throw new IOException("有一条记录的列数与表头不一致，无法完整导出。");
+        if (includeNotes) {
+            row.put(cursor.getString(1));
+            row.put(cursor.getString(2));
+        }
+        writeCsvRow(writer, row);
+    }
+
+    private static void writeCsvRow(Writer writer, JSONArray values) throws IOException {
+        for (int i = 0; i < values.length(); i++) {
+            if (i > 0) writer.write(',');
+            writer.write('"');
+            writer.write(values.optString(i, "").replace("\"", "\"\""));
+            writer.write('"');
+        }
+        writer.write("\r\n");
+    }
+
+    public JSONObject importCsv(InputStream input, String source) throws IOException, JSONException {
+        return importFile(input, source, null);
+    }
+
+    public JSONObject importFile(InputStream input, String source, ImportProgress progress) throws IOException, JSONException {
+        requireReady();
+        BufferedInputStream bis = new BufferedInputStream(input, 32768);
+        bis.mark(16);
+        byte[] magic = new byte[4];
+        int read = bis.read(magic);
+        bis.reset();
+
+        String lowerSource = source == null ? "" : source.trim().toLowerCase(Locale.ROOT);
+        boolean isZip = read >= 4 && magic[0] == 'P' && magic[1] == 'K' && magic[2] == 3 && magic[3] == 4;
+        boolean isOle = read >= 4 && (magic[0] & 255) == 0xD0 && (magic[1] & 255) == 0xCF && (magic[2] & 255) == 0x11 && (magic[3] & 255) == 0xE0;
+        if (isOle || lowerSource.endsWith(".xls")) {
+            throw new IOException("暂不支持旧版 .xls 格式，请用 Excel 另存为 .xlsx 或 CSV 后导入。原数据未变更。");
+        }
+        if (isZip || lowerSource.endsWith(".xlsx")) {
+            return importXlsxStream(bis, source, progress);
+        }
+        return importCsvStream(bis, source, false, null, progress);
+    }
+
+    public File importCacheDir() {
+        File dir = new File(context.getDatabasePath(DATABASE_NAME).getParentFile(), "import-tmp");
+        if (!dir.isDirectory()) dir.mkdirs();
+        return dir;
+    }
+
+    /** Removes leftover temporary CSV/XLSX parser cache files without touching databases or notes. */
+    public JSONObject clearImportCache() throws JSONException {
+        File dir = importCacheDir();
+        int files = 0;
+        long bytes = 0;
+        File[] children = dir.listFiles();
+        if (children != null) {
+            for (File child : children) {
+                if (child.isFile()) {
+                    long len = child.length();
+                    if (child.delete()) { files++; bytes += len; }
+                }
+            }
+        }
+        return new JSONObject().put("clearedFiles", files).put("freedBytes", bytes);
+    }
+
+    public JSONObject importXlsxFile(File xlsxFile, String source, String sheetPath, ImportProgress progress) throws IOException, JSONException {
+        requireReady();
+        String[] encodingHolder = {"XLSX"};
+        int[] areaColHolder = {-1};
+        importFromConsumer(source, false, null, progress, encodingHolder, areaColHolder,
+                consumer -> XlsxParser.streamFile(xlsxFile, sheetPath, consumer));
+        return stats().put("encoding", encodingHolder[0]).put("missingArea", areaColHolder[0] < 0);
+    }
+
+    private JSONObject importXlsxStream(InputStream input, String source, ImportProgress progress) throws IOException, JSONException {
+        String[] encodingHolder = {"XLSX"};
+        int[] areaColHolder = {-1};
+        File cacheDir = importCacheDir();
+        importFromConsumer(source, false, null, progress, encodingHolder, areaColHolder,
+                consumer -> XlsxParser.stream(input, cacheDir, null, consumer));
+        return stats().put("encoding", encodingHolder[0]).put("missingArea", areaColHolder[0] < 0);
+    }
+
+    private JSONObject importCsvStream(InputStream input, String source, boolean demo, String seedMarker, ImportProgress progress) throws IOException, JSONException {
+        String[] encodingHolder = {"UTF-8"};
+        int[] areaColHolder = {-1};
+        File cacheDir = importCacheDir();
+        importFromConsumer(source, demo, seedMarker, progress, encodingHolder, areaColHolder,
+                consumer -> CsvParser.stream(input, cacheDir, consumer));
+        return stats().put("encoding", encodingHolder[0]).put("missingArea", areaColHolder[0] < 0);
+    }
+
+    private interface StreamDriver {
+        void drive(CsvParser.StreamConsumer consumer) throws IOException;
+    }
+
+    private void importFromConsumer(String source, boolean demo, String seedMarker, ImportProgress progress,
+                                    String[] encodingOut, int[] areaColOut, StreamDriver driver) throws IOException {
+        clearAdvancedCache();
+        String normalizedSource = source == null || source.trim().isEmpty() ? "导入的 CSV" : source.trim();
+        String id = UUID.randomUUID().toString();
+        String base = normalizedSource.replaceFirst("(?i)\\.(csv|xlsx)$", "");
+        String name = availableName(base);
+        db.beginTransaction();
+        try {
+            final CsvParser.TableMeta[] metaHolder = {null};
+            final SQLiteStatement[] stmtHolder = {null};
+            final int[] countHolder = {0};
+            try {
+                driver.drive(new CsvParser.StreamConsumer() {
+                    @Override public void onMeta(CsvParser.TableMeta meta) {
+                        metaHolder[0] = meta;
+                        encodingOut[0] = meta.encoding;
+                        areaColOut[0] = meta.areaColumn;
+                        insertDataset(id, name, normalizedSource, new JSONArray(meta.headers).toString(),
+                                meta.encoding, System.currentTimeMillis(), demo);
+                        stmtHolder[0] = db.compileStatement("INSERT INTO records(dataset_id,account,name,asset,area,phone,boxAsset,boxRow,boxColumn,areaCode,standardArea,address,raw) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)");
+                    }
+
+                    @Override public void onRow(List<String> row) {
+                        CsvParser.TableMeta meta = metaHolder[0];
+                        SQLiteStatement statement = stmtHolder[0];
+                        statement.clearBindings();
+                        statement.bindString(1, id);
+                        statement.bindString(2, meta.value(row, meta.accountColumn));
+                        statement.bindString(3, meta.value(row, meta.nameColumn));
+                        statement.bindString(4, meta.value(row, meta.assetColumn));
+                        statement.bindString(5, meta.value(row, meta.areaColumn).trim());
+                        String rawPhone = meta.value(row, meta.phoneColumn);
+                        String primaryPhone = PhoneNumbers.normalize(rawPhone);
+                        if (primaryPhone.isEmpty()) {
+                            List<String> phones = PhoneNumbers.extractAll(rawPhone);
+                            if (!phones.isEmpty()) primaryPhone = phones.get(0);
+                        }
+                        statement.bindString(6, primaryPhone);
+                        statement.bindString(7, meta.value(row, meta.boxAssetColumn));
+                        statement.bindString(8, meta.value(row, meta.boxRowColumn).trim());
+                        statement.bindString(9, meta.value(row, meta.boxColumnColumn).trim());
+                        statement.bindString(10, CsvParser.normalizeIdentifier(meta.value(row, meta.areaCodeColumn)));
+                        statement.bindString(11, meta.value(row, meta.standardAreaColumn).trim());
+                        statement.bindString(12, meta.value(row, meta.addressColumn).trim());
+                        statement.bindString(13, new JSONArray(row).toString());
+                        statement.executeInsert();
+                        int c = ++countHolder[0];
+                        if (progress != null && c % 2000 == 0) progress.onProgress(c);
+                    }
+                });
+            } finally {
+                if (stmtHolder[0] != null) stmtHolder[0].close();
+            }
+            putMeta("activeDataset", id);
+            if (seedMarker != null) putMeta(seedMarker, "1");
+            db.setTransactionSuccessful();
+        } finally {
+            db.endTransaction();
+        }
+        activeId = id;
+    }
+
+    private String availableName(String base) {
+        if (base.isEmpty()) base = "导入的数据库";
+        String name = base;
+        int suffix = 2;
+        while (count("SELECT COUNT(*) FROM datasets WHERE name=?", new String[]{name}) > 0) name = base + "（" + suffix++ + "）";
+        return name;
+    }
+
+    private void insertDataset(String id, String name, String source, String headers, String encoding, long createdAt, boolean demo) {
+        ContentValues values = new ContentValues();
+        values.put("id", id); values.put("name", name); values.put("source", source); values.put("headers", headers);
+        values.put("encoding", encoding); values.put("createdAt", createdAt); values.put("isDemo", demo ? 1 : 0);
+        db.insertOrThrow("datasets", null, values);
+    }
+
+    public JSONObject search(String query, String requestedMode, int requestedLimit, int requestedOffset) throws JSONException {
+        requireReady();
+        return searchIn(activeId, query, requestedMode, requestedLimit, requestedOffset, null);
+    }
+
+    public JSONObject searchAdvanced(String query, String requestedMode, int requestedLimit, int requestedOffset,
+                                     String areaCode, String area, String address) throws JSONException {
+        requireReady();
+        return searchIn(activeId, query, requestedMode, requestedLimit, requestedOffset,
+                new SearchFilters(areaCode, area, address));
+    }
+
+    private static String[] splitTokens(String q) {
+        if (q == null || q.isEmpty()) return new String[0];
+        String[] parts = q.trim().split("\\s+");
+        List<String> out = new ArrayList<>();
+        for (String p : parts) if (!p.isEmpty()) out.add(p);
+        return out.toArray(new String[0]);
+    }
+
+    private JSONObject searchIn(String datasetId, String query, String requestedMode, int requestedLimit,
+                                int requestedOffset, SearchFilters filters) throws JSONException {
+        String q = query == null ? "" : query.trim();
+        String mode = normalizeMode(requestedMode);
+        int limit = Math.max(1, Math.min(200, requestedLimit)), offset = Math.max(0, requestedOffset);
+        if ("scan".equals(mode)) return scanSearch(datasetId, q, limit, offset);
+        if ("boxExact".equals(mode)) return exactBoxSearch(datasetId, q, limit, offset);
+        boolean hasFilters = filters != null && !filters.empty();
+        if (!q.isEmpty() && !hasFilters && ("all".equals(mode) || "box".equals(mode)) &&
+                count("SELECT COUNT(*) FROM records WHERE dataset_id=? AND boxAsset=? COLLATE NOCASE", new String[]{datasetId, q}) > 0)
+            return exactBoxSearch(datasetId, q, limit, offset);
+
+        StringBuilder base = new StringBuilder("r.dataset_id=?");
+        List<String> baseArgs = new ArrayList<>();
+        baseArgs.add(datasetId);
+        if (hasFilters) appendAdvancedFilters(base, baseArgs, filters);
+        JSONArray items = new JSONArray();
+        String fromJoin = "records r LEFT JOIN notes n ON n.dataset_id=r.dataset_id AND n.record_id=r.id";
+        String selectCols = "r.id,r.account,r.name,r.asset,r.area,r.phone,r.boxAsset,r.boxRow,r.boxColumn,COALESCE(n.remark,''),COALESCE(n.phone,'')";
+
+        if (q.isEmpty()) {
+            List<String> args = new ArrayList<>(baseArgs);
+            int fetchLimit = offset == 0 ? limit + 1 : limit;
+            args.add(String.valueOf(fetchLimit)); args.add(String.valueOf(offset));
+            boolean hadMore = appendItemsProbed(items, datasetId,
+                    "SELECT " + selectCols + " FROM " + fromJoin + " WHERE " + base + " ORDER BY r.id LIMIT ? OFFSET ?",
+                    array(args), limit);
+            long total = (offset == 0 && !hadMore)
+                    ? items.length()
+                    : count("SELECT COUNT(*) FROM " + fromJoin + " WHERE " + base, array(baseArgs));
+            return result(datasetId, items, total, offset, 0);
+        }
+
+        String[] tokens = splitTokens(q);
+        boolean multiToken = tokens.length > 1;
+        String[] exactCols = "all".equals(mode) ? new String[]{"r.account", "r.name", "r.asset", "r.boxAsset"}
+                : new String[]{"box".equals(mode) ? "r.boxAsset" : "r." + mode};
+        String[] tokenCols = "all".equals(mode)
+                ? (multiToken
+                    ? new String[]{"r.account", "r.name", "r.asset", "r.boxAsset", "r.area", "r.address", "n.remark", "n.phone"}
+                    : new String[]{"r.account", "r.name", "r.asset", "r.boxAsset", "n.remark", "n.phone"})
+                : ("name".equals(mode)
+                    ? new String[]{"r.name", "n.remark"}
+                    : new String[]{"box".equals(mode) ? "r.boxAsset" : "r." + mode});
+
+        StringBuilder exact = new StringBuilder("(");
+        List<String> exactArgs = new ArrayList<>();
+        for (int i = 0; i < exactCols.length; i++) {
+            if (i > 0) exact.append(" OR ");
+            exact.append(exactCols[i]).append(" = ? COLLATE NOCASE");
+            exactArgs.add(q);
+        }
+        exact.append(')');
+
+        StringBuilder contains = new StringBuilder("(");
+        List<String> containsArgs = new ArrayList<>();
+        for (int t = 0; t < tokens.length; t++) {
+            if (t > 0) contains.append(" AND ");
+            String pattern = likePattern(tokens[t]);
+            contains.append('(');
+            for (int c = 0; c < tokenCols.length; c++) {
+                if (c > 0) contains.append(" OR ");
+                contains.append(tokenCols[c]).append(" LIKE ? ESCAPE '\\'");
+                containsArgs.add(pattern);
+            }
+            contains.append(')');
+        }
+        contains.append(')');
+
+        int fetchLimit = offset == 0 ? limit + 1 : limit;
+        List<String> selectArgs = new ArrayList<>(exactArgs);
+        selectArgs.addAll(baseArgs);
+        selectArgs.addAll(containsArgs);
+        selectArgs.add(String.valueOf(fetchLimit));
+        selectArgs.add(String.valueOf(offset));
+
+        long[] exactHitCounter = {0};
+        boolean[] hadExtraRow = {false};
+        String sql = "SELECT " + selectCols + ",r.address,(CASE WHEN " + exact + " THEN 1 ELSE 0 END) AS isExact"
+                + " FROM " + fromJoin + " WHERE " + base + " AND " + contains
+                + " ORDER BY isExact DESC, r.id LIMIT ? OFFSET ?";
+        try (Cursor cursor = db.rawQuery(sql, array(selectArgs))) {
+            while (cursor.moveToNext()) {
+                if (items.length() < limit) {
+                    JSONObject item = summaryWithNotes(cursor, datasetId);
+                    if (cursor.getInt(12) == 1) exactHitCounter[0]++;
+                    if (multiToken && "all".equals(mode)) {
+                        attachMatchedHintForSummary(item, tokens, cursor);
+                    } else if (!cursor.getString(9).isEmpty() || !cursor.getString(10).isEmpty()) {
+                        attachMatchedNoteHint(item, tokens, cursor.getString(9), cursor.getString(10));
+                    }
+                    items.put(item);
+                } else {
+                    hadExtraRow[0] = true;
+                }
+            }
+        }
+
+        long total, exactCount;
+        if (offset == 0 && !hadExtraRow[0]) {
+            total = items.length();
+            exactCount = exactHitCounter[0];
+        } else {
+            List<String> countArgs = new ArrayList<>(exactArgs);
+            countArgs.addAll(baseArgs);
+            countArgs.addAll(containsArgs);
+            String countSql = "SELECT COUNT(*), COALESCE(SUM(CASE WHEN " + exact + " THEN 1 ELSE 0 END), 0)"
+                    + " FROM " + fromJoin + " WHERE " + base + " AND " + contains;
+            try (Cursor cursor = db.rawQuery(countSql, array(countArgs))) {
+                if (cursor.moveToFirst()) {
+                    total = cursor.getLong(0);
+                    exactCount = cursor.getLong(1);
+                } else {
+                    total = 0;
+                    exactCount = 0;
+                }
+            }
+        }
+
+        JSONObject result = result(datasetId, items, total, offset, exactCount);
+        if ("box".equals(mode) && !hasFilters && exactCount > 0 && exactCount == total)
+            result.put("matchType", "box").put("boxAsset", q);
+        return result;
+    }
+
+    private static void attachMatchedHintForSummary(JSONObject item, String[] tokens, Cursor cursor) throws JSONException {
+        String remark = cursor.getString(9);
+        String notePhone = cursor.getString(10);
+        String address = cursor.getColumnCount() > 11 ? cursor.getString(11) : "";
+        JSONArray hints = new JSONArray();
+        for (String tok : tokens) {
+            String low = tok.toLowerCase(Locale.ROOT);
+            if (!remark.isEmpty() && remark.toLowerCase(Locale.ROOT).contains(low)) {
+                addUniqueHint(hints, "本地备注", remark);
+            } else if (!notePhone.isEmpty() && notePhone.toLowerCase(Locale.ROOT).contains(low)) {
+                addUniqueHint(hints, "备用电话", notePhone);
+            } else if (!address.isEmpty() && address.toLowerCase(Locale.ROOT).contains(low)
+                    && !item.optString("area").toLowerCase(Locale.ROOT).contains(low)) {
+                addUniqueHint(hints, "地址", address);
+            }
+        }
+        if (hints.length() > 0) item.put("matchedFields", hints);
+    }
+
+    private static void attachMatchedNoteHint(JSONObject item, String[] tokens, String remark, String notePhone) throws JSONException {
+        JSONArray hints = new JSONArray();
+        for (String tok : tokens) {
+            String low = tok.toLowerCase(Locale.ROOT);
+            if (!remark.isEmpty() && remark.toLowerCase(Locale.ROOT).contains(low)
+                    && !item.optString("name").toLowerCase(Locale.ROOT).contains(low)) {
+                addUniqueHint(hints, "本地备注", remark);
+            }
+            if (!notePhone.isEmpty() && notePhone.toLowerCase(Locale.ROOT).contains(low)) {
+                addUniqueHint(hints, "备用电话", notePhone);
+            }
+        }
+        if (hints.length() > 0) item.put("matchedFields", hints);
+    }
+
+    private static void addUniqueHint(JSONArray hints, String label, String value) throws JSONException {
+        if (hints.length() >= 2) return;
+        for (int i = 0; i < hints.length(); i++) {
+            if (label.equals(hints.getJSONObject(i).optString("label"))) return;
+        }
+        hints.put(new JSONObject().put("label", label).put("value", value));
+    }
+
+    private static String likePattern(String value) {
+        return "%" + value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%";
+    }
+
+    private static void appendAdvancedFilters(StringBuilder sql, List<String> args, SearchFilters filters) {
+        if (!filters.areaCode.isEmpty()) {
+            sql.append(" AND r.areaCode LIKE ? ESCAPE '\\'");
+            args.add(likePattern(filters.areaCode));
+        }
+        if (!filters.area.isEmpty()) {
+            sql.append(" AND (r.area LIKE ? ESCAPE '\\' OR r.standardArea LIKE ? ESCAPE '\\')");
+            String pattern = likePattern(filters.area);
+            args.add(pattern); args.add(pattern);
+        }
+        if (!filters.address.isEmpty()) {
+            sql.append(" AND r.address LIKE ? ESCAPE '\\'");
+            args.add(likePattern(filters.address));
+        }
+    }
+
+    private static final class SearchFilters {
+        final String areaCode, area, address;
+        SearchFilters(String areaCode, String area, String address) {
+            this.areaCode = clean(areaCode);
+            this.area = clean(area);
+            this.address = clean(address);
+        }
+        boolean empty() { return areaCode.isEmpty() && area.isEmpty() && address.isEmpty(); }
+        private static String clean(String value) { return value == null ? "" : value.trim(); }
+    }
+
+    /** Dynamic all-column filtering; combines safe indexed SQL pre-filtering with fast raw evaluation. */
+    public JSONObject searchAdvanced(String query, String requestedMode, int requestedLimit, int requestedOffset,
+                                     String filtersJson, boolean allFields) throws JSONException {
+        requireReady();
+        List<AdvancedCondition> filters = parseAdvancedFilters(filtersJson);
+        int limit = Math.max(1, Math.min(200, requestedLimit)), offset = Math.max(0, requestedOffset);
+        String q = query == null ? "" : query.trim();
+        if (filters.isEmpty() && !allFields) return searchIn(activeId, q, requestedMode, limit, offset, null);
+
+        List<Long> base = filters.isEmpty() ? allRecordIds() : advancedFilterIds(filters);
+        if (base.isEmpty()) return result(activeId, new JSONArray(), 0, offset, 0).put("advanced", true);
+        String mode = normalizeMode(requestedMode);
+        List<Long> matched = q.isEmpty()
+                ? base
+                : filterAdvancedIdsByQuery(base, q, mode, allFields);
+        long total = matched.size();
+        JSONArray items = new JSONArray();
+        if (offset < total) {
+            int end = Math.min(matched.size(), offset + limit);
+            List<Long> page = new ArrayList<>(matched.subList(offset, end));
+            appendItemsForIds(items, page);
+            if (!q.isEmpty() && allFields) {
+                attachAllFieldHints(items, splitTokens(q));
+            }
+        }
+        return result(activeId, items, total, offset, 0).put("advanced", true);
+    }
+
+    public JSONObject countAdvanced(String query, String requestedMode, String filtersJson, boolean allFields) throws JSONException {
+        requireReady();
+        List<AdvancedCondition> filters = parseAdvancedFilters(filtersJson);
+        String q = query == null ? "" : query.trim();
+        long total;
+        if (filters.isEmpty() && !allFields) {
+            total = searchIn(activeId, q, requestedMode, 1, 0, null).optLong("total", 0);
+        } else {
+            List<Long> base = filters.isEmpty() ? allRecordIds() : advancedFilterIds(filters);
+            if (base.isEmpty()) total = 0;
+            else if (q.isEmpty()) total = base.size();
+            else total = filterAdvancedIdsByQuery(base, q, normalizeMode(requestedMode), allFields).size();
+        }
+        return new JSONObject().put("total", total);
+    }
+
+    private List<Long> allRecordIds() {
+        List<Long> ids = new ArrayList<>();
+        try (Cursor cursor = db.rawQuery("SELECT id FROM records WHERE dataset_id=? ORDER BY id", new String[]{activeId})) {
+            while (cursor.moveToNext()) ids.add(cursor.getLong(0));
+        }
+        return ids;
+    }
+
+    private List<Long> collectAllMatchingIds(String databaseId, String query, String requestedMode,
+                                             String filtersJson, boolean allFields) {
+        String prev = activeId;
+        activeId = databaseId;
+        try {
+            List<AdvancedCondition> filters = parseAdvancedFilters(filtersJson);
+            String q = query == null ? "" : query.trim();
+            String mode = normalizeMode(requestedMode);
+            if (filters.isEmpty() && !allFields) {
+                List<Long> out = new ArrayList<>();
+                int off = 0;
+                while (true) {
+                    try {
+                        JSONObject page = searchIn(databaseId, q, mode, 200, off, null);
+                        JSONArray items = page.getJSONArray("items");
+                        for (int i = 0; i < items.length(); i++) out.add(items.getJSONObject(i).getLong("id"));
+                        if (!page.optBoolean("hasMore", false) || items.length() == 0) break;
+                        off += items.length();
+                    } catch (JSONException e) { break; }
+                }
+                return out;
+            }
+            List<Long> base = filters.isEmpty() ? allRecordIds() : advancedFilterIds(filters);
+            return q.isEmpty() ? base : filterAdvancedIdsByQuery(base, q, mode, allFields);
+        } finally {
+            activeId = prev;
+        }
+    }
+
+    private List<AdvancedCondition> parseAdvancedFilters(String json) {
+        List<AdvancedCondition> result = new ArrayList<>();
+        if (json == null || json.trim().isEmpty()) return result;
+        try {
+            JSONArray array = new JSONArray(json);
+            for (int i = 0; i < array.length() && i < MAX_ADVANCED_CONDITIONS; i++) {
+                JSONObject item = array.optJSONObject(i);
+                if (item == null) continue;
+                int index = item.optInt("i", -1);
+                String op = item.optString("op", "contains");
+                if (index == -2 && "hasNote".equals(op)) {
+                    result.add(new AdvancedCondition(-2, "hasNote", Collections.emptyList()));
+                    continue;
+                }
+                if (index == -3 && "missingPhone".equals(op)) {
+                    result.add(new AdvancedCondition(-3, "missingPhone", Collections.emptyList()));
+                    continue;
+                }
+                if (index == -4 && "missingBoxPos".equals(op)) {
+                    result.add(new AdvancedCondition(-4, "missingBoxPos", Collections.emptyList()));
+                    continue;
+                }
+                if (index < 0) continue;
+                if (!"contains".equals(op) && !"equals".equals(op)
+                        && !"notContains".equals(op) && !"notEquals".equals(op)
+                        && !"empty".equals(op) && !"notEmpty".equals(op)) continue;
+                List<String> values = new ArrayList<>();
+                JSONArray vs = item.optJSONArray("vs");
+                if (vs != null) {
+                    for (int j = 0; j < vs.length(); j++) {
+                        String val = vs.optString(j, "").trim();
+                        if (!val.isEmpty() && !values.contains(val)) values.add(val);
+                    }
+                }
+                String single = item.optString("v", "").trim();
+                if (!single.isEmpty() && !values.contains(single)) values.add(single);
+                if (("contains".equals(op) || "equals".equals(op)
+                        || "notContains".equals(op) || "notEquals".equals(op)) && values.isEmpty()) continue;
+                result.add(new AdvancedCondition(index, op, values));
+            }
+        } catch (JSONException ignored) {}
+        return result;
+    }
+
+    private List<Long> advancedFilterIds(List<AdvancedCondition> filters) {
+        String key = advancedKey(filters);
+        if (key.equals(advancedCacheKey)) return advancedCacheIds;
+
+        // Safe SQL pre-filtering for special system flags (-2/-3/-4) and indexed columns whose stored strings align with raw cells.
+        Map<Integer, String> indexToSqlCol = safeIndexedColumnsForActive();
+        StringBuilder sql = new StringBuilder("SELECT id,raw FROM records WHERE dataset_id=?");
+        List<String> args = new ArrayList<>();
+        args.add(activeId);
+        List<AdvancedCondition> remaining = new ArrayList<>();
+        for (AdvancedCondition cond : filters) {
+            if (cond.index == -2) {
+                sql.append(" AND EXISTS (SELECT 1 FROM notes n2 WHERE n2.dataset_id=records.dataset_id AND n2.record_id=records.id AND (n2.remark<>'' OR n2.phone<>''))");
+                continue;
+            }
+            if (cond.index == -3) {
+                sql.append(" AND TRIM(phone)=''");
+                continue;
+            }
+            if (cond.index == -4) {
+                sql.append(" AND TRIM(boxAsset)<>'' AND (TRIM(boxRow)='' OR TRIM(boxColumn)='')");
+                continue;
+            }
+            String col = indexToSqlCol.get(cond.index);
+            if (col != null && ("contains".equals(cond.op) || "equals".equals(cond.op)
+                    || "empty".equals(cond.op) || "notEmpty".equals(cond.op))) {
+                appendSafeSqlCondition(sql, args, col, cond);
+            }
+            remaining.add(cond);
+        }
+        sql.append(" ORDER BY id");
+
+        List<Long> found = new ArrayList<>();
+        try (Cursor cursor = db.rawQuery(sql.toString(), array(args))) {
+            while (cursor.moveToNext()) {
+                if (remaining.isEmpty()) {
+                    found.add(cursor.getLong(0));
+                    continue;
+                }
+                String raw = cursor.getString(1);
+                boolean matches = true;
+                for (AdvancedCondition filter : remaining) {
+                    if (!filter.matches(raw)) { matches = false; break; }
+                }
+                if (matches) found.add(cursor.getLong(0));
+            }
+        }
+        advancedCacheKey = key;
+        advancedCacheIds.clear();
+        advancedCacheIds.addAll(found);
+        return advancedCacheIds;
+    }
+
+    private Map<Integer, String> safeIndexedColumnsForActive() {
+        Map<Integer, String> map = new HashMap<>();
+        try (Cursor cursor = db.rawQuery("SELECT headers FROM datasets WHERE id=?", new String[]{activeId})) {
+            if (!cursor.moveToFirst()) return map;
+            JSONArray headers = new JSONArray(cursor.getString(0));
+            List<String> labels = new ArrayList<>();
+            for (int i = 0; i < headers.length(); i++) labels.add(headers.optString(i));
+            int nameCol = CsvParser.findColumn(labels, "户名", "custname", "用户名称", "客户名称", "用户名", "客户姓名", "用户姓名");
+            int areaCol = CsvParser.findColumn(labels, "台区", "台区名称", "tgname", "台区名", "供电台区");
+            int stdCol = CsvParser.findStandardAreaColumn(labels);
+            int addrCol = CsvParser.findAddressColumn(labels);
+            int rowCol = CsvParser.findBoxRowColumn(labels);
+            int colCol = CsvParser.findBoxColumnColumn(labels);
+            if (nameCol >= 0) map.put(nameCol, "name");
+            if (areaCol >= 0) map.put(areaCol, "area");
+            if (stdCol >= 0) map.put(stdCol, "standardArea");
+            if (addrCol >= 0) map.put(addrCol, "address");
+            if (rowCol >= 0) map.put(rowCol, "boxRow");
+            if (colCol >= 0) map.put(colCol, "boxColumn");
+        } catch (JSONException ignored) {}
+        return map;
+    }
+
+    private static void appendSafeSqlCondition(StringBuilder sql, List<String> args, String col, AdvancedCondition cond) {
+        if ("empty".equals(cond.op)) {
+            sql.append(" AND TRIM(").append(col).append(")=''");
+            return;
+        }
+        if ("notEmpty".equals(cond.op)) {
+            sql.append(" AND TRIM(").append(col).append(")<>''");
+            return;
+        }
+        sql.append(" AND (");
+        for (int i = 0; i < cond.values.size(); i++) {
+            if (i > 0) sql.append(" OR ");
+            if ("equals".equals(cond.op)) {
+                sql.append(col).append("=? COLLATE NOCASE");
+                args.add(cond.values.get(i));
+            } else {
+                sql.append(col).append(" LIKE ? ESCAPE '\\'");
+                args.add(likePattern(cond.values.get(i)));
+            }
+        }
+        sql.append(')');
+    }
+
+    private String advancedKey(List<AdvancedCondition> filters) {
+        StringBuilder key = new StringBuilder(activeId);
+        for (AdvancedCondition filter : filters) {
+            key.append('|').append(filter.index).append(':').append(filter.op.length()).append(':').append(filter.op);
+            for (String v : filter.values) key.append(':').append(v.length()).append(':').append(v);
+        }
+        return key.toString();
+    }
+
+    private List<Long> filterAdvancedIdsByQuery(List<Long> ids, String query, String mode, boolean allFields) {
+        String[] tokens = splitTokens(query);
+        if (tokens.length == 0) return ids;
+        String[] needles = new String[tokens.length];
+        for (int i = 0; i < tokens.length; i++) needles[i] = tokens[i].toLowerCase(Locale.ROOT);
+        boolean multiToken = needles.length > 1;
+        List<Long> matched = new ArrayList<>();
+        for (int start = 0; start < ids.size(); start += ID_CHUNK) {
+            int end = Math.min(ids.size(), start + ID_CHUNK);
+            List<Long> chunk = ids.subList(start, end);
+            StringBuilder sql = new StringBuilder(allFields
+                    ? "SELECT r.id,r.raw,COALESCE(n.remark,''),COALESCE(n.phone,'') FROM records r LEFT JOIN notes n ON n.dataset_id=r.dataset_id AND n.record_id=r.id WHERE r.dataset_id=? AND r.id IN ("
+                    : "SELECT r.id,r.account,r.name,r.asset,r.boxAsset,r.area,r.address,COALESCE(n.remark,''),COALESCE(n.phone,'') FROM records r LEFT JOIN notes n ON n.dataset_id=r.dataset_id AND n.record_id=r.id WHERE r.dataset_id=? AND r.id IN (");
+            List<String> args = new ArrayList<>();
+            args.add(activeId);
+            for (int i = 0; i < chunk.size(); i++) {
+                if (i > 0) sql.append(',');
+                sql.append('?');
+                args.add(String.valueOf(chunk.get(i)));
+            }
+            sql.append(") ORDER BY r.id");
+            try (Cursor cursor = db.rawQuery(sql.toString(), array(args))) {
+                while (cursor.moveToNext()) {
+                    boolean match;
+                    if (allFields) {
+                        match = matchesAllFieldsTokens(cursor.getString(1), cursor.getString(2), cursor.getString(3), needles);
+                    } else {
+                        match = summaryMatchesTokens(cursor, needles, mode, multiToken);
+                    }
+                    if (match) matched.add(cursor.getLong(0));
+                }
+            }
+        }
+        return matched;
+    }
+
+    private static boolean matchesAllFieldsTokens(String raw, String remark, String notePhone, String[] needles) {
+        String remarkLow = remark.toLowerCase(Locale.ROOT);
+        String notePhoneLow = notePhone.toLowerCase(Locale.ROOT);
+        if (raw.indexOf("\\u") < 0 && raw.indexOf("\\/") < 0) {
+            String rawLow = raw.toLowerCase(Locale.ROOT);
+            for (String needle : needles) {
+                if (!remarkLow.contains(needle) && !notePhoneLow.contains(needle) && !rawLow.contains(needle)) {
+                    return false;
+                }
+            }
+        }
+        try {
+            JSONArray row = new JSONArray(raw);
+            for (String needle : needles) {
+                boolean tokenHit = (!remarkLow.isEmpty() && remarkLow.contains(needle))
+                        || (!notePhoneLow.isEmpty() && notePhoneLow.contains(needle));
+                if (!tokenHit) {
+                    for (int i = 0; i < row.length(); i++) {
+                        if (row.optString(i, "").toLowerCase(Locale.ROOT).contains(needle)) {
+                            tokenHit = true;
+                            break;
+                        }
+                    }
+                }
+                if (!tokenHit) return false;
+            }
+            return true;
+        } catch (JSONException ignored) { return false; }
+    }
+
+    private static boolean summaryMatchesTokens(Cursor cursor, String[] needles, String mode, boolean multiToken) {
+        for (String needle : needles) {
+            boolean hit = false;
+            if ("all".equals(mode)) {
+                int maxCol = multiToken ? 8 : 4;
+                for (int i = 1; i <= maxCol; i++) {
+                    if (cursor.getString(i).toLowerCase(Locale.ROOT).contains(needle)) { hit = true; break; }
+                }
+                if (!hit && !multiToken) {
+                    if (cursor.getString(7).toLowerCase(Locale.ROOT).contains(needle)
+                            || cursor.getString(8).toLowerCase(Locale.ROOT).contains(needle)) hit = true;
+                }
+            } else {
+                int column = "name".equals(mode) ? 2 : "asset".equals(mode) ? 3 : "box".equals(mode) ? 4 : 1;
+                hit = cursor.getString(column).toLowerCase(Locale.ROOT).contains(needle)
+                        || ("name".equals(mode) && cursor.getString(7).toLowerCase(Locale.ROOT).contains(needle));
+            }
+            if (!hit) return false;
+        }
+        return true;
+    }
+
+    private void attachAllFieldHints(JSONArray items, String[] tokens) throws JSONException {
+        if (items.length() == 0 || tokens.length == 0) return;
+        List<String> labels = new ArrayList<>();
+        try (Cursor ds = db.rawQuery("SELECT headers FROM datasets WHERE id=?", new String[]{activeId})) {
+            if (!ds.moveToFirst()) return;
+            JSONArray headers = new JSONArray(ds.getString(0));
+            for (int i = 0; i < headers.length(); i++) labels.add(displayLabel(headers.optString(i, "")));
+        }
+        StringBuilder sql = new StringBuilder("SELECT r.id,r.raw,COALESCE(n.remark,''),COALESCE(n.phone,'') FROM records r LEFT JOIN notes n ON n.dataset_id=r.dataset_id AND n.record_id=r.id WHERE r.dataset_id=? AND r.id IN (");
+        List<String> args = new ArrayList<>();
+        args.add(activeId);
+        Map<Long, JSONObject> byId = new HashMap<>();
+        for (int i = 0; i < items.length(); i++) {
+            JSONObject obj = items.getJSONObject(i);
+            long id = obj.getLong("id");
+            byId.put(id, obj);
+            if (i > 0) sql.append(',');
+            sql.append('?');
+            args.add(String.valueOf(id));
+        }
+        sql.append(')');
+        try (Cursor cursor = db.rawQuery(sql.toString(), array(args))) {
+            while (cursor.moveToNext()) {
+                JSONObject item = byId.get(cursor.getLong(0));
+                if (item == null) continue;
+                JSONArray row = new JSONArray(cursor.getString(1));
+                String remark = cursor.getString(2);
+                String notePhone = cursor.getString(3);
+                JSONArray hints = new JSONArray();
+                for (String tok : tokens) {
+                    String needle = tok.toLowerCase(Locale.ROOT);
+                    if (!remark.isEmpty() && remark.toLowerCase(Locale.ROOT).contains(needle)) {
+                        addUniqueHint(hints, "本地备注", remark);
+                    }
+                    if (!notePhone.isEmpty() && notePhone.toLowerCase(Locale.ROOT).contains(needle)) {
+                        addUniqueHint(hints, "备用电话", notePhone);
+                    }
+                    for (int i = 0; i < row.length() && i < labels.size(); i++) {
+                        String val = row.optString(i, "");
+                        if (!val.isEmpty() && val.toLowerCase(Locale.ROOT).contains(needle)) {
+                            String label = labels.get(i);
+                            if (label.isEmpty() || "户名".equals(label) || "户号".equals(label) || "电表资产号".equals(label)
+                                    || "电能表资产号".equals(label) || "资产号".equals(label) || "表箱资产号".equals(label)
+                                    || "电表箱资产号".equals(label)) continue;
+                            addUniqueHint(hints, label, val.trim());
+                            break;
+                        }
+                    }
+                }
+                if (hints.length() > 0) item.put("matchedFields", hints);
+            }
+        }
+    }
+
+    private void appendItemsForIds(JSONArray items, List<Long> ids) throws JSONException {
+        for (int start = 0; start < ids.size(); start += ID_CHUNK) {
+            int end = Math.min(ids.size(), start + ID_CHUNK);
+            StringBuilder sql = new StringBuilder("SELECT r.id,r.account,r.name,r.asset,r.area,r.phone,r.boxAsset,r.boxRow,r.boxColumn,COALESCE(n.remark,''),COALESCE(n.phone,'') FROM records r LEFT JOIN notes n ON n.dataset_id=r.dataset_id AND n.record_id=r.id WHERE r.dataset_id=? AND r.id IN (");
+            List<String> args = new ArrayList<>();
+            args.add(activeId);
+            for (int i = start; i < end; i++) {
+                if (i > start) sql.append(',');
+                sql.append('?');
+                args.add(String.valueOf(ids.get(i)));
+            }
+            sql.append(") ORDER BY r.id");
+            appendItems(items, activeId, sql.toString(), array(args), Integer.MAX_VALUE);
+        }
+    }
+
+    private void clearAdvancedCache() {
+        advancedCacheKey = "";
+        advancedCacheIds.clear();
+        suggestCacheDatasetId = "";
+        suggestCache.clear();
+    }
+
+    public JSONObject suggestFieldValues(int fieldIndex, String query, int requestedLimit) throws JSONException {
+        requireReady();
+        int limit = Math.max(1, Math.min(50, requestedLimit));
+        String q = query == null ? "" : query.trim();
+        String needle = q.toLowerCase(Locale.ROOT);
+        JSONObject out = new JSONObject().put("databaseId", activeId).put("fieldIndex", fieldIndex)
+                .put("query", q).put("totalMatches", 0).put("items", new JSONArray());
+        if (activeId.isEmpty() || fieldIndex < 0) return out;
+        int headerCount = headerCount(activeId);
+        if (fieldIndex >= headerCount) return out;
+
+        if (!activeId.equals(suggestCacheDatasetId)) {
+            suggestCacheDatasetId = activeId;
+            suggestCache.clear();
+        }
+
+        List<FieldValueCount> distinct = suggestCache.get(fieldIndex);
+        if (distinct == null) {
+            distinct = buildSuggestIndex(fieldIndex);
+            if (distinct != null) suggestCache.put(fieldIndex, distinct);
+        }
+
+        List<FieldValueCount> matches = distinct != null
+                ? filterCachedSuggestions(distinct, needle)
+                : streamSuggestMatches(fieldIndex, needle, limit * 8);
+
+        sortSuggestions(matches, needle);
+        JSONArray items = new JSONArray();
+        int shown = Math.min(limit, matches.size());
+        for (int i = 0; i < shown; i++) {
+            FieldValueCount entry = matches.get(i);
+            items.put(new JSONObject().put("value", entry.value).put("count", entry.count));
+        }
+        return out.put("totalMatches", matches.size()).put("items", items);
+    }
+
+    private int headerCount(String datasetId) {
+        try (Cursor cursor = db.rawQuery("SELECT headers FROM datasets WHERE id=?", new String[]{datasetId})) {
+            if (!cursor.moveToFirst()) return 0;
+            return new JSONArray(cursor.getString(0)).length();
+        } catch (JSONException invalid) { return 0; }
+    }
+
+    private List<FieldValueCount> buildSuggestIndex(int fieldIndex) {
+        Map<String, Integer> counts = new HashMap<>();
+        try (Cursor cursor = db.rawQuery("SELECT raw FROM records WHERE dataset_id=?", new String[]{activeId})) {
+            while (cursor.moveToNext()) {
+                String value = extractRawField(cursor.getString(0), fieldIndex).trim();
+                if (value.isEmpty()) continue;
+                Integer existing = counts.get(value);
+                if (existing != null) counts.put(value, existing + 1);
+                else if (counts.size() >= SUGGEST_CACHE_MAX_DISTINCT) return null;
+                else counts.put(value, 1);
+            }
+        }
+        List<FieldValueCount> list = new ArrayList<>(counts.size());
+        for (Map.Entry<String, Integer> entry : counts.entrySet()) {
+            String value = entry.getKey();
+            list.add(new FieldValueCount(value, value.toLowerCase(Locale.ROOT), entry.getValue()));
+        }
+        Collections.sort(list, (a, b) -> {
+            int byCount = Integer.compare(b.count, a.count);
+            if (byCount != 0) return byCount;
+            int byLen = Integer.compare(a.value.length(), b.value.length());
+            return byLen != 0 ? byLen : a.value.compareTo(b.value);
+        });
+        return list;
+    }
+
+    private static List<FieldValueCount> filterCachedSuggestions(List<FieldValueCount> distinct, String needle) {
+        List<FieldValueCount> matches = new ArrayList<>();
+        if (needle.isEmpty()) {
+            matches.addAll(distinct);
+            return matches;
+        }
+        for (FieldValueCount entry : distinct) {
+            if (entry.lower.contains(needle)) matches.add(entry);
+        }
+        return matches;
+    }
+
+    private List<FieldValueCount> streamSuggestMatches(int fieldIndex, String needle, int cap) {
+        Map<String, Integer> counts = new LinkedHashMap<>();
+        try (Cursor cursor = db.rawQuery("SELECT raw FROM records WHERE dataset_id=? ORDER BY id", new String[]{activeId})) {
+            while (cursor.moveToNext()) {
+                String value = extractRawField(cursor.getString(0), fieldIndex).trim();
+                if (value.isEmpty()) continue;
+                if (!needle.isEmpty() && !value.toLowerCase(Locale.ROOT).contains(needle)) continue;
+                Integer existing = counts.get(value);
+                if (existing != null) counts.put(value, existing + 1);
+                else if (counts.size() < cap) counts.put(value, 1);
+            }
+        }
+        List<FieldValueCount> list = new ArrayList<>(counts.size());
+        for (Map.Entry<String, Integer> entry : counts.entrySet()) {
+            String value = entry.getKey();
+            list.add(new FieldValueCount(value, value.toLowerCase(Locale.ROOT), entry.getValue()));
+        }
+        return list;
+    }
+
+    private static void sortSuggestions(List<FieldValueCount> list, String needle) {
+        if (needle.isEmpty()) return;
+        Collections.sort(list, (a, b) -> {
+            int tierA = suggestionTier(a.lower, needle);
+            int tierB = suggestionTier(b.lower, needle);
+            if (tierA != tierB) return Integer.compare(tierA, tierB);
+            int byCount = Integer.compare(b.count, a.count);
+            if (byCount != 0) return byCount;
+            int byLen = Integer.compare(a.value.length(), b.value.length());
+            return byLen != 0 ? byLen : a.value.compareTo(b.value);
+        });
+    }
+
+    private static int suggestionTier(String lowerValue, String needle) {
+        if (lowerValue.equals(needle)) return 0;
+        if (lowerValue.startsWith(needle)) return 1;
+        return 2;
+    }
+
+    public static String extractRawField(String raw, int targetIndex) {
+        if (raw == null || targetIndex < 0) return "";
+        int len = raw.length();
+        int i = 0;
+        while (i < len && raw.charAt(i) <= ' ') i++;
+        if (i >= len || raw.charAt(i) != '[') return "";
+        i++;
+        int current = 0;
+        while (i < len) {
+            while (i < len && raw.charAt(i) <= ' ') i++;
+            if (i >= len || raw.charAt(i) == ']') return "";
+            if (raw.charAt(i) == '"') {
+                i++;
+                if (current == targetIndex) {
+                    StringBuilder out = null;
+                    int start = i;
+                    while (i < len) {
+                        char ch = raw.charAt(i);
+                        if (ch == '"') {
+                            return out == null ? raw.substring(start, i) : out.append(raw, start, i).toString();
+                        }
+                        if (ch == '\\') {
+                            if (out == null) out = new StringBuilder();
+                            out.append(raw, start, i);
+                            i++;
+                            if (i >= len) break;
+                            char esc = raw.charAt(i);
+                            switch (esc) {
+                                case '"': case '\\': case '/': out.append(esc); break;
+                                case 'b': out.append('\b'); break;
+                                case 'f': out.append('\f'); break;
+                                case 'n': out.append('\n'); break;
+                                case 'r': out.append('\r'); break;
+                                case 't': out.append('\t'); break;
+                                case 'u':
+                                    if (i + 4 < len) {
+                                        try { out.append((char) Integer.parseInt(raw.substring(i + 1, i + 5), 16)); i += 4; }
+                                        catch (NumberFormatException ignored) { return fallbackRawField(raw, targetIndex); }
+                                    } else return fallbackRawField(raw, targetIndex);
+                                    break;
+                                default: out.append(esc); break;
+                            }
+                            i++;
+                            start = i;
+                            continue;
+                        }
+                        i++;
+                    }
+                    return fallbackRawField(raw, targetIndex);
+                }
+                while (i < len) {
+                    char ch = raw.charAt(i++);
+                    if (ch == '\\') { if (i < len) i++; }
+                    else if (ch == '"') break;
+                }
+            } else {
+                int start = i;
+                while (i < len && raw.charAt(i) != ',' && raw.charAt(i) != ']') i++;
+                if (current == targetIndex) {
+                    String token = raw.substring(start, i).trim();
+                    return "null".equals(token) ? "" : fallbackRawField(raw, targetIndex);
+                }
+            }
+            while (i < len && raw.charAt(i) <= ' ') i++;
+            if (i < len && raw.charAt(i) == ',') { i++; current++; continue; }
+            break;
+        }
+        return "";
+    }
+
+    private static String fallbackRawField(String raw, int targetIndex) {
+        try { return new JSONArray(raw).optString(targetIndex, ""); }
+        catch (JSONException ignored) { return ""; }
+    }
+
+    private static final class FieldValueCount {
+        final String value, lower;
+        final int count;
+        FieldValueCount(String value, String lower, int count) {
+            this.value = value; this.lower = lower; this.count = count;
+        }
+    }
+
+    private static final class AdvancedCondition {
+        final int index;
+        final String op;
+        final List<String> values;
+        final List<String> lowerValues;
+
+        AdvancedCondition(int index, String op, List<String> values) {
+            this.index = index; this.op = op; this.values = values;
+            this.lowerValues = new ArrayList<>(values.size());
+            for (String v : values) this.lowerValues.add(v.toLowerCase(Locale.ROOT));
+        }
+
+        boolean matches(String rawRow) {
+            String raw = extractRawField(rawRow, index);
+            if ("empty".equals(op)) return raw.trim().isEmpty();
+            if ("notEmpty".equals(op)) return !raw.trim().isEmpty();
+            String trimmed = raw.trim();
+            String lower = raw.toLowerCase(Locale.ROOT);
+            if ("equals".equals(op)) {
+                for (String v : values) if (trimmed.equalsIgnoreCase(v)) return true;
+                return false;
+            }
+            if ("notEquals".equals(op)) {
+                for (String v : values) if (trimmed.equalsIgnoreCase(v)) return false;
+                return true;
+            }
+            if ("notContains".equals(op)) {
+                for (String low : lowerValues) if (lower.contains(low)) return false;
+                return true;
+            }
+            for (String low : lowerValues) if (lower.contains(low)) return true;
+            return false;
+        }
+    }
+
+    /** Resolves an array of scanned barcodes into unique matched boxes/meters and unmatched codes. */
+    public JSONObject batchScanSearch(String barcodesJson) throws JSONException {
+        requireReady();
+        JSONArray codes;
+        try { codes = new JSONArray(barcodesJson == null ? "[]" : barcodesJson); }
+        catch (JSONException e) { codes = new JSONArray(); }
+
+        Map<Long, JSONObject> matchedById = new LinkedHashMap<>();
+        JSONArray unmatched = new JSONArray();
+        JSONArray matchedBoxes = new JSONArray();
+        Set<String> seenCodes = new LinkedHashSet<>();
+
+        for (int i = 0; i < codes.length(); i++) {
+            String code = codes.optString(i, "").trim();
+            if (code.isEmpty() || !seenCodes.add(code)) continue;
+            JSONObject boxRes = exactBoxSearch(activeId, code, 200, 0);
+            JSONArray boxItems = boxRes.getJSONArray("items");
+            if (boxItems.length() > 0) {
+                matchedBoxes.put(new JSONObject().put("boxAsset", code).put("count", boxRes.getLong("total")));
+                for (int j = 0; j < boxItems.length(); j++) {
+                    JSONObject item = boxItems.getJSONObject(j);
+                    matchedById.put(item.getLong("id"), item);
+                }
+                continue;
+            }
+            JSONObject meterRes = scanSearch(activeId, code, 200, 0);
+            JSONArray meterItems = meterRes.getJSONArray("items");
+            if (meterItems.length() > 0) {
+                for (int j = 0; j < meterItems.length(); j++) {
+                    JSONObject item = meterItems.getJSONObject(j);
+                    matchedById.put(item.getLong("id"), item);
+                }
+            } else {
+                unmatched.put(code);
+            }
+        }
+        JSONArray items = new JSONArray();
+        for (JSONObject obj : matchedById.values()) items.put(obj);
+        return new JSONObject().put("databaseId", activeId).put("items", items)
+                .put("total", items.length()).put("hasMore", false).put("exactCount", items.length())
+                .put("matchType", "batch").put("totalScanned", seenCodes.size())
+                .put("matchedBoxes", matchedBoxes).put("unmatched", unmatched);
+    }
+
+    private JSONObject scanSearch(String datasetId, String query, int limit, int offset) throws JSONException {
+        JSONArray items = new JSONArray();
+        if (query.isEmpty()) return result(datasetId, items, 0, offset, 0).put("matchType", "asset").put("boxAsset", "");
+        long total = count("SELECT COUNT(*) FROM records WHERE dataset_id=? AND boxAsset=? COLLATE NOCASE", new String[]{datasetId, query});
+        boolean box = total > 0;
+        String column = box ? "r.boxAsset" : "r.asset";
+        if (!box) total = count("SELECT COUNT(*) FROM records WHERE dataset_id=? AND asset=? COLLATE NOCASE", new String[]{datasetId, query});
+        appendItems(items, datasetId, "SELECT r.id,r.account,r.name,r.asset,r.area,r.phone,r.boxAsset,r.boxRow,r.boxColumn,COALESCE(n.remark,''),COALESCE(n.phone,'') FROM records r LEFT JOIN notes n ON n.dataset_id=r.dataset_id AND n.record_id=r.id WHERE r.dataset_id=? AND " + column + "=? COLLATE NOCASE ORDER BY r.id LIMIT ? OFFSET ?",
+                new String[]{datasetId, query, String.valueOf(limit), String.valueOf(offset)}, limit);
+        return result(datasetId, items, total, offset, total).put("matchType", box ? "box" : "asset").put("boxAsset", box ? query : "");
+    }
+
+    private JSONObject exactBoxSearch(String datasetId, String query, int limit, int offset) throws JSONException {
+        JSONArray items = new JSONArray();
+        long total = query.isEmpty() ? 0 : count("SELECT COUNT(*) FROM records WHERE dataset_id=? AND boxAsset=? COLLATE NOCASE", new String[]{datasetId, query});
+        if (total > 0) appendItems(items, datasetId,
+                "SELECT r.id,r.account,r.name,r.asset,r.area,r.phone,r.boxAsset,r.boxRow,r.boxColumn,COALESCE(n.remark,''),COALESCE(n.phone,'') FROM records r LEFT JOIN notes n ON n.dataset_id=r.dataset_id AND n.record_id=r.id WHERE r.dataset_id=? AND r.boxAsset=? COLLATE NOCASE ORDER BY r.id LIMIT ? OFFSET ?",
+                new String[]{datasetId, query, String.valueOf(limit), String.valueOf(offset)}, limit);
+        return result(datasetId, items, total, offset, total).put("matchType", "box").put("boxAsset", query);
+    }
+
+    private JSONObject result(String datasetId, JSONArray items, long total, int offset, long exactCount) throws JSONException {
+        return new JSONObject().put("databaseId", datasetId).put("items", items).put("total", total)
+                .put("hasMore", offset + items.length() < total).put("exactCount", exactCount);
+    }
+
+    private void appendItems(JSONArray items, String datasetId, String sql, String[] args, int maxTake) throws JSONException {
+        appendItemsProbed(items, datasetId, sql, args, maxTake);
+    }
+
+    private boolean appendItemsProbed(JSONArray items, String datasetId, String sql, String[] args, int maxTake) throws JSONException {
+        boolean hadMore = false;
+        try (Cursor cursor = db.rawQuery(sql, args)) {
+            while (cursor.moveToNext()) {
+                if (items.length() < maxTake) {
+                    items.put(summaryWithNotes(cursor, datasetId));
+                } else {
+                    hadMore = true;
+                    break;
+                }
+            }
+        }
+        return hadMore;
+    }
+
+    private JSONObject summaryWithNotes(Cursor cursor, String datasetId) throws JSONException {
+        JSONObject obj = new JSONObject().put("databaseId", datasetId).put("id", cursor.getLong(0))
+                .put("account", cursor.getString(1)).put("name", cursor.getString(2))
+                .put("asset", cursor.getString(3)).put("area", cursor.getString(4))
+                .put("phone", cursor.getString(5)).put("boxAsset", cursor.getString(6))
+                .put("boxRow", cursor.getString(7)).put("boxColumn", cursor.getString(8));
+        if (cursor.getColumnCount() >= 11) {
+            String remark = cursor.getString(9);
+            String notePhone = cursor.getString(10);
+            if (remark != null && !remark.isEmpty()) obj.put("noteRemark", remark);
+            if (notePhone != null && !notePhone.isEmpty()) obj.put("notePhone", notePhone);
+        }
+        return obj;
+    }
+
+    /** A record from another database is never returned, even if its globally unique ID is known. */
+    public JSONObject detail(long id) throws JSONException {
+        requireReady();
+        try (Cursor cursor = db.rawQuery("SELECT r.id,r.account,r.name,r.asset,r.area,r.phone,r.boxAsset,r.boxRow,r.boxColumn,COALESCE(n.remark,''),COALESCE(n.phone,''),r.raw FROM records r LEFT JOIN notes n ON n.dataset_id=r.dataset_id AND n.record_id=r.id WHERE r.dataset_id=? AND r.id=?",
+                new String[]{activeId, String.valueOf(id)})) {
+            if (!cursor.moveToFirst()) return null;
+            JSONObject result = summaryWithNotes(cursor, activeId);
+            String box = cursor.getString(6);
+            result.put("boxMeterCount", box == null || box.isEmpty() ? 0 :
+                    count("SELECT COUNT(*) FROM records WHERE dataset_id=? AND boxAsset=? COLLATE NOCASE", new String[]{activeId, box}));
+            JSONArray headers;
+            try (Cursor dataset = db.rawQuery("SELECT headers FROM datasets WHERE id=?", new String[]{activeId})) {
+                if (!dataset.moveToFirst()) return null;
+                headers = new JSONArray(dataset.getString(0));
+            }
+            JSONArray values = new JSONArray(cursor.getString(11)), fields = new JSONArray();
+            List<String> used = new ArrayList<>();
+            Set<String> allPhones = new LinkedHashSet<>();
+            String primaryPhone = cursor.getString(5);
+            if (primaryPhone != null && !primaryPhone.isEmpty()) allPhones.add(primaryPhone);
+            for (int i = 0; i < headers.length(); i++) {
+                String rawHeader = headers.optString(i, "").trim();
+                String cellValue = values.optString(i, "");
+                String base = rawHeader.isEmpty() ? "未命名列 " + (i + 1) : displayLabel(rawHeader);
+                String unique = base;
+                int suffix = 2;
+                while (used.contains(unique)) unique = base + "（" + suffix++ + "）";
+                used.add(unique);
+                fields.put(new JSONObject().put("label", unique).put("value", cellValue));
+                if (looksLikePhoneHeader(rawHeader)) {
+                    allPhones.addAll(PhoneNumbers.extractAll(cellValue));
+                }
+            }
+            if (!allPhones.isEmpty()) result.put("phones", new JSONArray(allPhones));
+            return result.put("fields", fields);
+        }
+    }
+
+    private static boolean looksLikePhoneHeader(String rawHeader) {
+        if (rawHeader == null || rawHeader.isEmpty()) return false;
+        String low = rawHeader.toLowerCase(Locale.ROOT);
+        return low.contains("手机") || low.contains("电话") || low.contains("联系")
+                || low.contains("phone") || low.contains("mobile") || low.contains("tel");
+    }
+
+    public JSONObject saveRecordNote(long recordId, String phone, String remark) throws JSONException {
+        requireReady();
+        if (count("SELECT COUNT(*) FROM records WHERE dataset_id=? AND id=?", new String[]{activeId, String.valueOf(recordId)}) != 1) {
+            throw new IllegalArgumentException("当前数据库中未找到该用户记录。");
+        }
+        String cleanPhone = phone == null ? "" : phone.trim();
+        if (cleanPhone.length() > 40) cleanPhone = cleanPhone.substring(0, 40);
+        String cleanRemark = remark == null ? "" : remark.trim();
+        if (cleanRemark.length() > 500) cleanRemark = cleanRemark.substring(0, 500);
+        if (cleanPhone.isEmpty() && cleanRemark.isEmpty()) {
+            db.delete("notes", "dataset_id=? AND record_id=?", new String[]{activeId, String.valueOf(recordId)});
+        } else {
+            ContentValues cv = new ContentValues();
+            cv.put("dataset_id", activeId);
+            cv.put("record_id", recordId);
+            cv.put("phone", cleanPhone);
+            cv.put("remark", cleanRemark);
+            cv.put("updatedAt", System.currentTimeMillis());
+            db.insertWithOnConflict("notes", null, cv, SQLiteDatabase.CONFLICT_REPLACE);
+        }
+        advancedCacheKey = "";
+        advancedCacheIds.clear();
+        return detail(recordId);
+    }
+
+    /** Copies non-empty local notes from sourceDbId to targetDbId matching by account or meter asset. */
+    public JSONObject migrateNotesFromDatabase(String sourceDbId, String targetDbId) throws JSONException {
+        requireReady();
+        String src = sourceDbId == null ? "" : sourceDbId.trim();
+        String dst = (targetDbId == null || targetDbId.trim().isEmpty()) ? activeId : targetDbId.trim();
+        if (src.isEmpty() || dst.isEmpty() || src.equals(dst)) {
+            throw new IllegalArgumentException("请选择不同于当前库的其他源数据库。");
+        }
+        getDatabaseName(src);
+        getDatabaseName(dst);
+
+        Map<String, Long> dstByAccount = new HashMap<>();
+        Map<String, Long> dstByAsset = new HashMap<>();
+        try (Cursor c = db.rawQuery("SELECT id,account,asset FROM records WHERE dataset_id=?", new String[]{dst})) {
+            while (c.moveToNext()) {
+                long id = c.getLong(0);
+                String acc = c.getString(1).trim().toLowerCase(Locale.ROOT);
+                String ass = c.getString(2).trim().toLowerCase(Locale.ROOT);
+                if (!acc.isEmpty() && !dstByAccount.containsKey(acc)) dstByAccount.put(acc, id);
+                if (!ass.isEmpty() && !dstByAsset.containsKey(ass)) dstByAsset.put(ass, id);
+            }
+        }
+        Set<Long> existingDstNotes = new HashSet<>();
+        try (Cursor c = db.rawQuery("SELECT record_id FROM notes WHERE dataset_id=? AND (remark<>'' OR phone<>'')", new String[]{dst})) {
+            while (c.moveToNext()) existingDstNotes.add(c.getLong(0));
+        }
+
+        int migrated = 0, skipped = 0, unmatched = 0;
+        long now = System.currentTimeMillis();
+        db.beginTransaction();
+        try {
+            try (Cursor c = db.rawQuery("SELECT r.account,r.asset,n.phone,n.remark FROM notes n JOIN records r ON r.dataset_id=n.dataset_id AND r.id=n.record_id WHERE n.dataset_id=? AND (n.remark<>'' OR n.phone<>'')", new String[]{src});
+                 SQLiteStatement insert = db.compileStatement("INSERT OR REPLACE INTO notes(dataset_id,record_id,phone,remark,updatedAt) VALUES(?,?,?,?,?)")) {
+                while (c.moveToNext()) {
+                    String acc = c.getString(0).trim().toLowerCase(Locale.ROOT);
+                    String ass = c.getString(1).trim().toLowerCase(Locale.ROOT);
+                    Long targetId = !acc.isEmpty() ? dstByAccount.get(acc) : null;
+                    if (targetId == null && !ass.isEmpty()) targetId = dstByAsset.get(ass);
+                    if (targetId == null) { unmatched++; continue; }
+                    if (existingDstNotes.contains(targetId)) { skipped++; continue; }
+                    existingDstNotes.add(targetId);
+                    insert.clearBindings();
+                    insert.bindString(1, dst);
+                    insert.bindLong(2, targetId);
+                    insert.bindString(3, c.getString(2));
+                    insert.bindString(4, c.getString(3));
+                    insert.bindLong(5, now);
+                    insert.executeInsert();
+                    migrated++;
+                }
+            }
+            db.setTransactionSuccessful();
+        } finally {
+            db.endTransaction();
+        }
+        advancedCacheKey = "";
+        advancedCacheIds.clear();
+        return new JSONObject().put("migrated", migrated).put("skipped", skipped).put("unmatched", unmatched)
+                .put("noteCount", count("SELECT COUNT(*) FROM notes WHERE dataset_id=? AND (remark<>'' OR phone<>'')", new String[]{dst}));
+    }
+
+    /** Returns fast per-database health check & top area distribution metrics for Data Tab dashboard. */
+    public JSONObject datasetDiagnostics(String databaseId) throws JSONException {
+        requireReady();
+        String target = (databaseId == null || databaseId.isEmpty()) ? activeId : databaseId;
+        if (target.isEmpty()) return new JSONObject().put("totalRecords", 0);
+        getDatabaseName(target);
+        long total = count("SELECT COUNT(*) FROM records WHERE dataset_id=?", new String[]{target});
+        long distinctBoxes = count("SELECT COUNT(DISTINCT boxAsset) FROM records WHERE dataset_id=? AND TRIM(boxAsset)<>''", new String[]{target});
+        long missingPhone = count("SELECT COUNT(*) FROM records WHERE dataset_id=? AND TRIM(phone)=''", new String[]{target});
+        long missingBoxPos = count("SELECT COUNT(*) FROM records WHERE dataset_id=? AND TRIM(boxAsset)<>'' AND (TRIM(boxRow)='' OR TRIM(boxColumn)='')", new String[]{target});
+        long noteCount = count("SELECT COUNT(*) FROM notes WHERE dataset_id=? AND (remark<>'' OR phone<>'')", new String[]{target});
+
+        JSONArray topAreas = new JSONArray();
+        try (Cursor c = db.rawQuery("SELECT CASE WHEN TRIM(area)<>'' THEN TRIM(area) ELSE TRIM(standardArea) END AS aName, COUNT(*) AS cnt FROM records WHERE dataset_id=? AND (TRIM(area)<>'' OR TRIM(standardArea)<>'') GROUP BY aName ORDER BY cnt DESC, aName ASC LIMIT 15", new String[]{target})) {
+            while (c.moveToNext()) {
+                topAreas.put(new JSONObject().put("area", c.getString(0)).put("count", c.getLong(1)));
+            }
+        }
+
+        Map<String, Integer> posCounts = new HashMap<>();
+        Map<String, Integer> conflictBoxCounts = new LinkedHashMap<>();
+        try (Cursor c = db.rawQuery("SELECT TRIM(boxAsset),TRIM(boxRow),TRIM(boxColumn) FROM records WHERE dataset_id=? AND TRIM(boxAsset)<>'' AND TRIM(boxRow)<>'' AND TRIM(boxColumn)<>''", new String[]{target})) {
+            while (c.moveToNext()) {
+                String box = c.getString(0), r = c.getString(1), col = c.getString(2);
+                String posKey = box.toLowerCase(Locale.ROOT) + '\u0001' + r + '\u0001' + col;
+                Integer prev = posCounts.get(posKey);
+                if (prev == null) posCounts.put(posKey, 1);
+                else {
+                    posCounts.put(posKey, prev + 1);
+                    if (prev == 1 && conflictBoxCounts.size() < 20) {
+                        conflictBoxCounts.put(box, (conflictBoxCounts.containsKey(box) ? conflictBoxCounts.get(box) : 0) + 1);
+                    }
+                }
+            }
+        }
+        JSONArray duplicatePosBoxes = new JSONArray();
+        for (Map.Entry<String, Integer> e : conflictBoxCounts.entrySet()) {
+            duplicatePosBoxes.put(new JSONObject().put("boxAsset", e.getKey()).put("conflicts", e.getValue()));
+        }
+
+        return new JSONObject().put("databaseId", target).put("totalRecords", total)
+                .put("distinctBoxes", distinctBoxes).put("missingPhoneCount", missingPhone)
+                .put("missingBoxPosCount", missingBoxPos).put("noteCount", noteCount)
+                .put("topAreas", topAreas).put("duplicatePosBoxes", duplicatePosBoxes);
+    }
+
+    public JSONArray loadFilterPresets(String databaseId) throws JSONException {
+        requireReady();
+        String target = databaseId == null || databaseId.isEmpty() ? activeId : databaseId;
+        if (target.isEmpty()) return new JSONArray();
+        try { return new JSONArray(meta("filterPresets:" + target, "[]")); }
+        catch (JSONException ignored) { return new JSONArray(); }
+    }
+
+    public JSONArray saveFilterPresets(String databaseId, String presetsJson) throws JSONException {
+        requireReady();
+        String target = databaseId == null || databaseId.isEmpty() ? activeId : databaseId;
+        getDatabaseName(target);
+        if (presetsJson == null || presetsJson.length() > 65536) throw new IllegalArgumentException("筛选方案数据过大。");
+        JSONArray arr = new JSONArray(presetsJson);
+        JSONArray bounded = new JSONArray();
+        for (int i = 0; i < arr.length() && i < 20; i++) bounded.put(arr.get(i));
+        putMeta("filterPresets:" + target, bounded.toString());
+        return bounded;
+    }
+
+    public void recordHistory(String query, String requestedMode, long recordId) throws JSONException {
+        requireReady();
+        if (activeId.isEmpty()) return;
+        String q = query == null ? "" : query.trim(), mode = normalizeMode(requestedMode);
+        JSONObject record = recordId > 0 ? detail(recordId) : null;
+        if (recordId > 0 && record == null) return;
+        if (q.isEmpty() && record == null) return;
+        if (q.isEmpty()) {
+            if (!record.optString("account").isEmpty()) { q = record.optString("account"); mode = "account"; }
+            else if (!record.optString("asset").isEmpty()) { q = record.optString("asset"); mode = "asset"; }
+            else { q = record.optString("name"); mode = "name"; }
+        }
+        String name;
+        if (record == null) {
+            JSONObject found = searchIn(activeId, q, mode, 1, 0, null);
+            boolean box = "box".equals(found.optString("matchType")) && found.optLong("total") > 0;
+            if (!box && (found.optLong("exactCount") == 1 || found.optLong("total") == 1)) record = found.getJSONArray("items").getJSONObject(0);
+            name = box ? "表箱 · " + found.optLong("total") + "块电表" : found.optLong("total") == 0 ? "未找到用户" : "多位用户（" + found.optLong("total") + "）";
+        } else name = "";
+        if (record != null) name = record.optString("name").isEmpty() ? "未填写户名" : record.optString("name");
+        long resolvedId = record == null ? 0 : record.optLong("id");
+        ContentValues values = new ContentValues();
+        values.put("dataset_id", activeId); values.put("query", q); values.put("mode", mode); values.put("recordId", resolvedId);
+        values.put("name", name); values.put("account", record == null ? "" : record.optString("account"));
+        values.put("area", record == null ? "" : record.optString("area")); values.put("time", System.currentTimeMillis());
+        db.beginTransaction();
+        try {
+            if (resolvedId > 0) db.delete("history", "dataset_id=? AND recordId=?", new String[]{activeId, String.valueOf(resolvedId)});
+            else db.delete("history", "dataset_id=? AND recordId=0 AND query=? AND mode=?", new String[]{activeId, q, mode});
+            db.insertOrThrow("history", null, values);
+            db.execSQL("DELETE FROM history WHERE dataset_id=? AND id NOT IN (SELECT id FROM history WHERE dataset_id=? ORDER BY time DESC,id DESC LIMIT 50)", new Object[]{activeId, activeId});
+            db.setTransactionSuccessful();
+        } finally { db.endTransaction(); }
+    }
+
+    public JSONArray history() throws JSONException {
+        requireReady();
+        JSONArray result = new JSONArray();
+        try (Cursor cursor = db.rawQuery("SELECT query,mode,recordId,name,account,area,time FROM history WHERE dataset_id=? ORDER BY time DESC,id DESC LIMIT 50", new String[]{activeId})) {
+            while (cursor.moveToNext()) result.put(new JSONObject().put("databaseId", activeId).put("query", cursor.getString(0)).put("mode", cursor.getString(1))
+                    .put("recordId", cursor.getLong(2)).put("name", cursor.getString(3)).put("account", cursor.getString(4))
+                    .put("area", cursor.getString(5)).put("time", cursor.getLong(6)));
+        }
+        return result;
+    }
+
+    public void clearHistory() { requireReady(); db.delete("history", "dataset_id=?", new String[]{activeId}); }
+
+    public void saveUiState(String json) throws JSONException {
+        requireReady();
+        if (json == null || json.length() > 65536) throw new IllegalArgumentException("界面状态格式不正确。");
+        putMeta("uiState", new JSONObject(json).toString());
+    }
+
+    public JSONObject loadUiState() throws JSONException { requireReady(); return new JSONObject(meta("uiState", "{}")); }
+
+    public void close() { closeDatabase(); ready = false; }
+
+    private void closeDatabase() {
+        clearAdvancedCache();
+        try { if (db != null) db.close(); }
+        finally { db = null; cachedScanProfile = null; scanProfileDatabaseId = null; }
+    }
+
+    private void migrateLegacy() throws IOException, JSONException {
+        File legacyFile = context.getDatabasePath("tongshi.db");
+        String migratedId = meta("legacyDataset", "");
+        if (!legacyFile.exists() && migratedId.isEmpty()) return;
+        if (migratedId.isEmpty()) {
+            android.database.sqlite.SQLiteDatabase old = android.database.sqlite.SQLiteDatabase.openDatabase(
+                    legacyFile.getPath(), null, android.database.sqlite.SQLiteDatabase.OPEN_READONLY,
+                    database -> { throw new android.database.sqlite.SQLiteDatabaseCorruptException("旧数据库校验失败；文件已保留。"); });
+            try {
+                String id = UUID.randomUUID().toString();
+                String source = oldMeta(old, "source", "原有数据库");
+                String headersJson = oldMeta(old, "headers", "[]");
+                List<String> labels = new ArrayList<>();
+                JSONArray labelsJson = new JSONArray(headersJson);
+                for (int i = 0; i < labelsJson.length(); i++) labels.add(labelsJson.optString(i));
+                int phoneColumn = CsvParser.findPhoneColumn(labels);
+                int boxAssetColumn = CsvParser.findBoxAssetColumn(labels);
+                int boxRowColumn = CsvParser.findBoxRowColumn(labels);
+                int boxColumnColumn = CsvParser.findBoxColumnColumn(labels);
+                int areaCodeColumn = CsvParser.findAreaCodeColumn(labels);
+                int standardAreaColumn = CsvParser.findStandardAreaColumn(labels);
+                int addressColumn = CsvParser.findAddressColumn(labels);
+                boolean hasPhone = false;
+                try (Cursor columns = old.rawQuery("PRAGMA table_info(records)", null)) {
+                    while (columns.moveToNext()) if ("phone".equals(columns.getString(1))) hasPhone = true;
+                }
+                long recordCount = oldCount(old, "records"), historyCount = oldCount(old, "history");
+                long idOffset = count("SELECT COALESCE(MAX(id),0) FROM records", null);
+                long updatedAt;
+                try { updatedAt = Long.parseLong(oldMeta(old, "updatedAt", "0")); }
+                catch (NumberFormatException invalidDate) { updatedAt = 0; }
+                db.beginTransaction();
+                try {
+                    insertDataset(id, availableName(source.replaceFirst("(?i)\\.csv$", "")), source, headersJson, oldMeta(old, "encoding", ""), updatedAt, false);
+                    try (Cursor cursor = old.rawQuery("SELECT id,account,name,asset,area," + (hasPhone ? "phone" : "''") + ",raw FROM records ORDER BY id", null);
+                         SQLiteStatement statement = db.compileStatement("INSERT INTO records(id,dataset_id,account,name,asset,area,phone,boxAsset,boxRow,boxColumn,areaCode,standardArea,address,raw) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)")) {
+                        while (cursor.moveToNext()) {
+                            String phone = cursor.getString(5);
+                            if (!hasPhone && phoneColumn >= 0) {
+                                try { phone = PhoneNumbers.normalize(new JSONArray(cursor.getString(6)).optString(phoneColumn, "")); }
+                                catch (JSONException badRow) { phone = ""; }
+                            }
+                            statement.clearBindings(); statement.bindLong(1, cursor.getLong(0) + idOffset); statement.bindString(2, id);
+                            for (int i = 1; i <= 4; i++) statement.bindString(i + 2, cursor.getString(i));
+                            statement.bindString(7, phone == null ? "" : phone); statement.bindString(8, recoverBoxAsset(cursor.getString(6), boxAssetColumn));
+                            statement.bindString(9, recoverPosition(cursor.getString(6), boxRowColumn));
+                            statement.bindString(10, recoverPosition(cursor.getString(6), boxColumnColumn));
+                            statement.bindString(11, recoverLocation(cursor.getString(6), areaCodeColumn, true));
+                            statement.bindString(12, recoverLocation(cursor.getString(6), standardAreaColumn, false));
+                            statement.bindString(13, recoverLocation(cursor.getString(6), addressColumn, false));
+                            statement.bindString(14, cursor.getString(6)); statement.executeInsert();
+                        }
+                    }
+                    try (Cursor cursor = old.rawQuery("SELECT query,mode,recordId,name,account,area,time FROM history ORDER BY time,id", null)) {
+                        while (cursor.moveToNext()) {
+                            String query = cursor.getString(0), mode = cursor.getString(1), name = cursor.getString(3);
+                            String account = cursor.getString(4), area = cursor.getString(5);
+                            long recordId = cursor.getLong(2) > 0 ? cursor.getLong(2) + idOffset : 0;
+                            if (recordId > 0 && count("SELECT COUNT(*) FROM records WHERE dataset_id=? AND id=?", new String[]{id, String.valueOf(recordId)}) == 0) recordId = 0;
+                            if (name == null || name.isEmpty()) {
+                                JSONObject found = searchIn(id, query, mode, 1, 0, null);
+                                if (found.optLong("exactCount") == 1 || found.optLong("total") == 1) {
+                                    JSONObject record = found.getJSONArray("items").getJSONObject(0);
+                                    name = record.optString("name", "未填写户名"); recordId = record.optLong("id");
+                                    account = record.optString("account"); area = record.optString("area");
+                                } else name = found.optLong("total") == 0 ? "未找到用户" : "多位用户（" + found.optLong("total") + "）";
+                            }
+                            ContentValues values = new ContentValues();
+                            values.put("dataset_id", id); values.put("query", query); values.put("mode", mode); values.put("recordId", recordId);
+                            values.put("name", name.isEmpty() ? "未填写户名" : name); values.put("account", account); values.put("area", area); values.put("time", cursor.getLong(6));
+                            db.insertOrThrow("history", null, values);
+                        }
+                    }
+                    if (count("SELECT COUNT(*) FROM records WHERE dataset_id=?", new String[]{id}) != recordCount ||
+                            count("SELECT COUNT(*) FROM history WHERE dataset_id=?", new String[]{id}) != historyCount)
+                        throw new IOException("旧数据迁移数量校验失败，原数据库已保留。");
+                    putMeta("activeDataset", id); putMeta("legacyDataset", id);
+                    putMeta("legacyRecords", String.valueOf(recordCount)); putMeta("legacyHistory", String.valueOf(historyCount));
+                    putMeta("legacyDigest", datasetDigest(id));
+                    db.setTransactionSuccessful();
+                } finally { db.endTransaction(); }
+                migratedId = id;
+            } finally { old.close(); }
+            closeDatabase(); openDatabase();
+        }
+        if (!"1".equals(meta("legacyCleaned", ""))) {
+            if (count("SELECT COUNT(*) FROM records WHERE dataset_id=?", new String[]{migratedId}) != Long.parseLong(meta("legacyRecords", "-1")) ||
+                    count("SELECT COUNT(*) FROM history WHERE dataset_id=?", new String[]{migratedId}) != Long.parseLong(meta("legacyHistory", "-1")) ||
+                    !datasetDigest(migratedId).equals(meta("legacyDigest", "")))
+                throw new IOException("迁移后校验失败，原数据库已保留。请勿卸载应用。");
+            try (Cursor check = db.rawQuery("PRAGMA integrity_check", null)) {
+                if (!check.moveToFirst() || !"ok".equalsIgnoreCase(check.getString(0))) throw new IOException("新数据库完整性校验失败，原数据库已保留。");
+            }
+            for (String suffix : new String[]{"-wal", "-shm", "-journal", ""}) {
+                File file = new File(legacyFile.getPath() + suffix);
+                if (file.exists() && !file.delete()) throw new IOException("数据已迁移，但旧文件清理失败。请重新打开应用完成清理。");
+            }
+            putMeta("legacyCleaned", "1");
+        }
+    }
+
+    private String datasetDigest(String datasetId) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            for (String query : new String[]{"SELECT id,dataset_id,account,name,asset,area,phone,raw FROM records WHERE dataset_id=? ORDER BY id",
+                    "SELECT id,dataset_id,query,mode,recordId,name,account,area,time FROM history WHERE dataset_id=? ORDER BY id"}) {
+                try (Cursor cursor = db.rawQuery(query, new String[]{datasetId})) {
+                    while (cursor.moveToNext()) for (int i = 0; i < cursor.getColumnCount(); i++) {
+                        byte[] bytes = cursor.getString(i).getBytes(StandardCharsets.UTF_8);
+                        digest.update(new byte[]{(byte)(bytes.length >>> 24), (byte)(bytes.length >>> 16), (byte)(bytes.length >>> 8), (byte) bytes.length});
+                        digest.update(bytes);
+                    }
+                }
+            }
+            StringBuilder hex = new StringBuilder();
+            for (byte value : digest.digest()) hex.append(String.format(Locale.ROOT, "%02x", value & 255));
+            return hex.toString();
+        } catch (NoSuchAlgorithmException impossible) { throw new IllegalStateException(impossible); }
+    }
+
+    private static long oldCount(android.database.sqlite.SQLiteDatabase old, String table) {
+        try (Cursor cursor = old.rawQuery("SELECT COUNT(*) FROM " + table, null)) { return cursor.moveToFirst() ? cursor.getLong(0) : 0; }
+    }
+    private static String oldMeta(android.database.sqlite.SQLiteDatabase old, String key, String fallback) {
+        try (Cursor cursor = old.rawQuery("SELECT value FROM meta WHERE key=?", new String[]{key})) { return cursor.moveToFirst() ? cursor.getString(0) : fallback; }
+    }
+    private long count(String sql, String[] args) {
+        try (Cursor cursor = db.rawQuery(sql, args)) { return cursor.moveToFirst() ? cursor.getLong(0) : 0; }
+    }
+    private String meta(String key, String fallback) {
+        try (Cursor cursor = db.rawQuery("SELECT value FROM meta WHERE key=?", new String[]{key})) { return cursor.moveToFirst() ? cursor.getString(0) : fallback; }
+    }
+    private void putMeta(String key, String value) {
+        ContentValues values = new ContentValues(); values.put("key", key); values.put("value", value);
+        db.insertWithOnConflict("meta", null, values, SQLiteDatabase.CONFLICT_REPLACE);
+    }
+    private static String displayLabel(String label) {
+        if ("custNo".equalsIgnoreCase(label)) return "户号";
+        if ("custName".equalsIgnoreCase(label)) return "户名";
+        if ("custClsName".equalsIgnoreCase(label)) return "用电类别";
+        if ("ecAddr".equalsIgnoreCase(label)) return "用电地址";
+        if ("suplTypeName".equalsIgnoreCase(label)) return "供电类型";
+        return label;
+    }
+    private static String[] array(List<String> values) { return values.toArray(new String[0]); }
+    private static String normalizeMode(String mode) { return "account".equals(mode) || "name".equals(mode) || "asset".equals(mode) || "box".equals(mode) || "boxExact".equals(mode) || "scan".equals(mode) ? mode : "all"; }
+}

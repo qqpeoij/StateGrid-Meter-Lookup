@@ -1,0 +1,20 @@
+# Gradle & Android build artifacts
+.gradle/
+build/
+app/build/
+*/build/
+captures/
+.navigation/
+
+# IDE & OS
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
+local.properties
+
+# Signing keys & secrets (never commit!)
+signing/
+*.jks
+*.keystore
+release.properties

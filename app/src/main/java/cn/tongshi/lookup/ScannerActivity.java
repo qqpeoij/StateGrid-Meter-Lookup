@@ -1,0 +1,1300 @@
+package cn.tongshi.lookup;
+
+import android.Manifest;
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
+import android.content.Intent;
+import android.content.pm.ActivityInfo;
+import android.content.pm.PackageManager;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.ImageFormat;
+import android.graphics.Paint;
+import android.graphics.RectF;
+import android.graphics.Rect;
+import android.graphics.drawable.GradientDrawable;
+import android.hardware.Camera;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.HandlerThread;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.provider.Settings;
+import android.view.Gravity;
+import android.view.Surface;
+import android.view.SurfaceHolder;
+import android.view.SurfaceView;
+import android.view.MotionEvent;
+import android.view.ScaleGestureDetector;
+import android.view.View;
+import android.view.WindowManager;
+import android.widget.Button;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.SeekBar;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Collections;
+import java.io.IOException;
+import java.util.concurrent.CancellationException;
+import java.util.function.BooleanSupplier;
+
+/** Offline barcode scanner. Frames stay on device and are never saved. */
+@SuppressWarnings("deprecation")
+public final class ScannerActivity extends Activity implements SurfaceHolder.Callback {
+    private static final int CAMERA_PERMISSION = 301;
+    private static final int PHOTO_PICKER = 302;
+    private static final long FRAME_RETRY_MS = 10L;
+    private static final int TEAL = 0xff31d7bc;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private HandlerThread decodeThread;
+    private Handler decoder;
+    private FrameLayout root;
+    private SurfaceView surface;
+    private Viewfinder finder;
+    private LinearLayout notice;
+    private TextView noticeTitle;
+    private TextView noticeBody;
+    private Button noticeAction;
+    private Button torchButton;
+    private Button photoButton;
+    private TextView zoomLabel;
+    private SeekBar zoomSlider;
+    private LinearLayout zoomShortcuts;
+    private ScaleGestureDetector scaleDetector;
+    private boolean pinchGesture;
+    private double pinchRatio = 1;
+    private ZoomSteps zoomSteps = new ZoomSteps(null, 0);
+    private double requestedZoomRatio = 1;
+    private int currentZoomIndex;
+    private int pendingZoomIndex = -1;
+    private final Runnable zoomApply = this::applyPendingZoom;
+    private ScanRules scanRules = new ScanRules(new int[0], false);
+    private LiveBarcodeDecoder liveDecoder;
+    private int[] liveRegion;
+    private Camera camera;
+    private boolean resumed;
+    private boolean surfaceReady;
+    private boolean permissionRequested;
+    private boolean torch;
+    private boolean finished;
+    private boolean pickerActive;
+    private boolean photoDecoding;
+    private boolean photoChoiceVisible;
+    private Uri pendingPhoto;
+    private volatile int photoSession;
+    private int previewWidth;
+    private int previewHeight;
+    private int displayOrientation;
+    private boolean batchMode;
+    private final LinkedHashSet<String> batchCodes = new LinkedHashSet<>();
+    private String lastBatchCode = "";
+    private long lastBatchAt;
+    private TextView batchToggle;
+    private TextView soundToggle;
+    private boolean beepEnabled = true;
+    private boolean soundLoud = true;
+    private boolean vibrateEnabled = true;
+    private int batchCooldownMs = 1800;
+    private boolean desiredTorch;
+    private LinearLayout batchBar;
+    private TextView batchStatus;
+    private Button batchUndoButton;
+    private Button batchDoneButton;
+    private final Runnable autoRefocusTask = this::periodicFocusFallback;
+    // Changed only on the UI thread; volatile also cancels background work after pause.
+    private volatile int session;
+
+    @Override public void onCreate(Bundle state) {
+        super.onCreate(state);
+        setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        getWindow().setStatusBarColor(Color.rgb(9, 22, 27));
+        getWindow().setNavigationBarColor(Color.rgb(9, 22, 27));
+        getWindow().getDecorView().setSystemUiVisibility(0);
+        try {
+            int[] lengths = getIntent().getIntArrayExtra("scan_lengths");
+            scanRules = new ScanRules(lengths == null ? new int[0] : lengths,
+                    getIntent().getBooleanExtra("scan_numeric_only", false));
+        } catch (IllegalArgumentException error) {
+            finished = true;
+            Toast.makeText(this, "扫码规则读取失败，请返回后重试", Toast.LENGTH_LONG).show();
+            setResult(RESULT_CANCELED);
+            finish();
+            return;
+        }
+        liveDecoder = new LiveBarcodeDecoder(scanRules);
+        batchMode = state != null ? state.getBoolean("batchMode", false)
+                : getIntent().getBooleanExtra("batch_mode", false);
+        desiredTorch = state != null ? state.getBoolean("desiredTorch", false) : AppSettings.isDefaultTorch(this);
+        beepEnabled = AppSettings.isBeepEnabled(this);
+        soundLoud = AppSettings.isSoundLoud(this);
+        vibrateEnabled = AppSettings.isVibrateEnabled(this);
+        batchCooldownMs = AppSettings.batchCooldownMs(this);
+        if (state != null) {
+            ArrayList<String> savedBatch = state.getStringArrayList("batchCodes");
+            if (savedBatch != null) batchCodes.addAll(savedBatch);
+        }
+        permissionRequested = state != null && state.getBoolean("cameraPermissionRequested", false);
+        pickerActive = state != null && state.getBoolean("pickerActive", false);
+        if (state != null && state.getString("pendingPhoto") != null)
+            pendingPhoto = Uri.parse(state.getString("pendingPhoto"));
+        if (state != null) requestedZoomRatio = state.getDouble("zoomRatio", 1);
+        decodeThread = new HandlerThread("BarcodeDecode");
+        decodeThread.start();
+        decoder = new Handler(decodeThread.getLooper());
+        buildUi();
+    }
+
+    private void buildUi() {
+        root = new FrameLayout(this);
+        root.setBackgroundColor(Color.rgb(9, 22, 27));
+        surface = new SurfaceView(this);
+        root.addView(surface, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
+        surface.getHolder().addCallback(this);
+        scaleDetector = new ScaleGestureDetector(this, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            @Override public boolean onScaleBegin(ScaleGestureDetector detector) {
+                if (camera == null || !zoomSteps.supported()) return false;
+                pinchGesture = true;
+                pinchRatio = requestedZoomRatio;
+                return true;
+            }
+            @Override public boolean onScale(ScaleGestureDetector detector) {
+                pinchRatio = Math.max(zoomSteps.minimum(), Math.min(zoomSteps.maximum(),
+                        pinchRatio * detector.getScaleFactor()));
+                requestZoom(zoomSteps.closestIndex(pinchRatio));
+                return true;
+            }
+        });
+        surface.setOnTouchListener((view, event) -> {
+            scaleDetector.onTouchEvent(event);
+            if (event.getActionMasked() == MotionEvent.ACTION_UP) {
+                if (!pinchGesture) {
+                    view.performClick();
+                    if (finder != null) finder.showFocusRing(event.getX(), event.getY());
+                    focusAt(event.getX(), event.getY());
+                }
+                pinchGesture = false;
+            } else if (event.getActionMasked() == MotionEvent.ACTION_CANCEL) pinchGesture = false;
+            return true;
+        });
+        finder = new Viewfinder();
+        root.addView(finder, new FrameLayout.LayoutParams(-1, -1));
+
+        LinearLayout header = new LinearLayout(this);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(dp(12), dp(10), dp(16), dp(10));
+        header.setBackgroundColor(Color.argb(225, 9, 22, 27));
+        TextView back = text("‹ 返回", 16, Color.WHITE);
+        back.setGravity(Gravity.CENTER);
+        back.setContentDescription("返回查询页面");
+        back.setOnClickListener(v -> cancel());
+        header.addView(back, new LinearLayout.LayoutParams(dp(72), dp(48)));
+        TextView title = text("扫码查询", 21, Color.WHITE);
+        title.setTypeface(null, android.graphics.Typeface.BOLD);
+        header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        soundToggle = text(beepEnabled ? "音:开" : "音:关", 12, Color.WHITE);
+        soundToggle.setPadding(dp(9), dp(7), dp(9), dp(7));
+        soundToggle.setContentDescription("切换扫码提示音开关");
+        soundToggle.setOnClickListener(v -> toggleSound());
+        LinearLayout.LayoutParams soundParams = new LinearLayout.LayoutParams(-2, -2);
+        soundParams.setMargins(0, 0, dp(6), 0);
+        header.addView(soundToggle, soundParams);
+        batchToggle = text("单次扫码", 12, Color.WHITE);
+        batchToggle.setPadding(dp(11), dp(7), dp(11), dp(7));
+        batchToggle.setContentDescription("切换单次扫码或连续扫码");
+        batchToggle.setOnClickListener(v -> toggleBatchMode());
+        header.addView(batchToggle);
+        root.addView(header, new FrameLayout.LayoutParams(-1, dp(72), Gravity.TOP));
+
+        LinearLayout zoomPanel = new LinearLayout(this);
+        zoomPanel.setOrientation(LinearLayout.VERTICAL);
+        zoomPanel.setPadding(dp(12), dp(5), dp(12), dp(6));
+        zoomPanel.setBackground(rounded(Color.argb(225, 20, 40, 46), 16));
+        LinearLayout zoomRow = new LinearLayout(this);
+        zoomRow.setGravity(Gravity.CENTER_VERTICAL);
+        zoomLabel = text("变焦 1×", 13, Color.WHITE);
+        zoomRow.addView(zoomLabel, new LinearLayout.LayoutParams(dp(76), dp(36)));
+        zoomLabel.setGravity(Gravity.CENTER_VERTICAL);
+        zoomSlider = new SeekBar(this);
+        zoomSlider.setMax(1000);
+        zoomSlider.setEnabled(false);
+        zoomSlider.setProgressTintList(android.content.res.ColorStateList.valueOf(TEAL));
+        zoomSlider.setThumbTintList(android.content.res.ColorStateList.valueOf(TEAL));
+        zoomSlider.setContentDescription("拖动调整相机变焦，也可在画面上双指缩放");
+        zoomSlider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar bar, int progress, boolean user) {
+                if (user && zoomSteps.supported()) requestZoom(zoomSteps.indexForProgress(progress));
+            }
+            @Override public void onStartTrackingTouch(SeekBar bar) { }
+            @Override public void onStopTrackingTouch(SeekBar bar) {
+                if (pendingZoomIndex >= 0) { main.removeCallbacks(zoomApply); applyPendingZoom(); }
+            }
+        });
+        zoomRow.addView(zoomSlider, new LinearLayout.LayoutParams(0, dp(36), 1));
+        zoomPanel.addView(zoomRow);
+        zoomShortcuts = new LinearLayout(this);
+        zoomShortcuts.setGravity(Gravity.CENTER);
+        zoomPanel.addView(zoomShortcuts, new LinearLayout.LayoutParams(-1, dp(30)));
+        FrameLayout.LayoutParams zoomParams = new FrameLayout.LayoutParams(-1, -2, Gravity.TOP);
+        zoomParams.setMargins(dp(20), dp(80), dp(20), 0);
+        root.addView(zoomPanel, zoomParams);
+
+        LinearLayout footer = new LinearLayout(this);
+        footer.setOrientation(LinearLayout.VERTICAL);
+        footer.setGravity(Gravity.CENTER);
+        footer.setPadding(dp(24), dp(16), dp(24), dp(20));
+        footer.setBackground(rounded(Color.argb(240, 9, 22, 27), 24));
+        batchBar = new LinearLayout(this);
+        batchBar.setOrientation(LinearLayout.HORIZONTAL);
+        batchBar.setGravity(Gravity.CENTER_VERTICAL);
+        batchBar.setPadding(dp(12), dp(8), dp(8), dp(8));
+        batchBar.setBackground(rounded(Color.rgb(20, 48, 52), 14));
+        batchStatus = text("连续扫码：已扫 0 个", 12, Color.rgb(218, 240, 236));
+        batchStatus.setOnClickListener(v -> showBatchManagerDialog());
+        batchBar.addView(batchStatus, new LinearLayout.LayoutParams(0, -2, 1));
+        batchUndoButton = action("撤销", false);
+        batchUndoButton.setTextSize(12);
+        batchUndoButton.setPadding(dp(9), 0, dp(9), 0);
+        batchUndoButton.setOnClickListener(v -> undoLastBatchCode());
+        LinearLayout.LayoutParams undoParams = new LinearLayout.LayoutParams(-2, dp(36));
+        undoParams.setMargins(dp(4), 0, dp(4), 0);
+        batchBar.addView(batchUndoButton, undoParams);
+        Button batchClear = action("清空", false);
+        batchClear.setTextSize(12);
+        batchClear.setPadding(dp(9), 0, dp(9), 0);
+        batchClear.setOnClickListener(v -> {
+            batchCodes.clear();
+            lastBatchCode = "";
+            updateBatchUi("已清空，请继续对准下一个条码");
+        });
+        LinearLayout.LayoutParams clearParams = new LinearLayout.LayoutParams(-2, dp(36));
+        clearParams.setMargins(0, 0, dp(6), 0);
+        batchBar.addView(batchClear, clearParams);
+        batchDoneButton = action("完成(0)", true);
+        batchDoneButton.setTextSize(12);
+        batchDoneButton.setPadding(dp(12), 0, dp(12), 0);
+        batchDoneButton.setOnClickListener(v -> finishBatch());
+        batchBar.addView(batchDoneButton, new LinearLayout.LayoutParams(-2, dp(36)));
+        LinearLayout.LayoutParams batchBarParams = new LinearLayout.LayoutParams(-1, -2);
+        batchBarParams.setMargins(0, 0, 0, dp(12));
+        footer.addView(batchBar, batchBarParams);
+        TextView hint = text("对准电表或表箱条码，识别后自动查询", 14, Color.rgb(202, 218, 219));
+        hint.setGravity(Gravity.CENTER);
+        footer.addView(hint, new LinearLayout.LayoutParams(-1, -2));
+        TextView rulesHint = text(ruleDescription(), 12, TEAL);
+        rulesHint.setGravity(Gravity.CENTER);
+        rulesHint.setPadding(0, dp(7), 0, 0);
+        footer.addView(rulesHint, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout actions = new LinearLayout(this);
+        actions.setPadding(0, dp(16), 0, 0);
+        torchButton = action("打开补光", false);
+        torchButton.setEnabled(false);
+        torchButton.setOnClickListener(v -> toggleTorch());
+        LinearLayout.LayoutParams half = new LinearLayout.LayoutParams(0, dp(52), 1);
+        half.setMargins(0, 0, dp(6), 0);
+        actions.addView(torchButton, half);
+        photoButton = action("本地图片", true);
+        photoButton.setContentDescription("选择本地图片识别条形码或二维码");
+        photoButton.setOnClickListener(v -> pickPhoto());
+        LinearLayout.LayoutParams otherHalf = new LinearLayout.LayoutParams(0, dp(52), 1);
+        otherHalf.setMargins(dp(6), 0, 0, 0);
+        actions.addView(photoButton, otherHalf);
+        footer.addView(actions, new LinearLayout.LayoutParams(-1, -2));
+        TextView manual = text("返回手动输入", 13, Color.rgb(190, 210, 212));
+        manual.setGravity(Gravity.CENTER);
+        manual.setPadding(0, dp(14), 0, dp(2));
+        manual.setOnClickListener(v -> cancel());
+        footer.addView(manual, new LinearLayout.LayoutParams(-1, dp(42)));
+        FrameLayout.LayoutParams footerParams = new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
+        footerParams.setMargins(dp(12), 0, dp(12), dp(12));
+        root.addView(footer, footerParams);
+
+        notice = new LinearLayout(this);
+        notice.setOrientation(LinearLayout.VERTICAL);
+        notice.setGravity(Gravity.CENTER);
+        notice.setPadding(dp(24), dp(24), dp(24), dp(24));
+        notice.setBackground(rounded(Color.rgb(20, 40, 46), 22));
+        noticeTitle = text("正在打开相机", 20, Color.WHITE);
+        noticeTitle.setTypeface(null, android.graphics.Typeface.BOLD);
+        noticeTitle.setGravity(Gravity.CENTER);
+        notice.addView(noticeTitle, new LinearLayout.LayoutParams(-1, -2));
+        noticeBody = text("请稍候", 14, Color.rgb(193, 211, 213));
+        noticeBody.setGravity(Gravity.CENTER);
+        noticeBody.setPadding(0, dp(12), 0, dp(20));
+        notice.addView(noticeBody, new LinearLayout.LayoutParams(-1, -2));
+        noticeAction = action("重试", true);
+        notice.addView(noticeAction, new LinearLayout.LayoutParams(-1, dp(50)));
+        FrameLayout.LayoutParams noticeParams = new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER);
+        noticeParams.setMargins(dp(32), dp(80), dp(32), dp(140));
+        root.addView(notice, noticeParams);
+        notice.setVisibility(View.GONE);
+        setContentView(root);
+        updateBatchUi(null);
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        resumed = true;
+        if (finished) return;
+        if (pendingPhoto != null) {
+            Uri selected = pendingPhoto;
+            pendingPhoto = null;
+            decodePhoto(selected);
+            return;
+        }
+        if (pickerActive || photoDecoding || photoChoiceVisible) return;
+        resumeCamera();
+    }
+
+    private void resumeCamera() {
+        if (!resumed || pickerActive || photoDecoding || photoChoiceVisible || finished) return;
+        if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            openCameraIfReady();
+        } else if (!permissionRequested) {
+            askPermission();
+        } else {
+            showPermissionNotice();
+        }
+    }
+
+    @Override protected void onPause() {
+        resumed = false;
+        closeCamera();
+        // Never deliver a decoded image into another app or after the user leaves this screen.
+        if (photoDecoding) {
+            photoSession++;
+            photoDecoding = false;
+            photoButton.setEnabled(true);
+        }
+        super.onPause();
+    }
+
+    @Override protected void onDestroy() {
+        closeCamera();
+        photoSession++;
+        main.removeCallbacksAndMessages(null);
+        if (decoder != null) decoder.removeCallbacksAndMessages(null);
+        if (decodeThread != null) decodeThread.quitSafely();
+        super.onDestroy();
+    }
+
+    @Override protected void onSaveInstanceState(Bundle out) {
+        out.putBoolean("cameraPermissionRequested", permissionRequested);
+        out.putBoolean("pickerActive", pickerActive);
+        out.putBoolean("batchMode", batchMode);
+        out.putBoolean("desiredTorch", desiredTorch);
+        out.putStringArrayList("batchCodes", new ArrayList<>(batchCodes));
+        out.putDouble("zoomRatio", requestedZoomRatio);
+        if (pendingPhoto != null) out.putString("pendingPhoto", pendingPhoto.toString());
+        super.onSaveInstanceState(out);
+    }
+
+    private void askPermission() {
+        permissionRequested = true;
+        requestPermissions(new String[]{Manifest.permission.CAMERA}, CAMERA_PERMISSION);
+    }
+
+    @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(requestCode, permissions, results);
+        if (requestCode != CAMERA_PERMISSION) return;
+        if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) {
+            openCameraIfReady();
+        } else {
+            showPermissionNotice();
+        }
+    }
+
+    private void showPermissionNotice() {
+        boolean canAskAgain = shouldShowRequestPermissionRationale(Manifest.permission.CAMERA);
+        showNotice("可选择本地图片", "相机用于本机扫码，不会保存或上传画面。无需相机权限，也可以点下方“本地图片”识别，或返回手动输入。",
+                canAskAgain ? "重新授权" : "前往设置开启", () -> {
+                    if (canAskAgain) askPermission();
+                    else {
+                        try {
+                            startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                    Uri.parse("package:" + getPackageName())));
+                        } catch (RuntimeException e) {
+                            Toast.makeText(this, "请在手机设置中允许本应用使用相机", Toast.LENGTH_LONG).show();
+                        }
+                    }
+                });
+    }
+
+    @Override public void surfaceCreated(SurfaceHolder holder) {
+        surfaceReady = true;
+        openCameraIfReady();
+    }
+
+    @Override public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+        if (camera != null) fitPreview();
+        else openCameraIfReady();
+    }
+
+    @Override public void surfaceDestroyed(SurfaceHolder holder) {
+        surfaceReady = false;
+        closeCamera();
+    }
+
+    private void openCameraIfReady() {
+        if (!resumed || !surfaceReady || finished || camera != null || isFinishing()
+                || pickerActive || photoDecoding || photoChoiceVisible) return;
+        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) return;
+        Camera opened = null;
+        try {
+            int count = Camera.getNumberOfCameras();
+            if (count == 0) throw new IllegalStateException("No camera");
+            int selected = 0;
+            Camera.CameraInfo info = new Camera.CameraInfo();
+            for (int i = 0; i < count; i++) {
+                Camera.getCameraInfo(i, info);
+                if (info.facing == Camera.CameraInfo.CAMERA_FACING_BACK) { selected = i; break; }
+            }
+            Camera.getCameraInfo(selected, info);
+            opened = Camera.open(selected);
+            configureCamera(opened);
+            int rotation = getWindowManager().getDefaultDisplay().getRotation();
+            int degrees = rotation == Surface.ROTATION_90 ? 90 : rotation == Surface.ROTATION_180 ? 180
+                    : rotation == Surface.ROTATION_270 ? 270 : 0;
+            displayOrientation = info.facing == Camera.CameraInfo.CAMERA_FACING_FRONT
+                    ? (360 - (info.orientation + degrees) % 360) % 360
+                    : (info.orientation - degrees + 360) % 360;
+            opened.setDisplayOrientation(displayOrientation);
+            opened.setPreviewDisplay(surface.getHolder());
+            final Camera active = opened;
+            opened.setErrorCallback((error, c) -> main.post(() -> {
+                if (camera == active && resumed) {
+                    closeCamera();
+                    showCameraError();
+                }
+            }));
+            camera = opened;
+            configureZoom(opened);
+            session++;
+            fitPreview();
+            opened.startPreview();
+            notice.setVisibility(View.GONE);
+            finder.setScanning(true);
+            restoreTorchIfDesired(opened);
+            updateTorchButton();
+            requestFrame(opened, session);
+            main.removeCallbacks(autoRefocusTask);
+            main.postDelayed(() -> { if (camera == active && resumed) focus(); }, 350);
+            main.postDelayed(autoRefocusTask, 2800);
+        } catch (Exception e) {
+            if (opened != null && opened != camera) {
+                try { opened.release(); } catch (RuntimeException ignored) { }
+            }
+            closeCamera();
+            showCameraError();
+        }
+    }
+
+    private void configureCamera(Camera c) {
+        Camera.Parameters params = c.getParameters();
+        Camera.Size chosen = choosePreview(params.getSupportedPreviewSizes());
+        if (chosen != null) params.setPreviewSize(chosen.width, chosen.height);
+        List<Integer> formats = params.getSupportedPreviewFormats();
+        if (formats != null && formats.contains(ImageFormat.NV21)) params.setPreviewFormat(ImageFormat.NV21);
+        List<String> focusModes = params.getSupportedFocusModes();
+        if (focusModes != null) {
+            if (focusModes.contains(Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE))
+                params.setFocusMode(Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE);
+            else if (focusModes.contains(Camera.Parameters.FOCUS_MODE_CONTINUOUS_VIDEO))
+                params.setFocusMode(Camera.Parameters.FOCUS_MODE_CONTINUOUS_VIDEO);
+            else if (focusModes.contains(Camera.Parameters.FOCUS_MODE_AUTO))
+                params.setFocusMode(Camera.Parameters.FOCUS_MODE_AUTO);
+        }
+        List<String> flashModes = params.getSupportedFlashModes();
+        if (flashModes != null && flashModes.contains(Camera.Parameters.FLASH_MODE_OFF))
+            params.setFlashMode(Camera.Parameters.FLASH_MODE_OFF);
+        try {
+            c.setParameters(params);
+        } catch (RuntimeException e) {
+            // Some vendor camera drivers reject combined settings. Keep their safe defaults.
+            params = c.getParameters();
+            if (formats != null && formats.contains(ImageFormat.NV21)) {
+                params.setPreviewFormat(ImageFormat.NV21);
+                c.setParameters(params);
+            }
+        }
+        params = c.getParameters();
+        // NV21 and YV12 both place the full, tightly packed luminance plane first for common widths.
+        // Require NV21 here so unusual YV12 row alignment can never corrupt a decode.
+        if (params.getPreviewFormat() != ImageFormat.NV21)
+            throw new IllegalStateException("Unsupported camera preview format");
+        previewWidth = params.getPreviewSize().width;
+        previewHeight = params.getPreviewSize().height;
+        torch = false;
+    }
+
+    private Camera.Size choosePreview(List<Camera.Size> sizes) {
+        if (sizes == null || sizes.isEmpty()) return null;
+        Camera.Size best = null;
+        double score = Double.MAX_VALUE;
+        for (Camera.Size size : sizes) {
+            // Prefer 1280 x 720: enough detail for long meter labels without decoding 4K frames.
+            double candidate = Math.abs(Math.log((double) size.width * size.height / (1280 * 720)))
+                    + Math.abs((double) size.width / size.height - 16.0 / 9.0) * 1.5;
+            if (size.width < 640) candidate += 3;
+            if (size.width > 1920 || size.height > 1080) candidate += 4;
+            if (candidate < score) { score = candidate; best = size; }
+        }
+        return best;
+    }
+
+    private void fitPreview() {
+        if (previewWidth == 0 || root.getWidth() == 0 || root.getHeight() == 0) return;
+        boolean rotated = displayOrientation == 90 || displayOrientation == 270;
+        int width = rotated ? previewHeight : previewWidth;
+        int height = rotated ? previewWidth : previewHeight;
+        float scale = Math.max((float) root.getWidth() / width, (float) root.getHeight() / height);
+        int targetWidth = Math.round(width * scale);
+        int targetHeight = Math.round(height * scale);
+        FrameLayout.LayoutParams old = (FrameLayout.LayoutParams) surface.getLayoutParams();
+        if (old.width != targetWidth || old.height != targetHeight)
+            surface.setLayoutParams(new FrameLayout.LayoutParams(targetWidth, targetHeight, Gravity.CENTER));
+        liveRegion = LiveBarcodeDecoder.roiForPreview(previewWidth, previewHeight,
+                displayOrientation, root.getWidth(), root.getHeight(),
+                getResources().getDisplayMetrics().density);
+        liveDecoder.setRegion(liveRegion);
+    }
+
+    private void requestFrame(Camera active, int token) {
+        if (!resumed || finished || camera != active || token != session) return;
+        try {
+            active.setOneShotPreviewCallback((data, suppliedBy) -> {
+                if (!resumed || finished || camera != active || token != session) return;
+                final int width = previewWidth;
+                final int height = previewHeight;
+                // Exactly one callback is armed at a time. This byte array stays owned by this
+                // decode until the next one-shot callback is requested, so no camera buffer races.
+                decoder.post(() -> {
+                    String barcode = null;
+                    if (token == session && data != null && data.length >= width * height) {
+                        barcode = liveDecoder.decode(data, width, height, displayOrientation,
+                                false, () -> token != session);
+                    }
+                    final String result = barcode;
+                    main.post(() -> {
+                        if (!resumed || finished || token != session || camera != active) return;
+                        if (result != null) handleLiveDecoded(result, active, token);
+                        else main.postDelayed(() -> requestFrame(active, token), FRAME_RETRY_MS);
+                    });
+                });
+            });
+        } catch (RuntimeException e) {
+            closeCamera();
+            if (resumed) showCameraError();
+        }
+    }
+
+    static String decodeFrame(byte[] frame, int width, int height, BooleanSupplier cancelled) {
+        return new LiveBarcodeDecoder(new ScanRules(new int[0], false))
+                .decode(frame, width, height, 0, true, cancelled);
+    }
+
+    private void toggleSound() {
+        beepEnabled = !beepEnabled;
+        AppSettings.setBeepEnabled(this, beepEnabled);
+        updateSoundUi();
+        if (beepEnabled) {
+            ScanSoundPlayer.playSuccess(soundLoud);
+            if (ScanSoundPlayer.isMediaMuted(this)) {
+                Toast.makeText(this, "手机媒体音量为 0，请按音量+调大", Toast.LENGTH_SHORT).show();
+            }
+        }
+    }
+
+    private void updateSoundUi() {
+        if (soundToggle == null) return;
+        soundToggle.setText(beepEnabled ? "音:开" : "音:关");
+        soundToggle.setTextColor(beepEnabled ? Color.rgb(7, 37, 34) : Color.rgb(185, 210, 212));
+        soundToggle.setBackground(rounded(beepEnabled ? TEAL : Color.argb(40, 255, 255, 255), 12));
+    }
+
+    private void notifySuccessFeedback() {
+        if (beepEnabled) ScanSoundPlayer.playSuccess(soundLoud);
+        if (vibrateEnabled) ScanSoundPlayer.vibrateSuccess(this);
+        if (finder != null) finder.flashScanSuccess(false);
+    }
+
+    private void notifyDuplicateFeedback() {
+        if (beepEnabled) ScanSoundPlayer.playDuplicate(soundLoud);
+        if (vibrateEnabled) ScanSoundPlayer.vibrateDuplicate(this);
+        if (finder != null) finder.flashScanSuccess(true);
+    }
+
+    private void undoLastBatchCode() {
+        if (batchCodes.isEmpty()) return;
+        ArrayList<String> list = new ArrayList<>(batchCodes);
+        String removed = list.remove(list.size() - 1);
+        batchCodes.clear();
+        batchCodes.addAll(list);
+        lastBatchCode = list.isEmpty() ? "" : list.get(list.size() - 1);
+        updateBatchUi("已撤销：" + (removed.length() > 8 ? "…" + removed.substring(removed.length() - 8) : removed));
+    }
+
+    private void showBatchManagerDialog() {
+        if (batchCodes.isEmpty()) {
+            Toast.makeText(this, "清单暂无条码", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        closeCamera();
+        photoChoiceVisible = true;
+        final ArrayList<String> list = new ArrayList<>(batchCodes);
+        String[] labels = new String[list.size()];
+        for (int i = 0; i < list.size(); i++) labels[i] = (i + 1) + ". " + list.get(i) + "（点此移除）";
+        new AlertDialog.Builder(this).setTitle("已扫描条码（" + list.size() + "）")
+                .setItems(labels, (d, which) -> {
+                    String victim = list.get(which);
+                    batchCodes.remove(victim);
+                    if (victim.equals(lastBatchCode)) {
+                        ArrayList<String> remain = new ArrayList<>(batchCodes);
+                        lastBatchCode = remain.isEmpty() ? "" : remain.get(remain.size() - 1);
+                    }
+                    photoChoiceVisible = false;
+                    updateBatchUi("已移除 " + (victim.length() > 6 ? "…" + victim.substring(victim.length() - 6) : victim));
+                    resumeCamera();
+                })
+                .setPositiveButton("继续扫码", (d, w) -> continueAfterPhoto())
+                .setOnCancelListener(d -> continueAfterPhoto()).show();
+    }
+
+    private void toggleBatchMode() {
+        batchMode = !batchMode;
+        updateBatchUi(batchMode ? "连续扫码已开启，点左侧数量可管理清单" : null);
+    }
+
+    private void updateBatchUi(String customMessage) {
+        updateSoundUi();
+        if (batchToggle != null) {
+            batchToggle.setText(batchMode ? "✓ 连续扫码" : "单次 · 切连续");
+            batchToggle.setTextColor(batchMode ? Color.rgb(7, 37, 34) : TEAL);
+            batchToggle.setBackground(rounded(batchMode ? TEAL : Color.argb(35, 49, 215, 188), 12));
+        }
+        if (batchBar != null) {
+            batchBar.setVisibility(batchMode ? View.VISIBLE : View.GONE);
+            if (batchMode) {
+                if (customMessage != null) {
+                    batchStatus.setText(customMessage);
+                } else {
+                    String last = lastBatchCode.isEmpty() ? "" : (" · 末位 " + (lastBatchCode.length() > 6 ? lastBatchCode.substring(lastBatchCode.length() - 6) : lastBatchCode));
+                    batchStatus.setText("已扫 " + batchCodes.size() + " 个" + (batchCodes.isEmpty() ? "" : " · 点此管理") + last);
+                }
+                if (batchUndoButton != null) {
+                    batchUndoButton.setEnabled(!batchCodes.isEmpty());
+                    batchUndoButton.setAlpha(batchCodes.isEmpty() ? 0.45f : 1f);
+                }
+                batchDoneButton.setText("完成(" + batchCodes.size() + ")");
+                batchDoneButton.setEnabled(!batchCodes.isEmpty());
+                batchDoneButton.setAlpha(batchCodes.isEmpty() ? 0.5f : 1f);
+            }
+        }
+    }
+
+    private void handleLiveDecoded(String value, Camera active, int token) {
+        if (!batchMode) {
+            returnBarcode(value);
+            return;
+        }
+        if (!scanRules.accepts(value)) {
+            main.postDelayed(() -> requestFrame(active, token), FRAME_RETRY_MS);
+            return;
+        }
+        long now = SystemClock.uptimeMillis();
+        if (value.equals(lastBatchCode) && now - lastBatchAt < batchCooldownMs) {
+            main.postDelayed(() -> requestFrame(active, token), 120);
+            return;
+        }
+        lastBatchCode = value;
+        lastBatchAt = now;
+        boolean added = batchCodes.add(value);
+        if (added) {
+            notifySuccessFeedback();
+        } else {
+            notifyDuplicateFeedback();
+        }
+        String tail = value.length() > 8 ? "…" + value.substring(value.length() - 8) : value;
+        updateBatchUi(added ? ("已录入第 " + batchCodes.size() + " 个：" + tail) : ("清单中已有：" + tail));
+        main.postDelayed(() -> requestFrame(active, token), 350);
+    }
+
+    private void finishBatch() {
+        if (finished || !resumed) return;
+        if (batchCodes.isEmpty()) {
+            Toast.makeText(this, "请先扫描至少一个条码", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        finished = true;
+        photoSession++;
+        closeCamera();
+        setResult(RESULT_OK, new Intent().putStringArrayListExtra("barcodes", new ArrayList<>(batchCodes)));
+        finish();
+    }
+
+    private void returnBarcode(String value) {
+        if (finished || !resumed) return;
+        if (!scanRules.accepts(value)) {
+            showPhotoProblem("资产号不符合规则", ruleDescription() + "，请重新选择图片或继续扫码。");
+            return;
+        }
+        if (batchMode) {
+            boolean added = batchCodes.add(value);
+            lastBatchCode = value;
+            lastBatchAt = SystemClock.uptimeMillis();
+            if (added) notifySuccessFeedback();
+            else notifyDuplicateFeedback();
+            String tail = value.length() > 8 ? "…" + value.substring(value.length() - 8) : value;
+            updateBatchUi(added ? ("已加入清单：" + tail) : ("清单中已有：" + tail));
+            continueAfterPhoto();
+            return;
+        }
+        notifySuccessFeedback();
+        finished = true;
+        photoSession++;
+        closeCamera();
+        setResult(RESULT_OK, new Intent().putExtra("barcode", value));
+        finish();
+    }
+
+    private void cancel() {
+        if (batchMode && !batchCodes.isEmpty()) {
+            new AlertDialog.Builder(this)
+                    .setTitle("已扫描 " + batchCodes.size() + " 个条码")
+                    .setMessage("要直接查询这 " + batchCodes.size() + " 个扫码结果，还是放弃返回？")
+                    .setPositiveButton("查询清单", (d, w) -> finishBatch())
+                    .setNegativeButton("放弃返回", (d, w) -> {
+                        finished = true;
+                        photoSession++;
+                        setResult(RESULT_CANCELED);
+                        finish();
+                    })
+                    .show();
+            return;
+        }
+        finished = true;
+        photoSession++;
+        setResult(RESULT_CANCELED);
+        finish();
+    }
+
+    private String ruleDescription() {
+        int[] lengths = scanRules.lengths();
+        if (lengths.length == 0) return scanRules.numericOnly()
+                ? "仅接受数字资产号 · 双指可缩放" : "识别条形码与二维码 · 双指可缩放";
+        StringBuilder label = new StringBuilder("仅接受 ");
+        for (int i = 0; i < lengths.length && i < 6; i++) {
+            if (i > 0) label.append(" / ");
+            label.append(lengths[i]);
+        }
+        if (lengths.length > 6) label.append(" 等");
+        label.append(scanRules.numericOnly() ? " 位数字资产号" : " 位资产号");
+        return label.toString();
+    }
+
+    private void configureZoom(Camera active) {
+        try {
+            Camera.Parameters parameters = active.getParameters();
+            zoomSteps = parameters.isZoomSupported()
+                    ? new ZoomSteps(parameters.getZoomRatios(), parameters.getMaxZoom())
+                    : new ZoomSteps(null, 0);
+            if (zoomSteps.supported()) {
+                int target = zoomSteps.closestIndex(requestedZoomRatio);
+                parameters.setZoom(target);
+                active.setParameters(parameters);
+                currentZoomIndex = active.getParameters().getZoom();
+                requestedZoomRatio = zoomSteps.ratioAt(currentZoomIndex);
+            }
+        } catch (RuntimeException ignored) {
+            // A vendor driver may advertise zoom but reject setParameters. Scanning remains usable.
+            zoomSteps = new ZoomSteps(null, 0);
+        }
+        updateZoomControls();
+    }
+
+    private void requestZoom(int index) {
+        Camera active = camera;
+        if (active == null || !zoomSteps.supported() || !resumed || finished) return;
+        if (index == currentZoomIndex && pendingZoomIndex < 0) return;
+        if (index == pendingZoomIndex) return;
+        // Cancel every outstanding frame before the lens state is changed. Its result must not
+        // be delivered after a zoom gesture, even when ZXing was already decoding on the worker.
+        session++;
+        try { active.setOneShotPreviewCallback(null); } catch (RuntimeException ignored) { }
+        pendingZoomIndex = index;
+        main.removeCallbacks(zoomApply);
+        main.postDelayed(zoomApply, 60);
+    }
+
+    private void applyPendingZoom() {
+        Camera active = camera;
+        int target = pendingZoomIndex;
+        pendingZoomIndex = -1;
+        if (active == null || target < 0 || !resumed || finished || !zoomSteps.supported()) return;
+        try {
+            Camera.Parameters parameters = active.getParameters();
+            parameters.setZoom(target);
+            active.setParameters(parameters);
+            currentZoomIndex = active.getParameters().getZoom();
+            requestedZoomRatio = zoomSteps.ratioAt(currentZoomIndex);
+        } catch (RuntimeException error) {
+            zoomSteps = new ZoomSteps(null, 0);
+            Toast.makeText(this, "当前相机暂不支持调整变焦，可移动手机对准条码", Toast.LENGTH_SHORT).show();
+        }
+        updateZoomControls();
+        if (camera == active && resumed) requestFrame(active, ++session);
+    }
+
+    private void updateZoomControls() {
+        boolean supported = camera != null && zoomSteps.supported();
+        zoomSlider.setEnabled(supported);
+        zoomSlider.setAlpha(supported ? 1f : .4f);
+        zoomLabel.setText(supported ? "变焦 " + ZoomSteps.label(zoomSteps.ratioAt(currentZoomIndex))
+                : "变焦不可用");
+        zoomSlider.setProgress(supported ? zoomSteps.progressForIndex(currentZoomIndex) : 0);
+        zoomShortcuts.removeAllViews();
+        if (!supported) {
+            TextView disabled = text("可移动手机距离，或从本地图片识别", 11, Color.rgb(160, 184, 187));
+            disabled.setGravity(Gravity.CENTER);
+            zoomShortcuts.addView(disabled, new LinearLayout.LayoutParams(-1, -1));
+            return;
+        }
+        for (int index : zoomSteps.shortcuts()) {
+            TextView choice = text(ZoomSteps.label(zoomSteps.ratioAt(index)), 12,
+                    index == currentZoomIndex ? Color.rgb(7, 37, 34) : Color.WHITE);
+            choice.setGravity(Gravity.CENTER);
+            choice.setBackground(rounded(index == currentZoomIndex ? TEAL : Color.rgb(35, 57, 63), 10));
+            choice.setContentDescription("变焦到 " + ZoomSteps.label(zoomSteps.ratioAt(index)));
+            choice.setOnClickListener(view -> requestZoom(index));
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, -1, 1);
+            params.setMargins(dp(4), 0, dp(4), 0);
+            zoomShortcuts.addView(choice, params);
+        }
+    }
+
+    private void focus() {
+        focusAt(-1, -1);
+    }
+
+    private void focusAt(float tapX, float tapY) {
+        Camera active = camera;
+        if (active == null) return;
+        try {
+            Camera.Parameters parameters = active.getParameters();
+            try {
+                int x = 0, y = 0;
+                if (tapX >= 0 && tapY >= 0 && root != null && root.getWidth() > 0 && root.getHeight() > 0) {
+                    x = Math.round(2000f * tapX / root.getWidth() - 1000);
+                    y = Math.round(2000f * tapY / root.getHeight() - 1000);
+                } else if (liveRegion != null && previewWidth > 0 && previewHeight > 0) {
+                    x = Math.round(2000f * (liveRegion[0] + liveRegion[2] / 2f) / previewWidth - 1000);
+                    y = Math.round(2000f * (liveRegion[1] + liveRegion[3] / 2f) / previewHeight - 1000);
+                }
+                x = Math.max(-750, Math.min(750, x)); y = Math.max(-750, Math.min(750, y));
+                List<Camera.Area> area = Collections.singletonList(new Camera.Area(
+                        new Rect(x - 220, y - 220, x + 220, y + 220), 900));
+                if (parameters.getMaxNumFocusAreas() > 0) parameters.setFocusAreas(area);
+                if (parameters.getMaxNumMeteringAreas() > 0) parameters.setMeteringAreas(area);
+                active.setParameters(parameters);
+            } catch (RuntimeException ignored) { }
+            String mode = active.getParameters().getFocusMode();
+            if (Camera.Parameters.FOCUS_MODE_AUTO.equals(mode)
+                    || Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE.equals(mode)
+                    || Camera.Parameters.FOCUS_MODE_CONTINUOUS_VIDEO.equals(mode)) {
+                active.cancelAutoFocus();
+                active.autoFocus((success, c) -> {
+                    main.postDelayed(() -> {
+                        if (camera == active && resumed) {
+                            try { active.cancelAutoFocus(); } catch (RuntimeException ignored) { }
+                        }
+                    }, 500);
+                });
+            }
+        } catch (RuntimeException ignored) { }
+    }
+
+    private void periodicFocusFallback() {
+        Camera active = camera;
+        if (active == null || !resumed || finished) return;
+        try {
+            String mode = active.getParameters().getFocusMode();
+            if (Camera.Parameters.FOCUS_MODE_AUTO.equals(mode)) {
+                focus();
+            }
+        } catch (RuntimeException ignored) { }
+        main.postDelayed(autoRefocusTask, 2800);
+    }
+
+    private void restoreTorchIfDesired(Camera active) {
+        if (!desiredTorch || active == null) return;
+        try {
+            Camera.Parameters params = active.getParameters();
+            List<String> supported = params.getSupportedFlashModes();
+            if (supported != null && supported.contains(Camera.Parameters.FLASH_MODE_TORCH)) {
+                params.setFlashMode(Camera.Parameters.FLASH_MODE_TORCH);
+                active.setParameters(params);
+                torch = true;
+            }
+        } catch (RuntimeException ignored) { }
+    }
+
+    private void toggleTorch() {
+        if (camera == null) return;
+        try {
+            Camera.Parameters params = camera.getParameters();
+            List<String> supported = params.getSupportedFlashModes();
+            if (supported == null || !supported.contains(Camera.Parameters.FLASH_MODE_TORCH)) {
+                updateTorchButton();
+                return;
+            }
+            boolean next = !torch;
+            params.setFlashMode(next ? Camera.Parameters.FLASH_MODE_TORCH : Camera.Parameters.FLASH_MODE_OFF);
+            camera.setParameters(params);
+            torch = next;
+            desiredTorch = next;
+            updateTorchButton();
+        } catch (RuntimeException e) {
+            Toast.makeText(this, "补光灯暂时不可用", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void updateTorchButton() {
+        boolean supported = false;
+        if (camera != null) {
+            try {
+                List<String> modes = camera.getParameters().getSupportedFlashModes();
+                supported = modes != null && modes.contains(Camera.Parameters.FLASH_MODE_TORCH)
+                        && modes.contains(Camera.Parameters.FLASH_MODE_OFF);
+            } catch (RuntimeException ignored) { }
+        }
+        torchButton.setEnabled(supported);
+        torchButton.setAlpha(supported ? 1f : 0.45f);
+        torchButton.setText(supported ? (torch ? "关闭补光" : "打开补光") : "补光不可用");
+    }
+
+    private void closeCamera() {
+        session++;
+        main.removeCallbacks(zoomApply);
+        main.removeCallbacks(autoRefocusTask);
+        pendingZoomIndex = -1;
+        if (finder != null) finder.setScanning(false);
+        Camera old = camera;
+        camera = null;
+        torch = false;
+        if (old != null) {
+            try { old.setOneShotPreviewCallback(null); } catch (RuntimeException ignored) { }
+            try { old.setErrorCallback(null); } catch (RuntimeException ignored) { }
+            try { old.stopPreview(); } catch (RuntimeException ignored) { }
+            try { old.release(); } catch (RuntimeException ignored) { }
+        }
+        if (torchButton != null) updateTorchButton();
+        zoomSteps = new ZoomSteps(null, 0);
+        if (zoomSlider != null) updateZoomControls();
+    }
+
+    private void showCameraError() {
+        showNotice("暂时无法打开相机", "请关闭正在使用相机的其他应用后重试。也可以点下方“本地图片”识别，或返回手动输入。",
+                "重新打开相机", this::openCameraIfReady);
+    }
+
+    private void showNotice(String title, String body, String actionText, Runnable action) {
+        finder.setScanning(false);
+        noticeTitle.setText(title);
+        noticeBody.setText(body);
+        noticeAction.setText(actionText);
+        noticeAction.setVisibility(View.VISIBLE);
+        noticeAction.setOnClickListener(v -> action.run());
+        notice.setVisibility(View.VISIBLE);
+    }
+
+    private void pickPhoto() {
+        if (finished || pickerActive || photoDecoding || !resumed) return;
+        closeCamera();
+        pickerActive = true;
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("image/*");
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try {
+            startActivityForResult(intent, PHOTO_PICKER);
+        } catch (ActivityNotFoundException | SecurityException error) {
+            pickerActive = false;
+            Toast.makeText(this, "无法打开图片选择器，请在系统中启用“文件”应用", Toast.LENGTH_LONG).show();
+            resumeCamera();
+        }
+    }
+
+    @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != PHOTO_PICKER) return;
+        pickerActive = false;
+        if (finished) return;
+        if (resultCode != RESULT_OK || data == null || data.getData() == null) {
+            resumeCamera();
+            return;
+        }
+        Uri selected = data.getData();
+        if (!"content".equalsIgnoreCase(selected.getScheme())) {
+            Toast.makeText(this, "请选择系统图片选择器中的图片", Toast.LENGTH_LONG).show();
+            resumeCamera();
+            return;
+        }
+        // Activity results can arrive before onResume; defer until this screen is visible.
+        if (resumed) decodePhoto(selected);
+        else pendingPhoto = selected;
+    }
+
+    private void decodePhoto(Uri uri) {
+        closeCamera();
+        photoDecoding = true;
+        photoButton.setEnabled(false);
+        int token = ++photoSession;
+        showNotice("正在识别图片", "只在手机本机读取条码，不会上传图片。请稍候…", "", () -> { });
+        noticeAction.setVisibility(View.GONE);
+        decoder.post(() -> {
+            List<String> values = null;
+            String problem = null;
+            try {
+                values = PhotoBarcodeDecoder.decode(getContentResolver(), uri, scanRules,
+                        () -> token != photoSession);
+            } catch (CancellationException ignored) {
+                return;
+            } catch (OutOfMemoryError error) {
+                problem = "图片过大，请先裁剪保留条码区域，再重新选择。";
+            } catch (IOException | SecurityException | IllegalArgumentException error) {
+                problem = "无法读取图片。请确认图片完整、可在相册打开，再重新选择。";
+            } catch (RuntimeException error) {
+                problem = "这张图片暂时无法识别，请更换清晰图片后重试。";
+            }
+            final List<String> decoded = values;
+            final String error = problem;
+            main.post(() -> {
+                if (finished || !resumed || token != photoSession || isFinishing()) return;
+                photoDecoding = false;
+                photoButton.setEnabled(true);
+                if (error != null) showPhotoProblem("图片读取失败", error);
+                else if (decoded == null || decoded.isEmpty()) showPhotoProblem(
+                        scanRules.enabled() ? "未识别到符合位数规则的资产号" : "未识别到条码",
+                        (scanRules.enabled() ? ruleDescription() + "。" : "")
+                        + "请选择清晰且完整的条形码或二维码图片，可先裁剪到条码附近后重试。");
+                else if (decoded.size() == 1) returnBarcode(decoded.get(0));
+                else choosePhotoBarcode(decoded);
+            });
+        });
+    }
+
+    private void showPhotoProblem(String title, String body) {
+        closeCamera();
+        photoChoiceVisible = true;
+        notice.setVisibility(View.GONE);
+        new AlertDialog.Builder(this).setTitle(title).setMessage(body)
+                .setPositiveButton("重新选图", (dialog, which) -> {
+                    photoChoiceVisible = false;
+                    pickPhoto();
+                })
+                .setNegativeButton("继续扫码", (dialog, which) -> continueAfterPhoto())
+                .setOnCancelListener(dialog -> continueAfterPhoto()).show();
+    }
+
+    private void choosePhotoBarcode(List<String> values) {
+        photoChoiceVisible = true;
+        notice.setVisibility(View.GONE);
+        List<String> accepted = new ArrayList<>();
+        for (String v : values) {
+            if (scanRules.accepts(v) && !accepted.contains(v)) accepted.add(v);
+        }
+        final List<String> candidates = accepted.isEmpty() ? values : accepted;
+        String[] labels = new String[candidates.size()];
+        for (int i = 0; i < candidates.size(); i++) {
+            String value = candidates.get(i).replace('\n', ' ').replace('\r', ' ');
+            labels[i] = value.length() > 140 ? value.substring(0, 140) + "…" : value;
+        }
+        String allLabel = batchMode ? ("全部加入清单(" + candidates.size() + ")") : ("全部批量查询(" + candidates.size() + ")");
+        new AlertDialog.Builder(this).setTitle("识别到 " + candidates.size() + " 个条码，点选单个或全部批量")
+                .setItems(labels, (dialog, which) -> {
+                    photoChoiceVisible = false;
+                    returnBarcode(candidates.get(which));
+                })
+                .setPositiveButton(allLabel, (dialog, which) -> {
+                    photoChoiceVisible = false;
+                    int addedCount = 0;
+                    for (String code : candidates) {
+                        if (scanRules.accepts(code) && batchCodes.add(code)) {
+                            lastBatchCode = code;
+                            lastBatchAt = SystemClock.uptimeMillis();
+                            addedCount++;
+                        }
+                    }
+                    if (addedCount == 0 && batchCodes.isEmpty()) {
+                        showPhotoProblem("资产号不符合规则", ruleDescription() + "，请重新选择清晰图片。");
+                        return;
+                    }
+                    notifySuccessFeedback();
+                    if (batchMode) {
+                        updateBatchUi("已从图片批量加入 " + addedCount + " 个条码");
+                        resumeCamera();
+                    } else {
+                        batchMode = true;
+                        finishBatch();
+                    }
+                })
+                .setNegativeButton("继续扫码", (dialog, which) -> continueAfterPhoto())
+                .setNeutralButton("重新选图", (dialog, which) -> {
+                    photoChoiceVisible = false;
+                    pickPhoto();
+                })
+                .setOnCancelListener(dialog -> continueAfterPhoto()).show();
+    }
+
+    private void continueAfterPhoto() {
+        photoChoiceVisible = false;
+        notice.setVisibility(View.GONE);
+        resumeCamera();
+    }
+
+    private TextView text(String label, int size, int color) {
+        TextView view = new TextView(this);
+        view.setText(label);
+        view.setTextSize(size);
+        view.setTextColor(color);
+        view.setFontFeatureSettings("kern");
+        return view;
+    }
+
+    private Button action(String label, boolean primary) {
+        Button button = new Button(this);
+        button.setText(label);
+        button.setTextSize(15);
+        button.setAllCaps(false);
+        button.setTextColor(primary ? Color.rgb(7, 37, 34) : Color.WHITE);
+        button.setTypeface(null, android.graphics.Typeface.BOLD);
+        button.setBackground(rounded(primary ? TEAL : Color.rgb(35, 57, 63), 15));
+        button.setMinWidth(0);
+        button.setMinimumWidth(0);
+        return button;
+    }
+
+    private GradientDrawable rounded(int color, int radius) {
+        GradientDrawable drawable = new GradientDrawable();
+        drawable.setColor(color);
+        drawable.setCornerRadius(dp(radius));
+        return drawable;
+    }
+
+    private int dp(float value) { return Math.round(value * getResources().getDisplayMetrics().density); }
+
+    private final class Viewfinder extends View {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private boolean scanning;
+        private float focusX = -1, focusY = -1;
+        private long focusShownAt;
+        private long flashShownAt;
+        private boolean flashDuplicate;
+
+        Viewfinder() {
+            super(ScannerActivity.this);
+            setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        }
+
+        void setScanning(boolean value) { scanning = value; invalidate(); }
+
+        void showFocusRing(float x, float y) {
+            focusX = x; focusY = y;
+            focusShownAt = SystemClock.uptimeMillis();
+            invalidate();
+        }
+
+        void flashScanSuccess(boolean duplicate) {
+            flashShownAt = SystemClock.uptimeMillis();
+            flashDuplicate = duplicate;
+            postInvalidate();
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            float left = getWidth() * LiveBarcodeDecoder.GUIDE_SIDE_MARGIN;
+            float right = getWidth() - left;
+            float center = getHeight() * LiveBarcodeDecoder.GUIDE_CENTER_Y;
+            float halfHeight = LiveBarcodeDecoder.guideHalfHeight(getHeight(),
+                    getResources().getDisplayMetrics().density);
+            float top = center - halfHeight;
+            float bottom = center + halfHeight;
+            paint.setColor(Color.argb(135, 4, 16, 21));
+            paint.setStyle(Paint.Style.FILL);
+            canvas.drawRect(0, 0, getWidth(), top, paint);
+            canvas.drawRect(0, bottom, getWidth(), getHeight(), paint);
+            canvas.drawRect(0, top, left, bottom, paint);
+            canvas.drawRect(right, top, getWidth(), bottom, paint);
+            paint.setColor(Color.argb(90, 255, 255, 255));
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(dp(1));
+            canvas.drawRoundRect(new RectF(left, top, right, bottom), dp(12), dp(12), paint);
+            paint.setColor(TEAL);
+            paint.setStrokeWidth(dp(4));
+            paint.setStrokeCap(Paint.Cap.ROUND);
+            float corner = dp(26);
+            canvas.drawLine(left, top + corner, left, top, paint);
+            canvas.drawLine(left, top, left + corner, top, paint);
+            canvas.drawLine(right - corner, top, right, top, paint);
+            canvas.drawLine(right, top, right, top + corner, paint);
+            canvas.drawLine(left, bottom - corner, left, bottom, paint);
+            canvas.drawLine(left, bottom, left + corner, bottom, paint);
+            canvas.drawLine(right - corner, bottom, right, bottom, paint);
+            canvas.drawLine(right, bottom, right, bottom - corner, paint);
+            if (flashShownAt > 0) {
+                long flashAge = SystemClock.uptimeMillis() - flashShownAt;
+                if (flashAge < 260) {
+                    float k = 1f - flashAge / 260f;
+                    int r = flashDuplicate ? 245 : 70;
+                    int g = flashDuplicate ? 190 : 255;
+                    int b = flashDuplicate ? 70 : 210;
+                    paint.setStyle(Paint.Style.FILL);
+                    paint.setColor(Color.argb(Math.round(52 * k), r, g, b));
+                    canvas.drawRoundRect(new RectF(left, top, right, bottom), dp(12), dp(12), paint);
+                    paint.setStyle(Paint.Style.STROKE);
+                    paint.setStrokeWidth(dp(4));
+                    paint.setColor(Color.argb(Math.round(240 * k), r, g, b));
+                    canvas.drawRoundRect(new RectF(left, top, right, bottom), dp(12), dp(12), paint);
+                    postInvalidateDelayed(25);
+                } else {
+                    flashShownAt = 0;
+                }
+            }
+            if (scanning) {
+                float progress = (SystemClock.uptimeMillis() % 2600) / 2600f;
+                float lineY = top + dp(12) + (bottom - top - dp(24)) * (float) ((1 - Math.cos(progress * Math.PI * 2)) / 2);
+                paint.setStrokeWidth(dp(1.5f));
+                paint.setColor(Color.argb(190, 49, 215, 188));
+                canvas.drawLine(left + dp(12), lineY, right - dp(12), lineY, paint);
+                postInvalidateDelayed(40);
+            }
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(Color.WHITE);
+            paint.setTextSize(dp(17));
+            paint.setTextAlign(Paint.Align.CENTER);
+            canvas.drawText("条形码放入框内 · 轻点对焦", getWidth() / 2f, bottom + dp(30), paint);
+            if (focusX >= 0 && focusY >= 0) {
+                long elapsed = SystemClock.uptimeMillis() - focusShownAt;
+                if (elapsed < 720) {
+                    float t = elapsed / 720f;
+                    int alpha = Math.round(230 * (1f - t * t));
+                    float radius = dp(34) * (1f - 0.25f * Math.min(1f, t * 3f));
+                    paint.setStyle(Paint.Style.STROKE);
+                    paint.setStrokeWidth(dp(2));
+                    paint.setColor(Color.argb(alpha, 49, 215, 188));
+                    canvas.drawCircle(focusX, focusY, radius, paint);
+                    postInvalidateDelayed(30);
+                } else {
+                    focusX = -1;
+                }
+            }
+        }
+    }
+}

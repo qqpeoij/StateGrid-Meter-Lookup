@@ -1,0 +1,24 @@
+plugins { id 'com.android.application' }
+def releaseProperties = new Properties()
+def signingFile = rootProject.file('signing/release.properties')
+if (signingFile.exists()) signingFile.withInputStream { releaseProperties.load(it) }
+android {
+    namespace 'cn.tongshi.lookup'
+    compileSdk 34
+    defaultConfig { applicationId 'cn.tongshi.lookup'; minSdk 26; targetSdk 34; versionCode 17; versionName '2.10.0' }
+    signingConfigs {
+        release {
+            if (signingFile.exists()) {
+                storeFile rootProject.file('signing/tongshi-release.jks')
+                storePassword releaseProperties['storePassword']
+                keyAlias releaseProperties['keyAlias']
+                keyPassword releaseProperties['keyPassword']
+            }
+        }
+    }
+    buildTypes { release { minifyEnabled false; if (signingFile.exists()) signingConfig signingConfigs.release } }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_1_8; targetCompatibility JavaVersion.VERSION_1_8 }
+}
+dependencies {
+    implementation 'com.google.zxing:core:3.5.3'
+}
