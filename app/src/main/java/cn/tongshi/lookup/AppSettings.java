@@ -15,6 +15,7 @@ public final class AppSettings {
     static final String KEY_VIBRATE = "scan_vibrate_enabled";
     static final String KEY_DEFAULT_TORCH = "scan_default_torch";
     static final String KEY_BATCH_COOLDOWN = "scan_batch_cooldown_ms";
+    static final String KEY_PRESERVE_BG = "preserve_on_background";
 
     private AppSettings() {}
 
@@ -56,6 +57,10 @@ public final class AppSettings {
         return normalizeCooldown(prefs(context).getInt(KEY_BATCH_COOLDOWN, 1800));
     }
 
+    public static boolean isPreserveOnBackground(Context context) {
+        return prefs(context).getBoolean(KEY_PRESERVE_BG, true);
+    }
+
     public static int normalizeCooldown(int ms) {
         if (ms <= 1000) return 800;
         if (ms >= 2500) return 3000;
@@ -69,7 +74,8 @@ public final class AppSettings {
                 .put("scanSoundLoud", p.getBoolean(KEY_SOUND_LOUD, true))
                 .put("scanVibrateEnabled", p.getBoolean(KEY_VIBRATE, true))
                 .put("scanDefaultTorch", p.getBoolean(KEY_DEFAULT_TORCH, false))
-                .put("batchCooldownMs", normalizeCooldown(p.getInt(KEY_BATCH_COOLDOWN, 1800)));
+                .put("batchCooldownMs", normalizeCooldown(p.getInt(KEY_BATCH_COOLDOWN, 1800)))
+                .put("preserveOnBackground", p.getBoolean(KEY_PRESERVE_BG, true));
     }
 
     public static JSONObject updateFromJson(Context context, String json) throws JSONException {
@@ -83,6 +89,9 @@ public final class AppSettings {
         if (obj.has("batchCooldownMs")) {
             editor.putInt(KEY_BATCH_COOLDOWN, normalizeCooldown(obj.optInt("batchCooldownMs", 1800)));
         }
+        if (obj.has("preserveOnBackground")) {
+            editor.putBoolean(KEY_PRESERVE_BG, obj.optBoolean("preserveOnBackground", true));
+        }
         editor.apply();
         return toJson(context);
     }
@@ -94,6 +103,7 @@ public final class AppSettings {
                 .putBoolean(KEY_VIBRATE, true)
                 .putBoolean(KEY_DEFAULT_TORCH, false)
                 .putInt(KEY_BATCH_COOLDOWN, 1800)
+                .putBoolean(KEY_PRESERVE_BG, true)
                 .apply();
         return toJson(context);
     }

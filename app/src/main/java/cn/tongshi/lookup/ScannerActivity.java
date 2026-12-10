@@ -143,8 +143,12 @@ public final class ScannerActivity extends Activity implements SurfaceHolder.Cal
         }
         permissionRequested = state != null && state.getBoolean("cameraPermissionRequested", false);
         pickerActive = state != null && state.getBoolean("pickerActive", false);
-        if (state != null && state.getString("pendingPhoto") != null)
+        if (state != null && state.getString("pendingPhoto") != null) {
             pendingPhoto = Uri.parse(state.getString("pendingPhoto"));
+        } else if (state == null) {
+            String extPhoto = getIntent().getStringExtra("photo_uri");
+            if (extPhoto != null && !extPhoto.trim().isEmpty()) pendingPhoto = Uri.parse(extPhoto.trim());
+        }
         if (state != null) requestedZoomRatio = state.getDouble("zoomRatio", 1);
         decodeThread = new HandlerThread("BarcodeDecode");
         decodeThread.start();
@@ -976,7 +980,14 @@ public final class ScannerActivity extends Activity implements SurfaceHolder.Cal
         }
         torchButton.setEnabled(supported);
         torchButton.setAlpha(supported ? 1f : 0.45f);
-        torchButton.setText(supported ? (torch ? "关闭补光" : "打开补光") : "补光不可用");
+        torchButton.setText(supported ? (torch ? "补光:开" : "打开补光") : "补光不可用");
+        if (supported) {
+            torchButton.setBackground(rounded(torch ? TEAL : Color.rgb(35, 57, 63), 15));
+            torchButton.setTextColor(torch ? Color.rgb(7, 37, 34) : Color.WHITE);
+        } else {
+            torchButton.setBackground(rounded(Color.rgb(35, 57, 63), 15));
+            torchButton.setTextColor(Color.WHITE);
+        }
     }
 
     private void closeCamera() {
@@ -1060,10 +1071,19 @@ public final class ScannerActivity extends Activity implements SurfaceHolder.Cal
         noticeAction.setVisibility(View.GONE);
         decoder.post(() -> {
             List<String> values = null;
+            boolean strictMatched = true;
             String problem = null;
             try {
                 values = PhotoBarcodeDecoder.decode(getContentResolver(), uri, scanRules,
                         () -> token != photoSession);
+                if ((values == null || values.isEmpty()) && scanRules.enabled()) {
+                    List<String> loose = PhotoBarcodeDecoder.decode(getContentResolver(), uri,
+                            new ScanRules(new int[0], false), () -> token != photoSession);
+                    if (loose != null && !loose.isEmpty()) {
+                        values = loose;
+                        strictMatched = false;
+                    }
+                }
             } catch (CancellationException ignored) {
                 return;
             } catch (OutOfMemoryError error) {
@@ -1074,6 +1094,7 @@ public final class ScannerActivity extends Activity implements SurfaceHolder.Cal
                 problem = "这张图片暂时无法识别，请更换清晰图片后重试。";
             }
             final List<String> decoded = values;
+            final boolean usedStrict = strictMatched;
             final String error = problem;
             main.post(() -> {
                 if (finished || !resumed || token != photoSession || isFinishing()) return;
@@ -1084,10 +1105,38 @@ public final class ScannerActivity extends Activity implements SurfaceHolder.Cal
                         scanRules.enabled() ? "未识别到符合位数规则的资产号" : "未识别到条码",
                         (scanRules.enabled() ? ruleDescription() + "。" : "")
                         + "请选择清晰且完整的条形码或二维码图片，可先裁剪到条码附近后重试。");
+                else if (!usedStrict) showLooseBarcodePrompt(decoded);
                 else if (decoded.size() == 1) returnBarcode(decoded.get(0));
                 else choosePhotoBarcode(decoded);
             });
         });
+    }
+
+    private void showLooseBarcodePrompt(List<String> values) {
+        closeCamera();
+        photoChoiceVisible = true;
+        notice.setVisibility(View.GONE);
+        String first = values.get(0).replace('\n', ' ').replace('\r', ' ');
+        String preview = first.length() > 32 ? first.substring(0, 32) + "…" : first;
+        String msg = (scanRules.enabled() ? ruleDescription() + "。\n" : "")
+                + "图片中检测到以下通用条码（共 " + first.length() + " 位）：\n" + preview + "\n\n是否仍直接用此条码搜索当前数据库？";
+        new AlertDialog.Builder(this).setTitle("条码位数与当前库不符")
+                .setMessage(msg)
+                .setPositiveButton("直接按此码搜索", (d, w) -> {
+                    photoChoiceVisible = false;
+                    notifySuccessFeedback();
+                    finished = true;
+                    photoSession++;
+                    closeCamera();
+                    setResult(RESULT_OK, new Intent().putExtra("barcode", first));
+                    finish();
+                })
+                .setNeutralButton("重新选图", (d, w) -> {
+                    photoChoiceVisible = false;
+                    pickPhoto();
+                })
+                .setNegativeButton("继续扫码", (d, w) -> continueAfterPhoto())
+                .setOnCancelListener(d -> continueAfterPhoto()).show();
     }
 
     private void showPhotoProblem(String title, String body) {

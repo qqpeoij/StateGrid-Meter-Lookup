@@ -103,7 +103,7 @@ public class MainActivity extends Activity {
             openings.toolReturned();
             if(pageFinished&&web!=null)web.evaluateJavascript("window.onAfterDial && window.onAfterDial()",null);
         }
-        if(openings.resumed()){openingSequence++;homeRequested=true;dispatchHomeOpening();}
+        if(openings.resumed(!AppSettings.isPreserveOnBackground(this))){openingSequence++;homeRequested=true;dispatchHomeOpening();}
     }
     @Override protected void onStop(){openings.stopped();super.onStop();}
     @Override protected void onNewIntent(Intent intent){
@@ -126,7 +126,19 @@ public class MainActivity extends Activity {
         else if(Intent.ACTION_SEND.equals(action))parsed=intent.getParcelableExtra(Intent.EXTRA_STREAM);
         if(parsed==null)return;
         final Uri targetUri=parsed;
+        String mime=intent.getType();
+        if(mime==null||mime.trim().isEmpty()||"*/*".equals(mime)||"application/octet-stream".equals(mime)){
+            try{String resolved=getContentResolver().getType(targetUri);if(resolved!=null)mime=resolved;}catch(Exception ignored){}
+        }
         final String targetName=resolveDisplayName(targetUri);
+        String lowerName=targetName.toLowerCase(Locale.ROOT);
+        boolean looksLikeImage=(mime!=null&&mime.toLowerCase(Locale.ROOT).startsWith("image/"))
+            ||lowerName.endsWith(".jpg")||lowerName.endsWith(".jpeg")||lowerName.endsWith(".png")
+            ||lowerName.endsWith(".webp")||lowerName.endsWith(".bmp");
+        if(looksLikeImage&&!lowerName.endsWith(".csv")&&!lowerName.endsWith(".xlsx")){
+            launchScanner(false,targetUri);
+            return;
+        }
         new AlertDialog.Builder(this).setTitle("导入收到的表格")
             .setMessage(targetName+"\n\n检测到从外部应用传入的表格文件，要立即导入为新的独立数据库吗？（已有资料和备注保留）")
             .setNegativeButton("暂不导入",null)
@@ -285,30 +297,7 @@ public class MainActivity extends Activity {
         @JavascriptInterface public void showLicenses(){runOnUiThread(()->showLicenseList());}
         @JavascriptInterface public void saveSponsorImage(String provider){runOnUiThread(()->requestSaveImage(provider));}
         @JavascriptInterface public void scan(){scanWithMode(false);}
-        @JavascriptInterface public void scanWithMode(boolean batch){
-            if(destroyed || !launchingScan.compareAndSet(false,true))return;
-            worker.execute(()->{
-                try{
-                    if(store==null)throw new IllegalStateException("请等待数据库打开后重试");
-                    JSONObject profile=store.scanProfile();
-                    JSONArray values=profile.optJSONArray("lengths");
-                    final int[] lengths=new int[values==null?0:values.length()];
-                    for(int i=0;i<lengths.length;i++)lengths[i]=values.getInt(i);
-                    final boolean numericOnly=profile.optBoolean("numericOnly",false);
-                    runOnUiThread(()->{
-                        try{
-                            if(destroyed)return;
-                            if(importing.get()){toast("请等待导入完成");return;}
-                            hideKeyboard();
-                            Intent scan=new Intent(MainActivity.this,ScannerActivity.class);
-                            scan.putExtra("scan_lengths",lengths).putExtra("scan_numeric_only",numericOnly).putExtra("batch_mode",batch);
-                            openings.beginTool();
-                            try{startActivityForResult(scan,SCAN);}catch(ActivityNotFoundException|SecurityException error){openings.launchFailed();toast("扫码页面暂时无法打开，请重试");}
-                        }finally{launchingScan.set(false);}
-                    });
-                }catch(Exception e){launchingScan.set(false);runOnUiThread(()->{if(!destroyed)toast("无法准备扫描规则："+message(e));});}
-            });
-        }
+        @JavascriptInterface public void scanWithMode(boolean batch){launchScanner(batch,null);}
         @JavascriptInterface public void importCsv(){runOnUiThread(()->{
             if(importing.get())return;
             Intent pick=new Intent(Intent.ACTION_OPEN_DOCUMENT);pick.addCategory(Intent.CATEGORY_OPENABLE);
@@ -388,6 +377,35 @@ public class MainActivity extends Activity {
                 .setMessage(fileName+"\n\n导入成功后切换到新数据库（支持 CSV / .xlsx Excel）。之前导入的数据库、备注和查询记录会保留。")
                 .setNegativeButton("取消",null).setPositiveButton("导入",(d,w)->prepareImport(uri,fileName)).show();
         }
+    }
+    private void launchScanner(final boolean batch,final Uri externalPhoto){
+        if(destroyed || !launchingScan.compareAndSet(false,true))return;
+        worker.execute(()->{
+            try{
+                if(store==null){store=new DataStore(getApplicationContext());store.ensureSeed();}
+                JSONObject profile=store.scanProfile();
+                JSONArray values=profile.optJSONArray("lengths");
+                final int[] lengths=new int[values==null?0:values.length()];
+                for(int i=0;i<lengths.length;i++)lengths[i]=values.getInt(i);
+                final boolean numericOnly=profile.optBoolean("numericOnly",false);
+                runOnUiThread(()->{
+                    try{
+                        if(destroyed)return;
+                        if(importing.get()){toast("请等待导入完成");return;}
+                        hideKeyboard();
+                        Intent scan=new Intent(MainActivity.this,ScannerActivity.class);
+                        scan.putExtra("scan_lengths",lengths).putExtra("scan_numeric_only",numericOnly).putExtra("batch_mode",batch);
+                        if(externalPhoto!=null){
+                            scan.setData(externalPhoto);
+                            scan.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                            scan.putExtra("photo_uri",externalPhoto.toString());
+                        }
+                        openings.beginTool();
+                        try{startActivityForResult(scan,SCAN);}catch(ActivityNotFoundException|SecurityException error){openings.launchFailed();toast("扫码页面暂时无法打开，请重试");}
+                    }finally{launchingScan.set(false);}
+                });
+            }catch(Exception e){launchingScan.set(false);runOnUiThread(()->{if(!destroyed)toast("无法准备扫描规则："+message(e));});}
+        });
     }
     private void confirmDelete(String databaseId,String id){
         if(destroyed)return;

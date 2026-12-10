@@ -21,8 +21,10 @@ final class AppOpenTracker {
         else{ordinaryBackground=true;returnedFromTool=false;stoppedForTool=false;}
     }
     void launcherOpened(){forceLauncher=true;}
-    boolean resumed(){
-        boolean fresh=forceLauncher || (ordinaryBackground&&!returnedFromTool&&!stoppedForTool)
+    boolean resumed(){return resumed(true);}
+    boolean resumed(boolean resetOnBackground){
+        boolean fresh=forceLauncher
+                || (resetOnBackground&&ordinaryBackground&&!returnedFromTool&&!stoppedForTool)
                 || (!hasResumed&&!toolPending&&!returnedFromTool&&!stoppedForTool);
         hasResumed=true;toolPending=false;ordinaryBackground=false;returnedFromTool=false;
         forceLauncher=false;stoppedForTool=false;
