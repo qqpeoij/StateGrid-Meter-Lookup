@@ -12,6 +12,7 @@ public final class AppSettings {
 
     static final String KEY_BEEP = "scan_beep_enabled";
     static final String KEY_SOUND_LOUD = "scan_sound_loud";
+    static final String KEY_AUDIO_STREAM = "scan_audio_stream";
     static final String KEY_VIBRATE = "scan_vibrate_enabled";
     static final String KEY_DEFAULT_TORCH = "scan_default_torch";
     static final String KEY_BATCH_COOLDOWN = "scan_batch_cooldown_ms";
@@ -45,6 +46,18 @@ public final class AppSettings {
         return prefs(context).getBoolean(KEY_SOUND_LOUD, true);
     }
 
+    public static String audioStream(Context context) {
+        return normalizeAudioStream(prefs(context).getString(KEY_AUDIO_STREAM, "media"));
+    }
+
+    public static boolean isAlarmAudio(Context context) {
+        return "alarm".equals(audioStream(context));
+    }
+
+    public static String normalizeAudioStream(String raw) {
+        return "alarm".equalsIgnoreCase(raw == null ? "" : raw.trim()) ? "alarm" : "media";
+    }
+
     public static boolean isVibrateEnabled(Context context) {
         return prefs(context).getBoolean(KEY_VIBRATE, true);
     }
@@ -72,6 +85,7 @@ public final class AppSettings {
         return new JSONObject()
                 .put("scanBeepEnabled", p.getBoolean(KEY_BEEP, true))
                 .put("scanSoundLoud", p.getBoolean(KEY_SOUND_LOUD, true))
+                .put("scanAudioStream", normalizeAudioStream(p.getString(KEY_AUDIO_STREAM, "media")))
                 .put("scanVibrateEnabled", p.getBoolean(KEY_VIBRATE, true))
                 .put("scanDefaultTorch", p.getBoolean(KEY_DEFAULT_TORCH, false))
                 .put("batchCooldownMs", normalizeCooldown(p.getInt(KEY_BATCH_COOLDOWN, 1800)))
@@ -84,6 +98,9 @@ public final class AppSettings {
         JSONObject obj = json == null || json.trim().isEmpty() ? new JSONObject() : new JSONObject(json);
         if (obj.has("scanBeepEnabled")) editor.putBoolean(KEY_BEEP, obj.optBoolean("scanBeepEnabled", true));
         if (obj.has("scanSoundLoud")) editor.putBoolean(KEY_SOUND_LOUD, obj.optBoolean("scanSoundLoud", true));
+        if (obj.has("scanAudioStream")) {
+            editor.putString(KEY_AUDIO_STREAM, normalizeAudioStream(obj.optString("scanAudioStream", "media")));
+        }
         if (obj.has("scanVibrateEnabled")) editor.putBoolean(KEY_VIBRATE, obj.optBoolean("scanVibrateEnabled", true));
         if (obj.has("scanDefaultTorch")) editor.putBoolean(KEY_DEFAULT_TORCH, obj.optBoolean("scanDefaultTorch", false));
         if (obj.has("batchCooldownMs")) {
@@ -100,6 +117,7 @@ public final class AppSettings {
         prefs(context).edit()
                 .putBoolean(KEY_BEEP, true)
                 .putBoolean(KEY_SOUND_LOUD, true)
+                .putString(KEY_AUDIO_STREAM, "media")
                 .putBoolean(KEY_VIBRATE, true)
                 .putBoolean(KEY_DEFAULT_TORCH, false)
                 .putInt(KEY_BATCH_COOLDOWN, 1800)

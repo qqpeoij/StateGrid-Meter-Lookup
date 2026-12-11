@@ -4,6 +4,7 @@ import android.app.*;
 import android.os.*;
 import android.content.*;
 import android.database.Cursor;
+import android.media.AudioManager;
 import android.net.Uri;
 import android.provider.OpenableColumns;
 import android.view.*;
@@ -60,6 +61,8 @@ public class MainActivity extends Activity {
             savingImage.set(pendingProvider!=null);
         }
         applyWindowAppearance(false);
+        applyAudioStreamControl();
+        ScanSoundPlayer.warmup(this);
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         web=new WebView(this); web.setBackgroundColor(0xfff5f7f3); setContentView(web);
         WebSettings settings=web.getSettings(); settings.setJavaScriptEnabled(true);
@@ -96,8 +99,22 @@ public class MainActivity extends Activity {
         getWindow().getDecorView().setSystemUiVisibility(dark?0:(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR));
         if(web!=null)web.setBackgroundColor(bg);
     }
+    private void applyAudioStreamControl(){
+        setVolumeControlStream(AppSettings.isAlarmAudio(this)?AudioManager.STREAM_ALARM:AudioManager.STREAM_MUSIC);
+    }
+    private JSONObject buildNativeSettingsJson() throws JSONException{
+        JSONObject obj=AppSettings.toJson(MainActivity.this);
+        boolean alarm=AppSettings.isAlarmAudio(MainActivity.this);
+        ScanSoundPlayer.VolumeStatus vs=ScanSoundPlayer.queryVolume(MainActivity.this,alarm);
+        obj.put("mediaMuted",vs.mediaMuted);
+        obj.put("streamMuted",vs.muted);
+        obj.put("streamPercent",vs.percent);
+        obj.put("alarmStream",vs.alarmStream);
+        return obj;
+    }
     @Override protected void onResume(){
         super.onResume();
+        applyAudioStreamControl();
         if(dialReturnPending){
             dialReturnPending=false;
             openings.toolReturned();
@@ -240,9 +257,7 @@ public class MainActivity extends Activity {
             runOnUiThread(()->{
                 if(destroyed)return;
                 try{
-                    JSONObject obj=AppSettings.toJson(MainActivity.this);
-                    obj.put("mediaMuted",ScanSoundPlayer.isMediaMuted(MainActivity.this));
-                    send("nativeSettings",id,obj,null);
+                    send("nativeSettings",id,buildNativeSettingsJson(),null);
                 }catch(Exception e){send("nativeSettings",id,null,message(e));}
             });
         }
@@ -250,9 +265,10 @@ public class MainActivity extends Activity {
             runOnUiThread(()->{
                 if(destroyed)return;
                 try{
-                    JSONObject obj=AppSettings.updateFromJson(MainActivity.this,json);
-                    obj.put("mediaMuted",ScanSoundPlayer.isMediaMuted(MainActivity.this));
-                    send("nativeSettings",id,obj,null);
+                    AppSettings.updateFromJson(MainActivity.this,json);
+                    applyAudioStreamControl();
+                    ScanSoundPlayer.warmup(MainActivity.this);
+                    send("nativeSettings",id,buildNativeSettingsJson(),null);
                 }catch(Exception e){send("nativeSettings",id,null,message(e));}
             });
         }
@@ -260,25 +276,24 @@ public class MainActivity extends Activity {
             runOnUiThread(()->{
                 if(destroyed)return;
                 try{
-                    JSONObject obj=AppSettings.resetScanDefaults(MainActivity.this);
-                    obj.put("mediaMuted",ScanSoundPlayer.isMediaMuted(MainActivity.this));
-                    send("nativeSettings",id,obj,null);
+                    AppSettings.resetScanDefaults(MainActivity.this);
+                    applyAudioStreamControl();
+                    ScanSoundPlayer.warmup(MainActivity.this);
+                    send("nativeSettings",id,buildNativeSettingsJson(),null);
                 }catch(Exception e){send("nativeSettings",id,null,message(e));}
             });
         }
         @JavascriptInterface public void testScanSound(boolean loud,boolean duplicate,boolean withVibrate,String id){
             runOnUiThread(()->{
                 if(destroyed)return;
-                if(duplicate)ScanSoundPlayer.playDuplicate(loud);
-                else ScanSoundPlayer.playSuccess(loud);
+                applyAudioStreamControl();
                 if(withVibrate){
                     if(duplicate)ScanSoundPlayer.vibrateDuplicate(MainActivity.this);
                     else ScanSoundPlayer.vibrateSuccess(MainActivity.this);
                 }
-                try{
-                    send("soundTested",id,new JSONObject().put("played",true)
-                        .put("mediaMuted",ScanSoundPlayer.isMediaMuted(MainActivity.this)),null);
-                }catch(JSONException ignored){}
+                ScanSoundPlayer.playAndDiagnose(MainActivity.this,loud,duplicate,report->{
+                    if(!destroyed)send("soundTested",id,report,null);
+                });
             });
         }
         @JavascriptInterface public void clearImportCache(String id){task("cacheCleared",id,()->store.clearImportCache());}
@@ -351,9 +366,8 @@ public class MainActivity extends Activity {
         }
         if(request==SCAN){
             try{
-                JSONObject obj=AppSettings.toJson(MainActivity.this);
-                obj.put("mediaMuted",ScanSoundPlayer.isMediaMuted(MainActivity.this));
-                send("nativeSettings","",obj,null);
+                applyAudioStreamControl();
+                send("nativeSettings","",buildNativeSettingsJson(),null);
             }catch(JSONException ignored){}
         }
         if(result!=RESULT_OK||data==null)return;

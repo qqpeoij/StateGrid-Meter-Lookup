@@ -15,6 +15,7 @@ import android.graphics.RectF;
 import android.graphics.Rect;
 import android.graphics.drawable.GradientDrawable;
 import android.hardware.Camera;
+import android.media.AudioManager;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
@@ -101,6 +102,7 @@ public final class ScannerActivity extends Activity implements SurfaceHolder.Cal
     private boolean beepEnabled = true;
     private boolean soundLoud = true;
     private boolean vibrateEnabled = true;
+    private boolean mutedWarnShown;
     private int batchCooldownMs = 1800;
     private boolean desiredTorch;
     private LinearLayout batchBar;
@@ -137,6 +139,9 @@ public final class ScannerActivity extends Activity implements SurfaceHolder.Cal
         soundLoud = AppSettings.isSoundLoud(this);
         vibrateEnabled = AppSettings.isVibrateEnabled(this);
         batchCooldownMs = AppSettings.batchCooldownMs(this);
+        setVolumeControlStream(AppSettings.isAlarmAudio(this)
+                ? AudioManager.STREAM_ALARM : AudioManager.STREAM_MUSIC);
+        ScanSoundPlayer.warmup(this);
         if (state != null) {
             ArrayList<String> savedBatch = state.getStringArrayList("batchCodes");
             if (savedBatch != null) batchCodes.addAll(savedBatch);
@@ -347,6 +352,12 @@ public final class ScannerActivity extends Activity implements SurfaceHolder.Cal
         super.onResume();
         resumed = true;
         if (finished) return;
+        if (beepEnabled && !mutedWarnShown && ScanSoundPlayer.isActiveStreamMuted(this)) {
+            mutedWarnShown = true;
+            Toast.makeText(this, AppSettings.isAlarmAudio(this)
+                    ? "当前闹钟通道音量为 0，请按音量+调大"
+                    : "当前媒体音量为 0，可按音量+调大或在设置切“闹钟强提醒”", Toast.LENGTH_LONG).show();
+        }
         if (pendingPhoto != null) {
             Uri selected = pendingPhoto;
             pendingPhoto = null;
@@ -609,9 +620,11 @@ public final class ScannerActivity extends Activity implements SurfaceHolder.Cal
         AppSettings.setBeepEnabled(this, beepEnabled);
         updateSoundUi();
         if (beepEnabled) {
-            ScanSoundPlayer.playSuccess(soundLoud);
-            if (ScanSoundPlayer.isMediaMuted(this)) {
-                Toast.makeText(this, "手机媒体音量为 0，请按音量+调大", Toast.LENGTH_SHORT).show();
+            ScanSoundPlayer.playSuccess(this, soundLoud);
+            if (ScanSoundPlayer.isActiveStreamMuted(this)) {
+                Toast.makeText(this, AppSettings.isAlarmAudio(this)
+                        ? "手机闹钟音量为 0，请按音量+调大"
+                        : "手机媒体音量为 0，请按音量+调大", Toast.LENGTH_SHORT).show();
             }
         }
     }
@@ -624,13 +637,13 @@ public final class ScannerActivity extends Activity implements SurfaceHolder.Cal
     }
 
     private void notifySuccessFeedback() {
-        if (beepEnabled) ScanSoundPlayer.playSuccess(soundLoud);
+        if (beepEnabled) ScanSoundPlayer.playSuccess(this, soundLoud);
         if (vibrateEnabled) ScanSoundPlayer.vibrateSuccess(this);
         if (finder != null) finder.flashScanSuccess(false);
     }
 
     private void notifyDuplicateFeedback() {
-        if (beepEnabled) ScanSoundPlayer.playDuplicate(soundLoud);
+        if (beepEnabled) ScanSoundPlayer.playDuplicate(this, soundLoud);
         if (vibrateEnabled) ScanSoundPlayer.vibrateDuplicate(this);
         if (finder != null) finder.flashScanSuccess(true);
     }
