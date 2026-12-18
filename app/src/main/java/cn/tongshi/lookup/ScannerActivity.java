@@ -4,7 +4,9 @@ import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
+import android.content.Context;
 import android.content.Intent;
+import android.content.res.Configuration;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Canvas;
@@ -112,6 +114,14 @@ public final class ScannerActivity extends Activity implements SurfaceHolder.Cal
     private final Runnable autoRefocusTask = this::periodicFocusFallback;
     // Changed only on the UI thread; volatile also cancels background work after pause.
     private volatile int session;
+
+    @Override protected void attachBaseContext(Context newBase) {
+        float raw = newBase.getResources().getConfiguration().fontScale;
+        super.attachBaseContext(newBase);
+        Configuration override = new Configuration();
+        override.fontScale = AppSettings.clampNativeFontScale(raw, false);
+        applyOverrideConfiguration(override);
+    }
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);

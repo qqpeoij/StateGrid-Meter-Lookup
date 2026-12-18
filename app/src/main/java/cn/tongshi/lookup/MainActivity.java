@@ -3,6 +3,7 @@ package cn.tongshi.lookup;
 import android.app.*;
 import android.os.*;
 import android.content.*;
+import android.content.res.Configuration;
 import android.database.Cursor;
 import android.media.AudioManager;
 import android.net.Uri;
@@ -40,6 +41,16 @@ public class MainActivity extends Activity {
     private AppOpenTracker openings=new AppOpenTracker(0);
     private boolean pageFinished,homeRequested,dialReturnPending;
     private long openingSequence;
+    private float rawSystemFontScale=1.0f;
+
+    @Override protected void attachBaseContext(Context newBase){
+        float raw=newBase.getResources().getConfiguration().fontScale;
+        rawSystemFontScale=raw>0f?raw:1.0f;
+        super.attachBaseContext(newBase);
+        Configuration override=new Configuration();
+        override.fontScale=AppSettings.clampNativeFontScale(rawSystemFontScale,true);
+        applyOverrideConfiguration(override);
+    }
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -68,7 +79,7 @@ public class MainActivity extends Activity {
         WebSettings settings=web.getSettings(); settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true); settings.setAllowFileAccess(false); settings.setAllowContentAccess(false);
         settings.setBlockNetworkLoads(true); settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
-        settings.setJavaScriptCanOpenWindowsAutomatically(false); settings.setSupportMultipleWindows(false);
+        settings.setTextZoom(100); settings.setJavaScriptCanOpenWindowsAutomatically(false); settings.setSupportMultipleWindows(false);
         web.addJavascriptInterface(new Bridge(),"Android");
         web.setWebViewClient(new WebViewClient(){
             @Override public WebResourceResponse shouldInterceptRequest(WebView view,WebResourceRequest request){
@@ -109,6 +120,8 @@ public class MainActivity extends Activity {
         obj.put("mediaMuted",vs.mediaMuted);
         obj.put("streamMuted",vs.muted);
         obj.put("streamPercent",vs.percent);
+        obj.put("systemFontScale",Math.round(rawSystemFontScale*100.0)/100.0);
+        obj.put("recommendedFontScale",AppSettings.recommendedFontScale(rawSystemFontScale));
         obj.put("alarmStream",vs.alarmStream);
         return obj;
     }

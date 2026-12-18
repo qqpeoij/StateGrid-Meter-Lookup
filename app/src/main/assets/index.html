@@ -170,6 +170,24 @@
     .setting-row span small{display:block;font-size:11px;color:var(--muted);margin-top:2px}
     .setting-pill{height:34px;padding:0 13px;border-radius:11px;border:1px solid #cfe0d0;background:#f0f6ef;color:#3c6551;font-size:12px;font-weight:650}
     .setting-pill.active{background:var(--ink);border-color:var(--ink);color:#fff}
+    #app[data-font="compact"]{font-size:12.5px}
+    #app[data-font="compact"] .record-open{padding:12px 14px 10px}
+    #app[data-font="compact"] .record-card{margin-bottom:8px}
+    #app[data-font="compact"] .record-name{font-size:14.5px}
+    #app[data-font="compact"] .record-account{font-size:11.5px}
+    #app[data-font="compact"] .area,#app[data-font="compact"] .asset,#app[data-font="compact"] .record-box{font-size:10.5px}
+    #app[data-font="compact"] .detail-key p{font-size:16px}
+    #app[data-font="compact"] .field-row{font-size:12px;padding:11px 2px}
+    #app[data-font="compact"] .search-box{height:50px}
+    #app[data-font="compact"] .search-box input{font-size:13.5px}
+    #app[data-font="compact"] .scan-button,#app[data-font="compact"] .batch-scan-button{height:46px;font-size:13.5px}
+    #app[data-font="compact"] .meter-cell .record-open{min-height:90px;padding:7px 5px}
+    #app[data-font="compact"] .meter-cell .record-name{font-size:12.5px}
+    #app[data-font="compact"] .meter-cell .meter-tail{font-size:15.5px}
+    #font-size-group{flex-wrap:nowrap;gap:5px}
+    #font-size-group .seg-btn{min-width:0;padding:6px 4px;font-size:12px;white-space:nowrap}
+    .font-sys-note{padding:7px 11px;border-radius:10px;background:#eef6f0;border:1px solid #d2e4d5;color:#275d4c;font-size:11px;line-height:1.45}
+    #app[data-theme="dark"] .font-sys-note{background:#193129;border-color:#2a4b40;color:#9cdbc6}
     #app[data-font="medium"]{font-size:15.5px}
     #app[data-font="medium"] .record-name{font-size:17.5px}
     #app[data-font="medium"] .record-account{font-size:14px}
@@ -418,13 +436,15 @@
           <div class="font-preview-head"><span class="record-name">示例住户</span><span class="record-account"><small>户号</small>000100000001</span></div>
           <div class="font-preview-meta"><span class="area">示例东一变 · 13800000000</span><span class="dial-button" style="min-height:36px;padding:4px 10px">拨号</span></div>
         </div>
-        <div class="setting-row"><span><strong>字体大小</strong><small>支持 4 档缩放，超大档位专为长辈放大按钮与字号</small></span></div>
+        <div class="setting-row"><span><strong>字体大小</strong><small>已隔离系统过度放大，支持 5 档精准字号（超大档专为长辈放大按钮）</small></span></div>
         <div id="font-size-group" class="segmented" role="group" aria-label="字体大小档位">
+          <button type="button" class="seg-btn" data-font-choice="compact">小号</button>
           <button type="button" class="seg-btn" data-font-choice="normal">标准</button>
           <button type="button" class="seg-btn" data-font-choice="medium">偏大</button>
           <button type="button" class="seg-btn" data-font-choice="large">大字号</button>
           <button type="button" class="seg-btn" data-font-choice="xlarge">超大</button>
         </div>
+        <div id="font-sys-note" class="font-sys-note hidden" role="status"></div>
         <div class="setting-row"><span><strong>夜间深色模式</strong><small>适合夜间抢修、暗处表箱与低照度环境</small></span><button id="setting-theme" type="button" class="setting-pill" aria-pressed="false">已关闭</button></div>
         <div class="setting-row"><span><strong>首页上滑自动收起搜索框</strong><small>关闭后可固定保留顶部搜索栏和扫码按钮</small></span><button id="setting-auto-collapse" type="button" class="setting-pill active" aria-pressed="true">已开启</button></div>
       </section>
@@ -469,7 +489,7 @@
         <div class="setting-row"><span><strong>使用说明与免责声明</strong><small>随时重看初次进入时的使用提醒与隐私说明</small></span><button id="open-notice" type="button" class="setting-action-btn">查看说明</button></div>
       </section>
       <div class="privacy"><svg aria-hidden="true"><use href="#i-shield"/></svg><div><strong>数据留在手机里</strong><br>数据仅保存在本机，查询和扫码无需联网。不同数据库独立查询，可随时导出 CSV 备份；导入失败不会影响已有资料。</div></div>
-      <button id="open-licenses" class="license-button">开源许可</button><div class="app-version">电能表速查 · 2.12.0</div>
+      <button id="open-licenses" class="license-button">开源许可</button><div class="app-version">电能表速查 · 2.13.0</div>
     </div>
   </main>
   <nav class="bottom-nav" aria-label="主导航"><button class="nav-button active" data-tab="query" aria-current="page"><svg aria-hidden="true"><use href="#i-search"/></svg><span>查询</span></button><button class="nav-button" data-tab="history"><svg aria-hidden="true"><use href="#i-clock"/></svg><span>最近</span></button><button class="nav-button" data-tab="data"><svg aria-hidden="true"><use href="#i-db"/></svg><span>数据</span></button><button class="nav-button" data-tab="sponsor"><svg aria-hidden="true"><use href="#i-heart"/></svg><span>赞赏</span></button><button class="nav-button" data-tab="settings"><svg aria-hidden="true"><use href="#i-settings"/></svg><span>设置</span></button></nav>
@@ -505,9 +525,9 @@
   const modeLabels={all:'全部',account:'户号',name:'户名',asset:'电表资产号',box:'表箱资产号',boxExact:'表箱查询',scan:'扫码查询'};
   // Use the native local state store, and remove the obsolete browser state.
   try{localStorage.removeItem('tongshi-state-v1')}catch(e){}
-  const FONT_SCALES={normal:'标准',medium:'偏大',large:'大字号',xlarge:'超大'};
+  const FONT_SCALES={compact:'小号',normal:'标准',medium:'偏大',large:'大字号',xlarge:'超大'};
   const emptyAdvanced=()=>({conditions:[],allFields:false,onlyNoted:false,missingPhone:false,missingBoxPos:false});
-  const state={query:'',mode:'all',tab:'query',detailId:null,scroll:0,databaseId:'',fields:[],advanced:emptyAdvanced(),theme:'light',fontScale:'normal',autoCollapse:true,defaultAllFields:false,dialNudge:true};
+  const state={query:'',mode:'all',tab:'query',detailId:null,scroll:0,databaseId:'',fields:[],advanced:emptyAdvanced(),theme:'light',fontScale:'normal',fontScaleUserSet:false,autoCollapse:true,defaultAllFields:false,dialNudge:true};
   const DEFAULT_SEARCH_PLACEHOLDER='户号 / 户名 / 电表资产号 / 表箱资产号';
   let ready=false,initializing=false,stateLoaded=false,statsLoaded=false,initialState={},requestSequence=0,generation=0,latestSearch='',latestDetail='',latestHistory='',latestStats='',latestDatabases='',latestDiagnostics='',latestMigrate='',latestSwitch='',latestDelete='',latestRename='',latestSuggest='',latestAdvCount='',latestPresets='',latestNote='',currentRows=[],currentDetail=null,total=0,more=false,loading=false,importing=false,switching=false,historyRows=[],allDatabases=[],stats={},diagnosticsData=null,timer=null,toastTimer=null,suggestTimer=null,suggestBlurTimer=null,countTimer=null,restoreScroll=null,requests={},provider='wechat',pendingImport=false,appOpenedPending=false,lastAppOpenToken='',pendingBarcode='',pendingBatch=null,lastBatchCodes=[],resultContext={matchType:'',boxAsset:'',totalScanned:0,matchedBoxes:[],unmatched:[]},homeChromeCollapsed=false,chromeScrollFrame=0,chromeAnimating=false,chromeAnimTimer=0,chromeAnimToken=0,activeSuggest=null,suppressSuggestFocusOnce=false,suggestTouchMoved=false,suggestMultiMode={},filterPresets=[],boxHighlightId=null,boxHighlightScrolled=false,inputModalHandler=null,modalReturnFocus=null,advPreviewTotal=null,dialNudgeActive=false,confirmHandler=null,nativeSettings={scanBeepEnabled:true,scanSoundLoud:true,scanAudioStream:'media',scanVibrateEnabled:true,scanDefaultTorch:false,batchCooldownMs:1800,preserveOnBackground:true,mediaMuted:false,streamMuted:false,streamPercent:80,alarmStream:false};
   function save(){if(ready&&!importing&&!switching)native('saveState',[JSON.stringify(state)])}
@@ -539,6 +559,11 @@
       btn.setAttribute('aria-pressed',String(act));
     });
     const beep=nativeSettings.scanBeepEnabled!==false;
+    const sysScale=Number(nativeSettings.systemFontScale||1),sysNote=$('font-sys-note');
+    if(sysNote){
+      if(sysScale>=1.15){sysNote.textContent='检测到手机系统字体为 '+String(Number(sysScale.toFixed(2)))+'×，已防叠加撑爆排版，当前由上方档位精准控制。';sysNote.classList.remove('hidden')}
+      else sysNote.classList.add('hidden');
+    }
     setPill('setting-beep',beep,'已开启','已关闭');
     setPill('setting-vibrate',nativeSettings.scanVibrateEnabled!==false,'已开启','已关闭');
     setPill('setting-default-torch',!!nativeSettings.scanDefaultTorch,'自动开启','手动开关');
@@ -586,7 +611,8 @@
   function toggleTheme(){state.theme=state.theme==='dark'?'light':'dark';applyAppearance(true);save();toast(state.theme==='dark'?'已开启夜间深色模式':'已切换为浅色模式')}
   function setFontScale(scale){
     const next=normalizeFontScale(scale);
-    if(state.fontScale===next)return;
+    state.fontScaleUserSet=true;
+    if(state.fontScale===next){save();return}
     state.fontScale=next;
     applyAppearance(false);
     save();
@@ -1233,7 +1259,7 @@
   function drainPendingBarcode(){if(!ready||busy()||appOpenedPending||!pendingBarcode)return;const barcode=pendingBarcode;pendingBarcode='';boxHighlightId=null;closeDetail();resetAdvancedState();state.query=barcode;state.mode='scan';state.scroll=0;restoreScroll=null;$('search-input').value=state.query;updateFilters();switchTab('query');remember(state.query,'scan',0);search(false)}
   function drainPendingBatch(){if(!ready||busy()||appOpenedPending||!Array.isArray(pendingBatch)||!pendingBatch.length)return;const codes=pendingBatch;pendingBatch=null;lastBatchCodes=codes.slice();boxHighlightId=null;closeDetail();resetAdvancedState();clearResultContext();state.query='';state.mode='all';state.scroll=0;restoreScroll=null;$('search-input').value='';updateFilters();switchTab('query');if(!state.databaseId)return;loading=true;$('results').innerHTML='<div class="loading"><span class="spinner"></span>正在核对批量扫码条码</div>';$('results-count').textContent='';latestSearch=send('searchBatchScan',[JSON.stringify(codes),state.databaseId],{batch:true})}
   function flushAppOpened(){if(appOpenedPending&&ready&&!busy())showFreshHome()}
-  function finishInitialization(){if(ready||!stateLoaded||!statsLoaded||!validStats(stats))return;if(initialState.theme==='dark'||initialState.theme==='light')state.theme=initialState.theme;if(initialState.fontScale)state.fontScale=normalizeFontScale(initialState.fontScale);if(typeof initialState.autoCollapse==='boolean')state.autoCollapse=initialState.autoCollapse;if(typeof initialState.defaultAllFields==='boolean')state.defaultAllFields=initialState.defaultAllFields;if(typeof initialState.dialNudge==='boolean')state.dialNudge=initialState.dialNudge;ready=true;applyAppearance(state.theme==='dark');refreshNativeSettings();showFreshHome()}
+  function finishInitialization(){if(ready||!stateLoaded||!statsLoaded||!validStats(stats))return;if(initialState.theme==='dark'||initialState.theme==='light')state.theme=initialState.theme;if(initialState.fontScale)state.fontScale=normalizeFontScale(initialState.fontScale);if(initialState.fontScaleUserSet===true||state.fontScale!=='normal')state.fontScaleUserSet=true;if(typeof initialState.autoCollapse==='boolean')state.autoCollapse=initialState.autoCollapse;if(typeof initialState.defaultAllFields==='boolean')state.defaultAllFields=initialState.defaultAllFields;if(typeof initialState.dialNudge==='boolean')state.dialNudge=initialState.dialNudge;ready=true;applyAppearance(state.theme==='dark');refreshNativeSettings();showFreshHome()}
   function updateFilters(){document.querySelectorAll('[data-mode]').forEach(el=>{let active=el.dataset.mode===state.mode||(state.mode==='boxExact'&&el.dataset.mode==='box');el.classList.toggle('active',active);el.setAttribute('aria-pressed',String(active));el.disabled=!ready||!state.databaseId});$('clear-search').classList.toggle('hidden',!state.query);$('search-input').inputMode=['account','asset','box','boxExact','scan'].includes(state.mode)?'numeric':'search';$('search-input').disabled=!ready||!state.databaseId;$('scan-button').disabled=!ready||!state.databaseId;$('batch-scan-button').disabled=!ready||!state.databaseId;$('advanced-toggle').disabled=!ready||!state.databaseId||!state.fields.length}
   function switchTab(tab){if(busy())return;if(!['query','history','data','sponsor','settings'].includes(tab))tab='query';if(homeChromeCollapsed||chromeAnimating){if(tab==='query')$('results-scroll').scrollTop=0;setHomeChromeCollapsed(false,true)}state.tab=tab;['query','history','data','sponsor','settings'].forEach(t=>$('view-'+t).classList.toggle('hidden',t!==tab));document.querySelectorAll('[data-tab]').forEach(el=>{const active=el.dataset.tab===tab;el.classList.toggle('active',active);if(active)el.setAttribute('aria-current','page');else el.removeAttribute('aria-current')});if(tab!=='query')$('search-input').blur();updateBackToTop();save();if(ready&&tab==='history')refreshHistory();if(tab==='data'){if(ready){refreshStats();refreshDiagnostics();}refreshDatabases()}if(tab==='settings'){if(ready)refreshNativeSettings();syncSettingsUI();}}
   function openInputModal(opts,onConfirm){
@@ -1526,7 +1552,7 @@
     if(event.type==='import'){if(event.error){importing=false;pendingImport=false;$('import-modal').classList.add('hidden');$('import-feedback').textContent='导入失败：'+String(event.error)+'。已有数据库仍可使用。';$('import-feedback').classList.remove('hidden');switchTab('data');search(false);toast('导入未完成，详情见下方说明');return}if(data&&data.cancelled){importing=false;$('import-modal').classList.add('hidden');return}importing=true;pendingImport=true;invalidate();$('import-modal').classList.remove('hidden');$('import-message').textContent='正在打开新导入的数据库…';refreshStats({afterImport:true});return}
     if(event.type==='scan'){if(event.error){toast(String(event.error));return}const barcode=typeof data==='string'?data:data&&(data.barcode||data.value);if(barcode)pendingBarcode=String(barcode).trim();return}
     if(event.type==='scanBatch'){if(event.error){toast(String(event.error));return}const codes=data&&Array.isArray(data.barcodes)?data.barcodes:[];if(codes.length)pendingBatch=codes.map(x=>String(x||'').trim()).filter(Boolean);return}
-    if(event.type==='nativeSettings'){if(!event.error&&data&&typeof data==='object'){Object.assign(nativeSettings,data);syncSettingsUI();}return}
+    if(event.type==='nativeSettings'){if(!event.error&&data&&typeof data==='object'){Object.assign(nativeSettings,data);if(!state.fontScaleUserSet&&data.recommendedFontScale){const rec=normalizeFontScale(data.recommendedFontScale);if(rec!==state.fontScale){state.fontScale=rec;applyAppearance(false);save();}}syncSettingsUI();}return}
     if(event.type==='soundTested'){if(data){nativeSettings.alarmStream=!!data.alarmStream;nativeSettings.streamMuted=!!data.muted;nativeSettings.mediaMuted=!!data.mediaMuted;if(data.volumePercent!=null)nativeSettings.streamPercent=Number(data.volumePercent);syncSettingsUI();const ch=data.alarmStream?'闹钟强提醒':'媒体音量';const pct=data.volumePercent!=null?data.volumePercent+'%':'';const eng=data.engine?(' · '+String(data.engine)):'';const box=$('sound-test-status');if(box){box.classList.remove('hidden');box.textContent=data.muted?'提示：'+ch+'音量为 0%，虽已发起发声'+eng+'但手机当前静音，请按音量+调大'+(data.alarmStream?'':'或改用闹钟强提醒'):(data.played?'已触发发声（'+ch+' '+pct+eng+'）':'音频输出受限：'+(data.error||'请检查系统音量'));}if(data.muted)toast(data.alarmStream?'闹钟通道音量为 0%，请按音量+调大':'手机媒体音量为 0%，请按音量+或切换闹钟强提醒');}return}
     if(event.type==='cacheCleared'){if(event.error)toast(String(event.error));else{const c=Number(data&&data.clearedFiles||0);toast(c>0?'已清理 '+c+' 个临时缓存文件':'当前无残留临时缓存文件');}return}
     // Request generation prevents a response from a previous database being shown after a switch.
@@ -1569,7 +1595,7 @@
     $('confirm-cancel').focus();
   }
   function resetAllDefaults(){
-    state.theme='light';state.fontScale='normal';state.autoCollapse=true;state.defaultAllFields=false;state.dialNudge=true;
+    state.theme='light';state.fontScale='normal';state.fontScaleUserSet=true;state.autoCollapse=true;state.defaultAllFields=false;state.dialNudge=true;
     dialNudgeActive=false;
     applyAppearance(true);
     updateFilters();

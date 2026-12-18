@@ -58,6 +58,21 @@ public final class AppSettings {
         return "alarm".equalsIgnoreCase(raw == null ? "" : raw.trim()) ? "alarm" : "media";
     }
 
+    /** WebView host must ignore system fontScale (page controls its own size); native screens get a safe cap. */
+    public static float clampNativeFontScale(float rawScale, boolean webViewHost) {
+        if (Float.isNaN(rawScale) || Float.isInfinite(rawScale) || rawScale <= 0f) rawScale = 1.0f;
+        if (webViewHost) return 1.0f;
+        return Math.max(0.95f, Math.min(1.12f, rawScale));
+    }
+
+    /** Maps the phone's system font scale to the in-app font level recommended on first launch. */
+    public static String recommendedFontScale(float systemFontScale) {
+        if (Float.isNaN(systemFontScale) || Float.isInfinite(systemFontScale) || systemFontScale <= 0f) return "normal";
+        if (systemFontScale >= 1.35f) return "large";
+        if (systemFontScale >= 1.15f) return "medium";
+        return "normal";
+    }
+
     public static boolean isVibrateEnabled(Context context) {
         return prefs(context).getBoolean(KEY_VIBRATE, true);
     }
