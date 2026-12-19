@@ -81,6 +81,8 @@ public final class ScannerActivity extends Activity implements SurfaceHolder.Cal
     private int currentZoomIndex;
     private int pendingZoomIndex = -1;
     private final Runnable zoomApply = this::applyPendingZoom;
+    public static final String EXTRA_QR_CONFIG_MODE = "qr_config_mode";
+    private boolean qrConfigMode;
     private ScanRules scanRules = new ScanRules(new int[0], false);
     private LiveBarcodeDecoder liveDecoder;
     private int[] liveRegion;
@@ -136,10 +138,15 @@ public final class ScannerActivity extends Activity implements SurfaceHolder.Cal
         getWindow().setStatusBarColor(Color.rgb(9, 22, 27));
         getWindow().setNavigationBarColor(Color.rgb(9, 22, 27));
         getWindow().getDecorView().setSystemUiVisibility(0);
+        qrConfigMode = getIntent().getBooleanExtra(EXTRA_QR_CONFIG_MODE, false);
         try {
-            int[] lengths = getIntent().getIntArrayExtra("scan_lengths");
-            scanRules = new ScanRules(lengths == null ? new int[0] : lengths,
-                    getIntent().getBooleanExtra("scan_numeric_only", false));
+            if (qrConfigMode) {
+                scanRules = new ScanRules(new int[0], false);
+            } else {
+                int[] lengths = getIntent().getIntArrayExtra("scan_lengths");
+                scanRules = new ScanRules(lengths == null ? new int[0] : lengths,
+                        getIntent().getBooleanExtra("scan_numeric_only", false));
+            }
         } catch (IllegalArgumentException error) {
             finished = true;
             Toast.makeText(this, "扫码规则读取失败，请返回后重试", Toast.LENGTH_LONG).show();
@@ -148,8 +155,8 @@ public final class ScannerActivity extends Activity implements SurfaceHolder.Cal
             return;
         }
         liveDecoder = new LiveBarcodeDecoder(scanRules);
-        batchMode = state != null ? state.getBoolean("batchMode", false)
-                : getIntent().getBooleanExtra("batch_mode", false);
+        batchMode = !qrConfigMode && (state != null ? state.getBoolean("batchMode", false)
+                : getIntent().getBooleanExtra("batch_mode", false));
         desiredTorch = state != null ? state.getBoolean("desiredTorch", false) : AppSettings.isDefaultTorch(this);
         beepEnabled = AppSettings.isBeepEnabled(this);
         soundLoud = AppSettings.isSoundLoud(this);
@@ -825,7 +832,11 @@ public final class ScannerActivity extends Activity implements SurfaceHolder.Cal
 
     private void handleLiveDecoded(String value, Camera active, int token) {
         if (!batchMode) {
-            returnBarcode(value);
+            returnBarcode(value, false);
+            return;
+        }
+        if (WebDavSync.isConfigQr(value)) {
+            returnBarcode(value, false);
             return;
         }
         if (!scanRules.accepts(value)) {
@@ -863,8 +874,17 @@ public final class ScannerActivity extends Activity implements SurfaceHolder.Cal
         finish();
     }
 
-    private void returnBarcode(String value) {
+    private void returnBarcode(String value, boolean fromPhoto) {
         if (finished || !resumed) return;
+        if (WebDavSync.isConfigQr(value)) {
+            finished = true;
+            photoSession++;
+            closeCamera();
+            notifySuccessFeedback();
+            setResult(RESULT_OK, new Intent().putExtra("barcode", value.trim()).putExtra("from_photo", fromPhoto));
+            finish();
+            return;
+        }
         if (!scanRules.accepts(value)) {
             showPhotoProblem("资产号不符合规则", ruleDescription() + "，请重新选择图片或继续扫码。");
             return;
@@ -884,7 +904,7 @@ public final class ScannerActivity extends Activity implements SurfaceHolder.Cal
         finished = true;
         photoSession++;
         closeCamera();
-        setResult(RESULT_OK, new Intent().putExtra("barcode", value));
+        setResult(RESULT_OK, new Intent().putExtra("barcode", value).putExtra("from_photo", fromPhoto));
         finish();
     }
 
@@ -1239,7 +1259,7 @@ public final class ScannerActivity extends Activity implements SurfaceHolder.Cal
                         (scanRules.enabled() ? ruleDescription() + "。" : "")
                         + "请选择清晰且完整的条形码或二维码图片，可先裁剪到条码附近后重试。");
                 else if (!usedStrict) showLooseBarcodePrompt(decoded);
-                else if (decoded.size() == 1) returnBarcode(decoded.get(0));
+                else if (decoded.size() == 1) returnBarcode(decoded.get(0), true);
                 else choosePhotoBarcode(decoded);
             });
         });
@@ -1273,7 +1293,7 @@ public final class ScannerActivity extends Activity implements SurfaceHolder.Cal
                     finished = true;
                     photoSession++;
                     closeCamera();
-                    setResult(RESULT_OK, new Intent().putExtra("barcode", first));
+                    setResult(RESULT_OK, new Intent().putExtra("barcode", first).putExtra("from_photo", true));
                     finish();
                 })
                 .setNeutralButton("重新选图", (d, w) -> {
@@ -1302,7 +1322,7 @@ public final class ScannerActivity extends Activity implements SurfaceHolder.Cal
         notice.setVisibility(View.GONE);
         List<String> accepted = new ArrayList<>();
         for (String v : values) {
-            if (scanRules.accepts(v) && !accepted.contains(v)) accepted.add(v);
+            if ((WebDavSync.isConfigQr(v) || scanRules.accepts(v)) && !accepted.contains(v)) accepted.add(v);
         }
         final List<String> candidates = accepted.isEmpty() ? values : accepted;
         String[] labels = new String[candidates.size()];
@@ -1314,7 +1334,7 @@ public final class ScannerActivity extends Activity implements SurfaceHolder.Cal
         new AlertDialog.Builder(this).setTitle("识别到 " + candidates.size() + " 个条码，点选单个或全部批量")
                 .setItems(labels, (dialog, which) -> {
                     photoChoiceVisible = false;
-                    returnBarcode(candidates.get(which));
+                    returnBarcode(candidates.get(which), true);
                 })
                 .setPositiveButton(allLabel, (dialog, which) -> {
                     photoChoiceVisible = false;

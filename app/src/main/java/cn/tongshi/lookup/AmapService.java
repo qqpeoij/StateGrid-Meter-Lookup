@@ -42,12 +42,12 @@ public final class AmapService {
         return t.matches("^[A-Za-z0-9]{16,64}$");
     }
 
-    /** Reverse geocode GCJ-02 (lat, lng) into a readable Chinese address/landmark. */
+    /** Reverse geocode GCJ-02 (lat, lng) into a concise village + nearby landmark (no province/city/county/township). */
     public static String reverseGeocode(String apiKey, double gcjLat, double gcjLng) throws IOException, JSONException {
         if (!isValidKeyFormat(apiKey)) return "";
         String loc = String.format(Locale.ROOT, "%.6f,%.6f", gcjLng, gcjLat);
         String url = "https://restapi.amap.com/v3/geocode/regeo?key=" + enc(apiKey.trim())
-                + "&location=" + enc(loc) + "&extensions=base&output=JSON";
+                + "&location=" + enc(loc) + "&extensions=all&radius=200&output=JSON";
         return parseReverseGeocode(fetchText(url));
     }
 
@@ -58,7 +58,74 @@ public final class AmapService {
         if (regeo == null) return "";
         String formatted = regeo.optString("formatted_address", "").trim();
         if ("[]".equals(formatted)) formatted = "";
-        return formatted;
+
+        JSONObject comp = regeo.optJSONObject("addressComponent");
+        String shortAddr = stripAdminPrefix(formatted, comp);
+
+        if (shortAddr.isEmpty() && comp != null) {
+            StringBuilder fb = new StringBuilder();
+            JSONObject nb = comp.optJSONObject("neighborhood");
+            if (nb != null) {
+                String nName = cleanJsonString(nb.optString("name", ""));
+                if (!nName.isEmpty()) fb.append(nName);
+            }
+            JSONObject sn = comp.optJSONObject("streetNumber");
+            if (sn != null) {
+                String st = cleanJsonString(sn.optString("street", ""));
+                String num = cleanJsonString(sn.optString("number", ""));
+                if (!st.isEmpty()) fb.append(st);
+                if (!num.isEmpty()) fb.append(num);
+            }
+            shortAddr = fb.toString().trim();
+        }
+
+        String poiName = "";
+        JSONArray pois = regeo.optJSONArray("pois");
+        if (pois != null && pois.length() > 0) {
+            JSONObject first = pois.optJSONObject(0);
+            if (first != null) poiName = cleanJsonString(first.optString("name", ""));
+        }
+
+        if (shortAddr.isEmpty() && poiName.isEmpty()) return "";
+        if (!poiName.isEmpty() && !shortAddr.contains(poiName)) {
+            if (shortAddr.isEmpty()) return poiName.endsWith("附近") ? poiName : poiName + "附近";
+            String combined = shortAddr + " " + poiName;
+            return combined.endsWith("附近") ? combined : combined + "附近";
+        }
+        return shortAddr.endsWith("附近") ? shortAddr : shortAddr + "附近";
+    }
+
+    private static String stripAdminPrefix(String formatted, JSONObject comp) {
+        String s = formatted == null ? "" : formatted.trim();
+        if (comp != null && !s.isEmpty()) {
+            String[] keys = {"province", "city", "district", "township"};
+            for (String k : keys) {
+                String part = cleanJsonString(comp.optString(k, ""));
+                if (!part.isEmpty() && s.startsWith(part)) {
+                    s = s.substring(part.length()).trim();
+                }
+            }
+        }
+        // Fallback regex strip for any remaining province/city/county/township prefix
+        if (!s.isEmpty()) {
+            String stripped = s.replaceFirst("^.*?(省|自治区|特别行政区|市|自治州|地区|县|区|旗|镇|乡|街道)", "");
+            if (!stripped.trim().isEmpty()) {
+                // Keep stripping sequentially until no admin unit prefix remains
+                String prev;
+                do {
+                    prev = s;
+                    String next = s.replaceFirst("^[^村屯庄社区路街巷号]{1,8}(省|自治区|特别行政区|市|县|区|旗|镇|乡|街道)", "").trim();
+                    if (!next.isEmpty() && !next.equals(s)) s = next;
+                } while (!s.equals(prev));
+            }
+        }
+        return s.trim();
+    }
+
+    private static String cleanJsonString(String v) {
+        if (v == null) return "";
+        String t = v.trim();
+        return "[]".equals(t) ? "" : t;
     }
 
     /** Forward geocode a public address/village name into GCJ-02 coordinates. */

@@ -53,6 +53,7 @@ public class MainActivity extends Activity {
     private String exportDatabaseId,exportName,exportQuery,exportMode,exportFiltersJson,exportBatchBarcodesJson,exportDiffOldId,exportNotePassword;
     private boolean exportFiltered,exportAllFields,exportBatch,exportIncludeLocations=true,currentDarkTheme;
     private String pendingScan;
+    private boolean pendingScanFromPhoto;
     private ArrayList<String> pendingBatchBarcodes;
     private AppOpenTracker openings=new AppOpenTracker(0);
     private boolean pageFinished,homeRequested,dialReturnPending,updateCheckedThisRun,appLockedNow,lockDialogShowing;
@@ -88,6 +89,7 @@ public class MainActivity extends Activity {
             exportBatchBarcodesJson=state.getString("exportBatchBarcodesJson");
             exporting.set(exportDatabaseId!=null);
             pendingScan=state.getString("pendingScan");
+            pendingScanFromPhoto=state.getBoolean("pendingScanFromPhoto",false);
             pendingBatchBarcodes=state.getStringArrayList("pendingBatchBarcodes");
             openings=new AppOpenTracker(state.getInt("appOpeningState",0));
             pendingProvider=state.getString("pendingProvider");
@@ -108,6 +110,31 @@ public class MainActivity extends Activity {
         web.setWebViewClient(new WebViewClient(){
             @Override public WebResourceResponse shouldInterceptRequest(WebView view,WebResourceRequest request){
                 String url=request.getUrl().toString();
+                if(url.startsWith("https://tongshi.local/sync-qr.png")){
+                    if(AppSettings.isWebDavConfigured(MainActivity.this)){
+                        try{
+                            String payload=WebDavSync.encodeConfigQr(
+                                    AppSettings.webDavUrl(MainActivity.this),
+                                    AppSettings.webDavUser(MainActivity.this),
+                                    AppSettings.webDavPass(MainActivity.this),
+                                    AppSettings.webDavSyncKey(MainActivity.this));
+                            com.google.zxing.common.BitMatrix m=new com.google.zxing.qrcode.QRCodeWriter()
+                                    .encode(payload,com.google.zxing.BarcodeFormat.QR_CODE,512,512);
+                            int w=m.getWidth(),h=m.getHeight();
+                            android.graphics.Bitmap bmp=android.graphics.Bitmap.createBitmap(w,h,android.graphics.Bitmap.Config.ARGB_8888);
+                            for(int y=0;y<h;y++){
+                                for(int x=0;x<w;x++){
+                                    bmp.setPixel(x,y,m.get(x,y)?0xff111816:0xffffffff);
+                                }
+                            }
+                            ByteArrayOutputStream bos=new ByteArrayOutputStream();
+                            bmp.compress(android.graphics.Bitmap.CompressFormat.PNG,100,bos);
+                            bmp.recycle();
+                            return new WebResourceResponse("image/png",null,new ByteArrayInputStream(bos.toByteArray()));
+                        }catch(Exception ignored){}
+                    }
+                    return new WebResourceResponse("text/plain","UTF-8",404,"No sync config",null,new ByteArrayInputStream(new byte[0]));
+                }
                 if(url.startsWith("https://tongshi.local/amap-static?")){
                     String key=AppSettings.amapWebKey(MainActivity.this);
                     if(AmapService.isValidKeyFormat(key)){
@@ -720,6 +747,56 @@ public class MainActivity extends Activity {
         @JavascriptInterface public void saveCurrentBoxLocation(String boxAsset,String label,String id){
             runOnUiThread(()->requestSaveBoxLocation(boxAsset,label,id));
         }
+        @JavascriptInterface public void autoRecordScanLocation(String locKey,String label,String id){
+            runOnUiThread(()->requestAutoScanLocation(locKey,label,id));
+        }
+        @JavascriptInterface public void saveWebDavConfig(String url,String user,String pass,String syncKey,boolean autoSync,String id){
+            task("webDavSaved",id,()->{
+                AppSettings.saveWebDavConfig(MainActivity.this,url,user,pass,syncKey,autoSync);
+                JSONObject test=WebDavSync.testConnection(
+                        AppSettings.webDavUrl(MainActivity.this),
+                        AppSettings.webDavUser(MainActivity.this),
+                        AppSettings.webDavPass(MainActivity.this));
+                return new JSONObject().put("settings",buildNativeSettingsJson()).put("test",test);
+            });
+        }
+        @JavascriptInterface public void clearWebDavConfig(String id){
+            runOnUiThread(()->{
+                AppSettings.clearWebDavConfig(MainActivity.this);
+                try{send("nativeSettings",id,buildNativeSettingsJson(),null);}catch(JSONException ignored){}
+            });
+        }
+        @JavascriptInterface public void testWebDavConnection(String url,String user,String pass,String id){
+            task("webDavTested",id,()->{
+                String usePass=(pass==null||pass.trim().isEmpty())?AppSettings.webDavPass(MainActivity.this):pass.trim();
+                return WebDavSync.testConnection(url,user,usePass);
+            });
+        }
+        @JavascriptInterface public void syncWebDavNow(String databaseId,String id){
+            task("webDavSynced",id,()->{
+                if(!AppSettings.isWebDavConfigured(MainActivity.this)){
+                    throw new IOException("尚未配置坚果云 / WebDAV 同步信息");
+                }
+                JSONObject res=WebDavSync.syncWithCredentials(store,databaseId,
+                        AppSettings.webDavUrl(MainActivity.this),
+                        AppSettings.webDavUser(MainActivity.this),
+                        AppSettings.webDavPass(MainActivity.this),
+                        AppSettings.webDavSyncKey(MainActivity.this),
+                        AppSettings.webDavDeviceId(MainActivity.this));
+                AppSettings.setWebDavLastSyncAt(MainActivity.this,res.optLong("syncedAt",System.currentTimeMillis()));
+                res.put("settings",buildNativeSettingsJson());
+                return res;
+            });
+        }
+        @JavascriptInterface public void scanWebDavConfigQr(){
+            runOnUiThread(()->{
+                if(launchingScan.get())return;
+                openings.beginTool();
+                Intent scan=new Intent(MainActivity.this,ScannerActivity.class);
+                scan.putExtra(ScannerActivity.EXTRA_QR_CONFIG_MODE,true);
+                try{startActivityForResult(scan,SCAN);}catch(ActivityNotFoundException|SecurityException e){openings.launchFailed();toast("扫码页面暂时无法打开");}
+            });
+        }
         @JavascriptInterface public void deleteBoxLocation(String boxAsset,String id){
             task("boxLocationDeleted",id,()->{store.deleteBoxLocation(boxAsset);return new JSONObject().put("boxAsset",boxAsset);});
         }
@@ -773,7 +850,7 @@ public class MainActivity extends Activity {
                 return;
             }
             if(pendingScan==null)return;
-            try{JSONObject result=new JSONObject().put("barcode",pendingScan);pendingScan=null;send("scan","",result,null);}
+            try{JSONObject result=new JSONObject().put("barcode",pendingScan).put("fromPhoto",pendingScanFromPhoto);pendingScan=null;pendingScanFromPhoto=false;send("scan","",result,null);}
             catch(JSONException ignored){}
         });}
         @JavascriptInterface public void showLicenses(){runOnUiThread(()->showLicenseList());}
@@ -940,7 +1017,13 @@ public class MainActivity extends Activity {
             }
             String code=data.getStringExtra("barcode");
             if(code!=null&&!code.trim().isEmpty()){
-                pendingScan=code.trim();
+                String trimmed=code.trim();
+                if(WebDavSync.isConfigQr(trimmed)){
+                    handleScannedWebDavConfig(trimmed);
+                    return;
+                }
+                pendingScan=trimmed;
+                pendingScanFromPhoto=data.getBooleanExtra("from_photo",false);
                 if(web!=null)web.evaluateJavascript("window.onScanAvailable && window.onScanAvailable()",null);
             }
         }
@@ -1131,6 +1214,97 @@ public class MainActivity extends Activity {
             .setNegativeButton("取消",null)
             .setPositiveButton("解密并导入",(d,w)->runImportNotes(uri,targetDbId,overwrite,input.getText().toString().trim()))
             .show();
+    }
+    private void handleScannedWebDavConfig(String raw){
+        new Thread(()->{
+            try{
+                JSONObject cfg=WebDavSync.decodeConfigQr(raw);
+                AppSettings.saveWebDavConfig(MainActivity.this,
+                        cfg.optString("url"),cfg.optString("user"),cfg.optString("pass"),
+                        cfg.optString("syncKey",""),true);
+                JSONObject test=WebDavSync.testConnection(
+                        AppSettings.webDavUrl(MainActivity.this),
+                        AppSettings.webDavUser(MainActivity.this),
+                        AppSettings.webDavPass(MainActivity.this));
+                JSONObject out=new JSONObject().put("settings",buildNativeSettingsJson()).put("test",test);
+                runOnUiThread(()->send("webDavConfigImported","",out,null));
+            }catch(Exception e){
+                runOnUiThread(()->send("webDavConfigImported","",null,message(e)));
+            }
+        },"tongshi-dav-qr").start();
+    }
+    private void requestAutoScanLocation(String locKey,String label,String callbackId){
+        if(!AppSettings.isAutoScanGps(this)||locKey==null||locKey.trim().isEmpty()){
+            try{send("autoGpsRecorded",callbackId,new JSONObject().put("skipped",true),null);}catch(JSONException ignored){}
+            return;
+        }
+        if(checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)!=PackageManager.PERMISSION_GRANTED
+                &&checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)!=PackageManager.PERMISSION_GRANTED){
+            try{send("autoGpsRecorded",callbackId,new JSONObject().put("skipped",true).put("reason","no_permission"),null);}catch(JSONException ignored){}
+            return;
+        }
+        try{
+            LocationManager lm=(LocationManager)getSystemService(LOCATION_SERVICE);
+            if(lm==null){try{send("autoGpsRecorded",callbackId,new JSONObject().put("skipped",true),null);}catch(JSONException ignored){}return;}
+            Location best=null;
+            long now=System.currentTimeMillis();
+            for(String p:new String[]{LocationManager.GPS_PROVIDER,LocationManager.NETWORK_PROVIDER}){
+                try{
+                    Location l=lm.getLastKnownLocation(p);
+                    if(l!=null&&(best==null||l.getTime()>best.getTime()))best=l;
+                }catch(Exception ignored){}
+            }
+            if(best!=null&&now-best.getTime()<120_000L&&best.getAccuracy()<=60f){
+                saveAutoLocationAsync(locKey.trim(),best,label,callbackId);
+                return;
+            }
+            String provider=lm.isProviderEnabled(LocationManager.GPS_PROVIDER)?LocationManager.GPS_PROVIDER:
+                    (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)?LocationManager.NETWORK_PROVIDER:null);
+            if(provider==null){
+                try{send("autoGpsRecorded",callbackId,new JSONObject().put("skipped",true).put("reason","gps_off"),null);}catch(JSONException ignored){}
+                return;
+            }
+            final AtomicBoolean done=new AtomicBoolean(false);
+            final Handler h=new Handler(Looper.getMainLooper());
+            final LocationListener listener=new LocationListener(){
+                @Override public void onLocationChanged(Location loc){
+                    if(!done.compareAndSet(false,true))return;
+                    try{lm.removeUpdates(this);}catch(Exception ignored){}
+                    if(loc.getAccuracy()>60f){
+                        try{send("autoGpsRecorded",callbackId,new JSONObject().put("skipped",true).put("reason","low_accuracy"),null);}catch(JSONException ignored){}
+                        return;
+                    }
+                    saveAutoLocationAsync(locKey.trim(),loc,label,callbackId);
+                }
+                @Override public void onStatusChanged(String p,int s,Bundle b){}
+                @Override public void onProviderEnabled(String p){}
+                @Override public void onProviderDisabled(String p){}
+            };
+            lm.requestSingleUpdate(provider,listener,Looper.getMainLooper());
+            h.postDelayed(()->{
+                if(!done.compareAndSet(false,true))return;
+                try{lm.removeUpdates(listener);}catch(Exception ignored){}
+                try{send("autoGpsRecorded",callbackId,new JSONObject().put("skipped",true).put("reason","timeout"),null);}catch(JSONException ignored){}
+            },6000);
+        }catch(Exception e){
+            try{send("autoGpsRecorded",callbackId,new JSONObject().put("skipped",true),null);}catch(JSONException ignored){}
+        }
+    }
+    private void saveAutoLocationAsync(String locKey,Location loc,String label,String id){
+        final double wLat=loc.getLatitude(),wLng=loc.getLongitude(),acc=loc.getAccuracy();
+        final String key=AppSettings.amapWebKey(this);
+        new Thread(()->{
+            String finalLabel=label==null?"":label.trim();
+            if(AmapService.isValidKeyFormat(key)){
+                try{
+                    double[] gcj=CoordTransform.wgs84ToGcj02(wLat,wLng);
+                    String geo=AmapService.reverseGeocode(key,gcj[0],gcj[1]);
+                    if(!geo.isEmpty())finalLabel=geo;
+                }catch(Exception ignored){}
+            }
+            final String resolvedLabel=finalLabel;
+            task("autoGpsRecorded",id,()->store.saveAutoScanLocation(locKey,wLat,wLng,acc,resolvedLabel));
+        },"tongshi-auto-gps").start();
     }
     private void requestSaveBoxLocation(String boxAsset,String label,String callbackId){
         pendingLocBox=boxAsset;pendingLocLabel=label;pendingLocId=callbackId;
@@ -1326,7 +1500,7 @@ public class MainActivity extends Activity {
         state.putString("exportMode",exportMode);state.putString("exportFiltersJson",exportFiltersJson);
         state.putBoolean("exportAllFields",exportAllFields);
         state.putBoolean("exportBatch",exportBatch);state.putString("exportBatchBarcodesJson",exportBatchBarcodesJson);
-        state.putString("pendingScan",pendingScan);state.putStringArrayList("pendingBatchBarcodes",pendingBatchBarcodes);
+        state.putString("pendingScan",pendingScan);state.putBoolean("pendingScanFromPhoto",pendingScanFromPhoto);state.putStringArrayList("pendingBatchBarcodes",pendingBatchBarcodes);
         state.putInt("appOpeningState",openings.state());state.putString("pendingProvider",pendingProvider);
     }
     private void prepareImport(Uri uri,String fileName){

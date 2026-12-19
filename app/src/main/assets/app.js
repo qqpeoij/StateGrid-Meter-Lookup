@@ -9,7 +9,7 @@
   const emptyAdvanced=()=>({conditions:[],allFields:false,onlyNoted:false,missingPhone:false,missingBoxPos:false,statusOk:false,statusIssue:false});
   const state={query:'',mode:'all',tab:'query',detailId:null,scroll:0,databaseId:'',fields:[],advanced:emptyAdvanced(),theme:'light',highContrast:false,fontScale:'normal',fontScaleUserSet:false,autoCollapse:true,defaultAllFields:false,dialNudge:true,boxFlipRows:false,boxCopyFull:false};
   const DEFAULT_SEARCH_PLACEHOLDER='户号 / 户名 / 电表资产号 / 表箱资产号';
-  let ready=false,initializing=false,stateLoaded=false,statsLoaded=false,initialState={},requestSequence=0,generation=0,latestSearch='',latestDetail='',latestHistory='',latestStats='',latestDatabases='',latestDiagnostics='',latestMigrate='',latestSwitch='',latestDelete='',latestRename='',latestSuggest='',latestAdvCount='',latestPresets='',latestNote='',latestOtherDb='',latestDiff='',latestTasks='',taskFilter='all',tasksData=null,activePhoto=null,activeNotice=null,onboardingSlide=0,appLockState={enabled:false,biometric:true,biometricSupported:false},currentRows=[],currentDetail=null,total=0,more=false,loading=false,importing=false,switching=false,historyRows=[],allDatabases=[],stats={},diagnosticsData=null,otherDbMatches=[],diffData=null,diffActiveTab='added',noteModalStatus='',timer=null,toastTimer=null,suggestTimer=null,suggestBlurTimer=null,countTimer=null,restoreScroll=null,requests={},provider='wechat',pendingImport=false,appOpenedPending=false,lastAppOpenToken='',pendingBarcode='',pendingBatch=null,lastBatchCodes=[],resultContext={matchType:'',boxAsset:'',totalScanned:0,matchedBoxes:[],boxAudits:[],unmatched:[]},homeChromeCollapsed=false,chromeScrollFrame=0,chromeAnimating=false,chromeAnimTimer=0,chromeAnimToken=0,activeSuggest=null,suppressSuggestFocusOnce=false,suggestTouchMoved=false,suggestMultiMode={},filterPresets=[],boxHighlightId=null,boxHighlightScrolled=false,inputModalHandler=null,modalReturnFocus=null,advPreviewTotal=null,dialNudgeActive=false,confirmHandler=null,nativeSettings={scanBeepEnabled:true,scanSoundLoud:true,scanAudioStream:'media',scanVibrateEnabled:true,scanDefaultTorch:false,scanCloseupZoom:false,autoCheckUpdate:true,scanTtsEnabled:true,amapKeySet:false,amapKeyMasked:'',batchCooldownMs:1800,preserveOnBackground:true,mediaMuted:false,streamMuted:false,streamPercent:80,alarmStream:false};
+  let ready=false,initializing=false,stateLoaded=false,statsLoaded=false,initialState={},requestSequence=0,generation=0,latestSearch='',latestDetail='',latestHistory='',latestStats='',latestDatabases='',latestDiagnostics='',latestMigrate='',latestSwitch='',latestDelete='',latestRename='',latestSuggest='',latestAdvCount='',latestPresets='',latestNote='',latestOtherDb='',latestDiff='',latestTasks='',taskFilter='all',tasksData=null,activePhoto=null,activeNotice=null,onboardingSlide=0,appLockState={enabled:false,biometric:true,biometricSupported:false},currentRows=[],currentDetail=null,total=0,more=false,loading=false,importing=false,switching=false,historyRows=[],allDatabases=[],stats={},diagnosticsData=null,otherDbMatches=[],diffData=null,diffActiveTab='added',noteModalStatus='',timer=null,toastTimer=null,suggestTimer=null,suggestBlurTimer=null,countTimer=null,restoreScroll=null,requests={},provider='wechat',pendingImport=false,appOpenedPending=false,lastAppOpenToken='',pendingBarcode='',lastScanFromPhoto=false,pendingBatch=null,lastBatchCodes=[],resultContext={matchType:'',boxAsset:'',totalScanned:0,matchedBoxes:[],boxAudits:[],unmatched:[]},homeChromeCollapsed=false,chromeScrollFrame=0,chromeAnimating=false,chromeAnimTimer=0,chromeAnimToken=0,activeSuggest=null,suppressSuggestFocusOnce=false,suggestTouchMoved=false,suggestMultiMode={},filterPresets=[],boxHighlightId=null,boxHighlightScrolled=false,inputModalHandler=null,modalReturnFocus=null,advPreviewTotal=null,dialNudgeActive=false,confirmHandler=null,nativeSettings={scanBeepEnabled:true,scanSoundLoud:true,scanAudioStream:'media',scanVibrateEnabled:true,scanDefaultTorch:false,scanCloseupZoom:false,autoCheckUpdate:true,scanTtsEnabled:true,scanTtsFields:'name,tail',scanTtsTailLen:5,autoScanGps:true,webDavConfigured:false,webDavUrl:'',webDavUser:'',webDavPassMasked:'',webDavHasKey:false,webDavAutoSync:true,webDavLastSyncAt:0,amapKey:'',amapKeySet:false,amapKeyMasked:'',batchCooldownMs:1800,preserveOnBackground:true,mediaMuted:false,streamMuted:false,streamPercent:80,alarmStream:false};
   function save(){if(ready&&!importing&&!switching)native('saveState',[JSON.stringify(state)])}
   function toast(message){$('toast').textContent=message;$('toast').classList.remove('hidden');clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').classList.add('hidden'),3200)}
   function field(obj,names,fallback){for(const key of names){if(obj&&obj[key]!=null)return String(obj[key]);}return fallback||''}
@@ -19,6 +19,30 @@
   function boxPosition(record){return [positionPart(record.boxRow,'行'),positionPart(record.boxColumn,'列')].filter(Boolean).join(' · ')||'行列未填写'}
   function positionMissing(record){return !record.boxRow&&!record.boxColumn}
   function normalizeFontScale(v){return FONT_SCALES[v]?v:'normal'}
+  const TTS_FIELD_ORDER=['pos','name','tail','account','area','issue'];
+  function getTtsFieldSet(){
+    const raw=String(nativeSettings.scanTtsFields||'name,tail');
+    const set=new Set(raw.split(',').map(s=>s.trim().toLowerCase()).filter(s=>TTS_FIELD_ORDER.indexOf(s)>=0));
+    if(!set.size){set.add('name');set.add('tail');}
+    return set;
+  }
+  function getTtsTailLen(){const n=Number(nativeSettings.scanTtsTailLen||5);return n<=4?4:(n>=6?6:5);}
+  function formatSpokenDigits(str,len){
+    const chars=Array.from(String(str||'').replace(/\s+/g,''));
+    if(!chars.length)return '';
+    return chars.slice(-len).join(' ');
+  }
+  function buildScanTtsText(top,rawRow){
+    if(!top)return '';
+    const fields=getTtsFieldSet(),len=getTtsTailLen(),parts=[];
+    if(fields.has('pos')&&top.boxRow&&top.boxColumn)parts.push(top.boxRow+'行'+top.boxColumn+'列');
+    if(fields.has('name')&&top.name)parts.push(top.name);
+    if(fields.has('tail')&&top.asset)parts.push('尾号 '+formatSpokenDigits(top.asset,len));
+    if(fields.has('account')&&top.account)parts.push('户号 '+formatSpokenDigits(top.account,len));
+    if(fields.has('area')&&top.area)parts.push(top.area);
+    if(fields.has('issue')&&String(rawRow&&rawRow.noteStatus||'')==='issue')parts.push('注意待消缺户');
+    return parts.join('，');
+  }
   function setPill(id,on,onLabel,offLabel){
     const el=$(id);if(!el)return;
     el.textContent=on?onLabel:offLabel;
@@ -48,16 +72,51 @@
     setPill('setting-beep',beep,'已开启','已关闭');
     setPill('setting-vibrate',nativeSettings.scanVibrateEnabled!==false,'已开启','已关闭');
     setPill('setting-scan-tts',nativeSettings.scanTtsEnabled!==false,'已开启','已关闭');
+    const ttsBox=$('tts-custom-box');if(ttsBox)ttsBox.classList.toggle('disabled',nativeSettings.scanTtsEnabled===false);
+    const ttsFields=getTtsFieldSet(),ttsTailLen=getTtsTailLen();
+    document.querySelectorAll('[data-tts-field]').forEach(btn=>{
+      const act=ttsFields.has(btn.dataset.ttsField);
+      btn.classList.toggle('active',act);
+      btn.setAttribute('aria-pressed',String(act));
+    });
+    document.querySelectorAll('[data-tts-tail]').forEach(btn=>{
+      const act=Number(btn.dataset.ttsTail)===ttsTailLen;
+      btn.classList.toggle('active',act);
+      btn.setAttribute('aria-pressed',String(act));
+    });
+    const ttsPreview=$('tts-preview-text');
+    if(ttsPreview){
+      const sample=buildScanTtsText({name:'示例住户01',asset:'0000000000000000010001',account:'000100000001',area:'示例东一变',boxRow:'1',boxColumn:'1'},{noteStatus:'issue'});
+      ttsPreview.textContent='示例：'+(sample||'未选择');
+    }
     setPill('setting-default-torch',!!nativeSettings.scanDefaultTorch,'自动开启','手动开关');
     const amapSt=$('amap-key-status');
     if(amapSt){
       amapSt.textContent=nativeSettings.amapKeySet
-        ?('已配置个人高德 Key（'+String(nativeSettings.amapKeyMasked||'****')+'）· 已开启中文地标、精准编码与表箱小地图')
+        ?('已保存高德 Key（'+String(nativeSettings.amapKeyMasked||'****')+'）· 可直接查看或一键复制')
         :'当前未配置 Key（使用默认离线纠偏导航模式，无需配置即可正常导航）';
+    }
+    const amapInp=$('amap-key-input');
+    if(amapInp&&document.activeElement!==amapInp){
+      amapInp.value=String(nativeSettings.amapKey||'');
     }
     setPill('setting-closeup-zoom',!!nativeSettings.scanCloseupZoom,'默认 2×','默认 1×');
     setPill('setting-auto-update',nativeSettings.autoCheckUpdate!==false,'已开启','已关闭');
     setPill('setting-preserve-bg',nativeSettings.preserveOnBackground!==false,'保留现场','每次清回首页');
+    setPill('setting-auto-scan-gps',nativeSettings.autoScanGps!==false,'已开启','已关闭');
+    setPill('setting-webdav-auto',nativeSettings.webDavAutoSync!==false,'已开启','已关闭');
+    const davSt=$('webdav-status');
+    if(davSt){
+      if(nativeSettings.webDavConfigured){
+        const last=Number(nativeSettings.webDavLastSyncAt||0);
+        const lastTxt=last>0?(' · 上次同步 '+new Date(last).toLocaleString('zh-CN',{hour12:false})):' · 尚未同步';
+        davSt.textContent='已配置：'+String(nativeSettings.webDavUser||'')+'（'+String(nativeSettings.webDavUrl||'')+'）'+lastTxt;
+      }else{
+        davSt.textContent='当前未配置同步（使用纯本机离线模式）';
+      }
+    }
+    if($('webdav-url')&&!$('webdav-url').value&&nativeSettings.webDavUrl)$('webdav-url').value=nativeSettings.webDavUrl;
+    if($('webdav-user')&&!$('webdav-user').value&&nativeSettings.webDavUser)$('webdav-user').value=nativeSettings.webDavUser;
     const loud=nativeSettings.scanSoundLoud!==false;
     document.querySelectorAll('[data-sound-loud]').forEach(btn=>{
       const act=String(loud)===btn.dataset.soundLoud;
@@ -1066,13 +1125,16 @@
     const meterTail=r.asset?Array.from(r.asset).slice(-5).join(''):'';
     const photos=Array.isArray(raw.photos)?raw.photos:[];
     const inTask=!!raw.inTask;
+    const altLocs=Array.isArray(raw.altLocations)?raw.altLocations:[];
+    const fmtDist=(a,b)=>{const R=6371000,r=Math.PI/180,dLat=(b.lat-a.lat)*r,dLng=(b.lng-a.lng)*r,h=Math.sin(dLat/2)**2+Math.cos(a.lat*r)*Math.cos(b.lat*r)*Math.sin(dLng/2)**2;const m=Math.round(2*R*Math.asin(Math.sqrt(Math.min(1,h))));return m>=1000?((m/1000).toFixed(1)+'公里'):(m+'米');};
+    const altLocHtml=altLocs.map((alt,idx)=>'<p class="box-loc-note">📍 备选位置 '+(idx+1)+(boxLoc?'（距主位置 '+fmtDist(boxLoc,alt)+'）':'')+'：'+Number(alt.lat).toFixed(5)+', '+Number(alt.lng).toFixed(5)+(alt.label?' · '+esc(alt.label):'')+(alt.accuracy?'（±'+Math.round(alt.accuracy)+'m）':'')+' <button type="button" data-alt-nav="'+idx+'" style="color:#167463;text-decoration:underline;font-size:11px;margin-right:4px">导航</button><button type="button" data-alt-del="'+esc(alt.boxAsset)+'" style="color:#a4443f;text-decoration:underline;font-size:11px">删除</button></p>').join('');
     const fieldToolsHtml='<div class="detail-field-tools">'
       +'<button type="button" class="field-tool-btn" id="detail-nav-btn">🧭 '+(boxLoc?'导航到表箱':'导航到地址')+'</button>'
-      +(r.boxAsset?'<button type="button" class="field-tool-btn" id="detail-gps-btn">📍 '+(boxLoc?'更新坐标':'记录表箱位置')+'</button>':'')
+      +((r.boxAsset||r.asset)?'<button type="button" class="field-tool-btn" id="detail-gps-btn">📍 '+(boxLoc?'更新坐标':(r.boxAsset?'记录表箱位置':'记录电表位置'))+'</button>':'')
       +'<button type="button" class="field-tool-btn" id="detail-photo-btn">📷 拍照留证</button>'
       +'<button type="button" class="field-tool-btn'+(inTask?' active':'')+'" id="detail-task-btn">'+(inTask?'✓ 已在今日任务':'+ 加入今日任务')+'</button>'
       +'</div>'
-      +(boxLoc?'<p class="box-loc-note">已记录表箱坐标：'+Number(boxLoc.lat).toFixed(5)+', '+Number(boxLoc.lng).toFixed(5)+(boxLoc.label?' · '+esc(boxLoc.label):'')+(boxLoc.accuracy?'（精度约 '+Math.round(boxLoc.accuracy)+'m）':'')+' <button type="button" id="detail-gps-del" style="color:#a4443f;text-decoration:underline;font-size:11px">删除</button></p>'+(nativeSettings.amapKeySet?'<img class="box-static-map" src="https://tongshi.local/amap-static?lat='+encodeURIComponent(boxLoc.lat)+'&lng='+encodeURIComponent(boxLoc.lng)+'" alt="表箱位置小地图" onerror="this.remove()">':''):'')
+      +(boxLoc?'<p class="box-loc-note">📍 主位置坐标：'+Number(boxLoc.lat).toFixed(5)+', '+Number(boxLoc.lng).toFixed(5)+(boxLoc.label?' · '+esc(boxLoc.label):'')+(boxLoc.accuracy?'（±'+Math.round(boxLoc.accuracy)+'m）':'')+' <button type="button" id="detail-gps-del" style="color:#a4443f;text-decoration:underline;font-size:11px">删除</button></p>'+altLocHtml+(nativeSettings.amapKeySet?'<img class="box-static-map" src="https://tongshi.local/amap-static?lat='+encodeURIComponent(boxLoc.lat)+'&lng='+encodeURIComponent(boxLoc.lng)+'" alt="表箱位置小地图" onerror="this.remove()">':''):'')
       +(photos.length?'<div class="photo-gallery">'+photos.map((p,idx)=>'<img class="photo-thumb" src="https://tongshi.local/photos/'+esc(p.fileName)+'" data-photo-idx="'+idx+'" alt="现场取证照片">').join('')+'</div>':'');
     $('detail-content').innerHTML='<div class="detail-profile"><div class="avatar">'+esc(Array.from(r.name)[0]||'户')+'</div><div><h2>'+esc(r.name)+'</h2><p>'+esc(profileArea||'暂无台区信息')+'</p></div></div>'+fieldToolsHtml+'<div class="detail-primary"><div class="detail-key"><div><label>户号</label><p>'+esc(r.account||'未填写')+'</p></div><button class="copy-button" id="copy-account" aria-label="复制户号">'+icon('copy')+'</button></div><div class="detail-key"><div><label>电表资产号</label><p>'+esc(r.asset||'未填写')+'</p></div><button class="copy-button" id="copy-asset" aria-label="复制电表资产号">'+icon('copy')+'</button></div>'+(r.boxAsset?'<div class="detail-key box-key"><div><label>表箱资产号</label><p>'+esc(r.boxAsset)+'</p></div><button class="copy-button" id="copy-box" aria-label="复制表箱资产号">'+icon('copy')+'</button></div><div class="detail-box-link"><span>同箱 <strong>'+boxCount+'</strong> 块电表</span><button type="button" class="view-box-button" id="view-box"'+(boxCount?'':' disabled')+'>'+icon('box')+'查看箱内电表'+icon('chevron')+'</button></div><div class="detail-key box-position-key'+(positionMissing(r)?' missing':'')+'"><div><label>箱内位置</label><p>'+esc(boxPosition(r))+'</p></div></div>':'')+(r.phone?'<div class="detail-key phone-key"><div><label>联系电话</label><p>'+esc(r.phone)+'</p></div><div class="detail-phone-actions"><button type="button" class="copy-button" id="copy-phone" aria-label="复制联系电话">'+icon('copy')+'</button><button type="button" class="dial-button" id="dial-phone" aria-label="拨号给'+esc(r.name)+'，'+esc(r.phone)+'">'+icon('phone')+'拨号</button></div></div>':'')+'</div>'+extraPhonesHtml+(r.phone?'<p class="detail-contact-note">打开系统拨号界面，确认号码后拨出。</p>':'')+noteHtml+'<h3 class="detail-section-title">完整用户资料</h3><dl class="detail-fields">'+additional.map(f=>'<div class="field-row"><dt>'+esc(f.label)+'</dt><dd>'+esc(f.value||'—')+'</dd></div>').join('')+'</dl>';
     $('copy-account').onclick=()=>copy(r.account);
@@ -1081,8 +1143,10 @@
     if(r.phone){$('copy-phone').onclick=()=>copy(r.phone);$('dial-phone').onclick=()=>dial(r.phone);}
     $('detail-content').querySelectorAll('[data-extra-dial]').forEach(btn=>btn.onclick=()=>dial(btn.dataset.extraDial));
     $('detail-nav-btn').onclick=()=>native('navigateTo',[boxLoc?Number(boxLoc.lat):0,boxLoc?Number(boxLoc.lng):0,r.name+(r.boxAsset?'表箱':''),addrText]);
-    const gpsBtn=$('detail-gps-btn');if(gpsBtn)gpsBtn.onclick=()=>{toast('正在获取当前 GPS 位置…');send('saveCurrentBoxLocation',[r.boxAsset,r.name]);};
-    const gpsDel=$('detail-gps-del');if(gpsDel)gpsDel.onclick=()=>send('deleteBoxLocation',[r.boxAsset]);
+    const gpsBtn=$('detail-gps-btn');if(gpsBtn)gpsBtn.onclick=()=>{toast('正在获取当前 GPS 位置…');send('saveCurrentBoxLocation',[r.boxAsset||('meter:'+r.asset),r.name]);};
+    const gpsDel=$('detail-gps-del');if(gpsDel)gpsDel.onclick=()=>send('deleteBoxLocation',[boxLoc?boxLoc.boxAsset:(r.boxAsset||('meter:'+r.asset))]);
+    $('detail-content').querySelectorAll('[data-alt-nav]').forEach(btn=>btn.onclick=()=>{const a=altLocs[Number(btn.dataset.altNav)];if(a)native('navigateTo',[Number(a.lat),Number(a.lng),r.name+'(备选位置)',a.label||addrText]);});
+    $('detail-content').querySelectorAll('[data-alt-del]').forEach(btn=>btn.onclick=()=>send('deleteBoxLocation',[btn.dataset.altDel]));
     $('detail-photo-btn').onclick=()=>native('captureEvidencePhoto',[Number(r.id),r.account||'',r.name||'',meterTail,r.boxAsset||'',state.databaseId]);
     $('detail-task-btn').onclick=()=>send('toggleTaskItem',[Number(r.id),state.databaseId]);
     $('detail-content').querySelectorAll('[data-photo-idx]').forEach(img=>img.onclick=()=>{
@@ -1116,7 +1180,7 @@
     if(event.type==='importStart'){if(switching)return;importing=true;pendingImport=false;invalidate();$('search-input').blur();$('confirm-modal').classList.add('hidden');$('import-modal').classList.remove('hidden');$('import-feedback').classList.add('hidden');$('import-message').textContent='正在读取和整理用户数据…';return}
     if(event.type==='importProgress'){if(data&&data.message)$('import-message').textContent=data.message;return}
     if(event.type==='import'){if(event.error){importing=false;pendingImport=false;$('import-modal').classList.add('hidden');$('import-feedback').textContent='导入失败：'+String(event.error)+'。已有数据库仍可使用。';$('import-feedback').classList.remove('hidden');switchTab('data');search(false);toast('导入未完成，详情见下方说明');return}if(data&&data.cancelled){importing=false;$('import-modal').classList.add('hidden');return}importing=true;pendingImport=true;invalidate();$('import-modal').classList.remove('hidden');$('import-message').textContent='正在打开新导入的数据库…';refreshStats({afterImport:true});return}
-    if(event.type==='scan'){if(event.error){toast(String(event.error));return}const barcode=typeof data==='string'?data:data&&(data.barcode||data.value);if(barcode)pendingBarcode=String(barcode).trim();return}
+    if(event.type==='scan'){if(event.error){toast(String(event.error));return}const barcode=typeof data==='string'?data:data&&(data.barcode||data.value);if(barcode){lastScanFromPhoto=!!(data&&typeof data==='object'&&data.fromPhoto);pendingBarcode=String(barcode).trim();}return}
     if(event.type==='scanBatch'){if(event.error){toast(String(event.error));return}const codes=data&&Array.isArray(data.barcodes)?data.barcodes:[];if(codes.length)pendingBatch=codes.map(x=>String(x||'').trim()).filter(Boolean);return}
     if(event.type==='nativeSettings'){if(!event.error&&data&&typeof data==='object'){Object.assign(nativeSettings,data);if(!state.fontScaleUserSet&&data.recommendedFontScale){const rec=normalizeFontScale(data.recommendedFontScale);if(rec!==state.fontScale){state.fontScale=rec;applyAppearance(false);save();}}syncSettingsUI();}return}
     if(event.type==='soundTested'){if(data){nativeSettings.alarmStream=!!data.alarmStream;nativeSettings.streamMuted=!!data.muted;nativeSettings.mediaMuted=!!data.mediaMuted;if(data.volumePercent!=null)nativeSettings.streamPercent=Number(data.volumePercent);syncSettingsUI();const ch=data.alarmStream?'闹钟强提醒':'媒体音量';const pct=data.volumePercent!=null?data.volumePercent+'%':'';const eng=data.engine?(' · '+String(data.engine)):'';const box=$('sound-test-status');if(box){box.classList.remove('hidden');box.textContent=data.muted?'提示：'+ch+'音量为 0%，虽已发起发声'+eng+'但手机当前静音，请按音量+调大'+(data.alarmStream?'':'或改用闹钟强提醒'):(data.played?'已触发发声（'+ch+' '+pct+eng+'）':'音频输出受限：'+(data.error||'请检查系统音量'));}if(data.muted)toast(data.alarmStream?'闹钟通道音量为 0%，请按音量+调大':'手机媒体音量为 0%，请按音量+或切换闹钟强提醒');}return}
@@ -1127,14 +1191,19 @@
     if(event.type==='crashStatus'){const el=$('crash-status-note');if(el&&data){const cnt=Number(data.count||0);el.textContent=cnt>0?'检测到 '+cnt+' 条本地崩溃日志（不含台账），可一键分享给作者':'运行正常 · 暂无崩溃记录';}return}
     if(event.type==='crashCleared'){toast('已清理 '+Number(data&&data.cleared||0)+' 条崩溃日志');send('getCrashStatus',[]);return}
     if(event.type==='appLockStatus'){if(event.error){toast(String(event.error));return}if(data){appLockState=data;setPill('setting-app-lock',!!data.enabled,'已开启','未开启');const bioRow=$('row-lock-bio');if(bioRow)bioRow.classList.toggle('hidden',!(data.enabled&&data.biometricSupported));setPill('setting-lock-bio',!!data.biometric,'已开启','已关闭');}return}
-    if(event.type==='boxLocationSaved'){if(event.error){toast(String(event.error));return}if(data&&currentDetail){currentDetail.boxLocation=data;renderDetail(currentDetail);toast('表箱 GPS 坐标已保存');}return}
-    if(event.type==='boxLocationDeleted'){if(currentDetail){delete currentDetail.boxLocation;renderDetail(currentDetail);toast('已删除表箱坐标');}return}
+    if(event.type==='boxLocationSaved'){if(event.error){toast(String(event.error));return}if(data&&currentDetail){currentDetail.boxLocation=data;renderDetail(currentDetail);toast('表箱 GPS 坐标已保存');scheduleAutoWebDavSync();}return}
+    if(event.type==='autoGpsRecorded'){if(data&&data.saved&&data.addedAlt){const d=Number(data.distanceMeters||0);const distTxt=d>=1000?((d/1000).toFixed(1)+' 公里'):(d+' 米');const lbl=data.location&&data.location.label?(' · '+data.location.label):'';toast('检测到位置偏差约 '+distTxt+'，已保留原位置并新增备选位置'+lbl);if(currentDetail&&Array.isArray(data.allLocations)&&data.allLocations.length){const base=data.allLocations[0].boxAsset;if(currentDetail.boxAsset===base||('meter:'+currentDetail.asset)===base){currentDetail.boxLocation=data.allLocations[0];currentDetail.altLocations=data.allLocations.slice(1);renderDetail(currentDetail);}}scheduleAutoWebDavSync();return}if(data&&data.saved&&data.location){const acc=Math.round(Number(data.location.accuracy||0));const lbl=data.location.label?(' · '+data.location.label):'';toast('已自动记录 GPS 定位'+lbl+(acc>0?'（±'+acc+'m）':''));if(currentDetail&&(currentDetail.boxAsset===data.location.boxAsset||('meter:'+currentDetail.asset)===data.location.boxAsset)){currentDetail.boxLocation=data.location;renderDetail(currentDetail);}scheduleAutoWebDavSync();}return}
+    if(event.type==='webDavSaved'){if(event.error){toast('配置保存或测试失败：'+String(event.error));if($('webdav-status'))$('webdav-status').textContent='连接失败：'+String(event.error);return}if(data&&data.settings){nativeSettings=Object.assign({},nativeSettings,data.settings);syncSettingsUI();}if($('webdav-pass'))$('webdav-pass').value='';toast('坚果云 / WebDAV 配置已保存并连接成功');return}
+    if(event.type==='webDavConfigImported'){if(event.error){toast('二维码导入失败：'+String(event.error));return}if(data&&data.settings){nativeSettings=Object.assign({},nativeSettings,data.settings);syncSettingsUI();}toast('已通过二维码导入坚果云同步配置并验证连通');if(state.tab==='query')send('syncWebDavNow',[state.databaseId]);return}
+    if(event.type==='webDavTested'){if(event.error){toast('连接失败：'+String(event.error));return}toast('WebDAV 连通正常（目录内 '+Number(data&&data.fileCount||0)+' 个同步包）');return}
+    if(event.type==='webDavSynced'){if(event.error){toast('同步失败：'+String(event.error));return}if(data&&data.settings){nativeSettings=Object.assign({},nativeSettings,data.settings);syncSettingsUI();}const lm=Number(data&&data.locationsMerged||0),nm=Number(data&&data.notesMerged||0),pf=Number(data&&data.peerFiles||0);toast('同步完成：已上传本机，拉取 '+pf+' 个同事包（新增/更新定位 '+lm+'，备注 '+nm+'）');return}
+    if(event.type==='boxLocationDeleted'){const delKey=data&&data.boxAsset?String(data.boxAsset):'';if(currentDetail){if(Array.isArray(currentDetail.altLocations)&&currentDetail.altLocations.some(a=>a.boxAsset===delKey)){currentDetail.altLocations=currentDetail.altLocations.filter(a=>a.boxAsset!==delKey);toast('已删除备选位置');}else{delete currentDetail.boxLocation;toast('已删除表箱坐标');}renderDetail(currentDetail);}return}
     if(event.type==='photoAdded'){if(event.error){toast(String(event.error));return}if(data&&data.photo&&currentDetail&&String(currentDetail.id)===String(data.recordId)){currentDetail.photos=[data.photo].concat(Array.isArray(currentDetail.photos)?currentDetail.photos:[]);renderDetail(currentDetail);toast('带水印现场照片已保存');}return}
     if(event.type==='photoDeleted'){if(event.error){toast(String(event.error));return}if(currentDetail&&Array.isArray(currentDetail.photos)){currentDetail.photos=currentDetail.photos.filter(p=>String(p.id)!==String(data&&data.id));renderDetail(currentDetail);}toast('照片已删除');return}
     if(event.type==='taskToggled'){if(event.error){toast(String(event.error));return}if(currentDetail&&data){currentDetail.inTask=!!data.inTask;renderDetail(currentDetail);updateTaskBadge(Number(data.totalTasks||0));toast(data.inTask?'已加入今日任务清单':'已从今日任务移出');}return}
     if(event.type==='tasksImported'){if(event.error){toast(String(event.error));return}if(data){toast('新增 '+Number(data.added||0)+' 户任务'+(data.alreadyIn?'，已在清单 '+data.alreadyIn+' 户':'')+(data.unmatched?'，未匹配 '+data.unmatched+' 户':''));updateTaskBadge(Number(data.totalTasks||0));if($('tasks-modal')&&!$('tasks-modal').classList.contains('hidden'))latestTasks=send('listTasks',[taskFilter,state.databaseId]);}return}
     if(event.type==='tasksList'||event.type==='tasksCleared'){if(data){tasksData=data;updateTaskBadge(Math.max(0,Number(data.total||0)-Number(data.doneCount||0)));renderTasksModal();}return}
-    if(event.type==='amapKeySaved'){if(event.error){toast(String(event.error));return}toast(data&&data.set?'个人高德 Web 服务 Key 已保存在本机':'已清空高德 Key，恢复默认离线纠偏模式');if($('amap-key-input'))$('amap-key-input').value='';return}
+    if(event.type==='amapKeySaved'){if(event.error){toast(String(event.error));return}const isSet=!!(data&&data.set);toast(isSet?'个人高德 Web 服务 Key 已保存在本机':'已清空高德 Key，恢复默认离线纠偏模式');if(!isSet&&$('amap-key-input'))$('amap-key-input').value='';return}
     if(event.type==='amapKeyTested'){if(event.error){toast(String(event.error));return}const msg=String(data&&data.message||'测试完成');if($('amap-key-status'))$('amap-key-status').textContent=msg;toast(msg);return}
     if(event.type==='nearbyBoxes'){if(event.error){toast(String(event.error));return}renderNearbyModal(data||{});return}
     // Request generation prevents a response from a previous database being shown after a switch.
@@ -1154,8 +1223,8 @@
     if(event.type==='batchScan'){if(id!==latestSearch)return;loading=false;if(event.error){toast(String(event.error));return}currentRows=Array.isArray(data&&data.items)?data.items:[];total=Number(data&&data.total!=null?data.total:currentRows.length);more=false;resultContext={matchType:'batch',boxAsset:'',totalScanned:Number(data&&data.totalScanned||0),matchedBoxes:Array.isArray(data&&data.matchedBoxes)?data.matchedBoxes:[],boxAudits:Array.isArray(data&&data.boxAudits)?data.boxAudits:[],unmatched:Array.isArray(data&&data.unmatched)?data.unmatched:[]};renderRows();$('results-scroll').scrollTop=0;if(nativeSettings.scanTtsEnabled!==false&&total>0)native('speakScanResult',['连续扫码匹配'+total+'户']);return}
     if(event.type==='otherDbMatches'){if(id!==latestOtherDb)return;const box=$('other-db-results');if(!box)return;const items=Array.isArray(data)?data:[];if(!items.length){box.classList.add('hidden');box.innerHTML='';return}box.innerHTML='<div class="other-db-title">其他本机历史库中发现匹配：</div>'+items.map(it=>'<button type="button" class="other-db-chip" data-switch-db="'+esc(it.databaseId)+'"><strong>'+esc(it.databaseName)+'</strong><span>找到 '+Number(it.count||0)+' 条'+(it.sampleName?'（如 '+esc(it.sampleName)+'）':'')+'</span><em>切换查看 ›</em></button>').join('');box.classList.remove('hidden');box.querySelectorAll('[data-switch-db]').forEach(btn=>btn.onclick=()=>{const targetId=btn.dataset.switchDb;if(!targetId||busy())return;switching=true;$('switch-modal').classList.remove('hidden');latestSwitch=send('switchDatabase',[targetId]);});return}
     if(event.type==='diffResult'){if(id!==latestDiff)return;if(event.error){$('diff-summary').innerHTML='<span class="error-note">'+esc(event.error)+'</span>';return}diffData=data||{};renderDiffModal();return}
-    if(event.type==='search'){if(id!==latestSearch||meta.query!==state.query.trim()||meta.mode!==state.mode||(meta.advanced||'')!==currentSearchAdvancedKey(state.query.trim()))return;loading=false;if(event.error){$('results').innerHTML='<div class="error-note">'+esc(event.error)+'<button id="retry-search">重新查询</button></div>';$('retry-search').onclick=()=>search(false);return}const rows=Array.isArray(data)?data:(data&&(data.items||data.rows||data.results)||[]);currentRows=meta.append?currentRows.concat(rows):rows;total=Number(data&&data.total!=null?data.total:currentRows.length);more=data&&data.hasMore!=null?!!data.hasMore:currentRows.length<total;if(!meta.append||data&&Object.prototype.hasOwnProperty.call(data,'matchType'))resultContext={matchType:data&&data.matchType||'',boxAsset:data&&data.boxAsset||'',totalScanned:0,matchedBoxes:[],unmatched:[]};renderRows();if(!meta.append&&state.mode==='scan'&&nativeSettings.scanTtsEnabled!==false){if(resultContext.matchType==='box'&&resultContext.boxAsset)native('speakScanResult',['表箱共'+total+'块电表']);else if(currentRows.length>0){const top=normalize(currentRows[0]);const tail=top.asset?Array.from(top.asset).slice(-5).join(''):'';const pos=(top.boxRow&&top.boxColumn)?(top.boxRow+'行'+top.boxColumn+'列，'):'';const stWarn=String(currentRows[0].noteStatus||'')==='issue'?'，注意待消缺户':'';native('speakScanResult',[pos+top.name+(tail?'，尾号'+tail:'')+stWarn]);}else if(state.query.trim())native('speakScanResult',['当前库未找到']);}if(resultContext.matchType==='box'&&more&&currentRows.length<600){const nextGeneration=generation,nextQuery=state.query,nextDatabase=state.databaseId;setTimeout(()=>{if(nextGeneration===generation&&nextQuery===state.query&&nextDatabase===state.databaseId&&!busy())search(true)},0);}if(restoreScroll!==null){const target=restoreScroll;restoreScroll=null;requestAnimationFrame(()=>$('results-scroll').scrollTop=target)}return}
-    if(event.type==='noteSaved'){if(id!==latestNote)return;closeNoteModal();if(event.error||!data){toast(String(event.error||'保存备注失败'));return}if(state.detailId&&String(state.detailId)===String(data.id))renderDetail(data);const hitIdx=currentRows.findIndex(x=>String(x.id)===String(data.id));if(hitIdx>=0){currentRows[hitIdx]=Object.assign({},currentRows[hitIdx],{noteRemark:data.noteRemark||'',notePhone:data.notePhone||'',noteStatus:data.noteStatus||''});renderRows();}toast('本地备注已保存');return}
+    if(event.type==='search'){if(id!==latestSearch||meta.query!==state.query.trim()||meta.mode!==state.mode||(meta.advanced||'')!==currentSearchAdvancedKey(state.query.trim()))return;loading=false;if(event.error){$('results').innerHTML='<div class="error-note">'+esc(event.error)+'<button id="retry-search">重新查询</button></div>';$('retry-search').onclick=()=>search(false);return}const rows=Array.isArray(data)?data:(data&&(data.items||data.rows||data.results)||[]);currentRows=meta.append?currentRows.concat(rows):rows;total=Number(data&&data.total!=null?data.total:currentRows.length);more=data&&data.hasMore!=null?!!data.hasMore:currentRows.length<total;if(!meta.append||data&&Object.prototype.hasOwnProperty.call(data,'matchType'))resultContext={matchType:data&&data.matchType||'',boxAsset:data&&data.boxAsset||'',totalScanned:0,matchedBoxes:[],unmatched:[]};renderRows();if(!meta.append&&state.mode==='scan'&&nativeSettings.scanTtsEnabled!==false){if(resultContext.matchType==='box'&&resultContext.boxAsset)native('speakScanResult',['表箱共'+total+'块电表']);else if(currentRows.length>0){const top=normalize(currentRows[0]);const speech=buildScanTtsText(top,currentRows[0]);if(speech)native('speakScanResult',[speech]);}else if(state.query.trim())native('speakScanResult',['当前库未找到']);}if(!meta.append&&state.mode==='scan'&&nativeSettings.autoScanGps!==false&&!lastScanFromPhoto){if(resultContext.matchType==='box'&&resultContext.boxAsset)send('autoRecordScanLocation',[resultContext.boxAsset,'表箱']);else if(currentRows.length>0){const top=normalize(currentRows[0]);const locKey=top.boxAsset||(top.asset?('meter:'+top.asset):'');if(locKey)send('autoRecordScanLocation',[locKey,top.boxAsset?'表箱':'电表']);}}if(resultContext.matchType==='box'&&more&&currentRows.length<600){const nextGeneration=generation,nextQuery=state.query,nextDatabase=state.databaseId;setTimeout(()=>{if(nextGeneration===generation&&nextQuery===state.query&&nextDatabase===state.databaseId&&!busy())search(true)},0);}if(restoreScroll!==null){const target=restoreScroll;restoreScroll=null;requestAnimationFrame(()=>$('results-scroll').scrollTop=target)}return}
+    if(event.type==='noteSaved'){if(id!==latestNote)return;closeNoteModal();if(event.error||!data){toast(String(event.error||'保存备注失败'));return}if(state.detailId&&String(state.detailId)===String(data.id))renderDetail(data);const hitIdx=currentRows.findIndex(x=>String(x.id)===String(data.id));if(hitIdx>=0){currentRows[hitIdx]=Object.assign({},currentRows[hitIdx],{noteRemark:data.noteRemark||'',notePhone:data.notePhone||'',noteStatus:data.noteStatus||''});renderRows();}toast('本地备注已保存');scheduleAutoWebDavSync();return}
     if(event.type==='detail'){if(id!==latestDetail||!state.detailId)return;if(event.error||!data){$('detail-content').innerHTML='<div class="empty"><div class="empty-icon">'+icon('user')+'</div><h3>暂时无法打开这条记录</h3><p>'+esc(event.error||'数据库可能已经更新，请重新查询。')+'</p></div>';return}renderDetail(data);return}
     if(event.error){toast(String(event.error));return}
     if(event.type==='history'){if(id!==latestHistory)return;historyRows=(Array.isArray(data)?data:(data&&(data.rows||data.items)||[])).slice(0,50);renderHistory();return}
@@ -1201,14 +1270,71 @@
   $('test-dup-sound').onclick=()=>{const box=$('sound-test-status');if(box){box.classList.remove('hidden');box.textContent='正在检测并播放重码提示音…';}send('testScanSound',[nativeSettings.scanSoundLoud!==false,true,nativeSettings.scanVibrateEnabled!==false]);};
   $('setting-vibrate').onclick=()=>{const next=!(nativeSettings.scanVibrateEnabled!==false);updateNativeSetting({scanVibrateEnabled:next});toast(next?'已开启扫码震动反馈':'已关闭扫码震动反馈');};
   if($('setting-scan-tts'))$('setting-scan-tts').onclick=()=>{const next=!(nativeSettings.scanTtsEnabled!==false);updateNativeSetting({scanTtsEnabled:next});toast(next?'已开启扫码语音播报核对':'已关闭扫码语音播报');};
+  document.querySelectorAll('[data-tts-field]').forEach(btn=>btn.onclick=()=>{
+    const key=btn.dataset.ttsField,set=getTtsFieldSet();
+    if(set.has(key)){if(set.size<=1){toast('至少保留一项播报内容');return}set.delete(key);}else set.add(key);
+    const nextCsv=TTS_FIELD_ORDER.filter(k=>set.has(k)).join(',');
+    updateNativeSetting({scanTtsFields:nextCsv});
+  });
+  document.querySelectorAll('[data-tts-tail]').forEach(btn=>btn.onclick=()=>{
+    const len=Number(btn.dataset.ttsTail||5);
+    updateNativeSetting({scanTtsTailLen:len});
+    toast('尾号播报已设为后 '+len+' 位');
+  });
+  if($('test-scan-tts'))$('test-scan-tts').onclick=()=>{
+    const sample=buildScanTtsText({name:'示例住户01',asset:'0000000000000000010001',account:'000100000001',area:'示例东一变',boxRow:'1',boxColumn:'1'},{noteStatus:'issue'});
+    if(!sample){toast('请先选择至少一项播报内容');return}
+    native('speakScanResult',[sample]);
+    toast('已试听：'+sample);
+  };
   if($('save-amap-key'))$('save-amap-key').onclick=()=>{const val=String($('amap-key-input').value||'').trim();if(!val){toast('请先粘贴您的高德 Web 服务 API Key');return}send('saveAmapKey',[val]);};
   if($('test-amap-key'))$('test-amap-key').onclick=()=>{const val=String($('amap-key-input').value||'').trim();if($('amap-key-status'))$('amap-key-status').textContent='正在测试高德 Web 服务连通性…';send('testAmapKey',[val]);};
+  if($('copy-amap-key'))$('copy-amap-key').onclick=()=>{const val=String(($('amap-key-input')&&$('amap-key-input').value)||nativeSettings.amapKey||'').trim();if(!val){toast('尚未填写或保存高德 Key');return}copy(val,'已复制高德 Web 服务 Key');};
   if($('clear-amap-key'))$('clear-amap-key').onclick=()=>send('saveAmapKey',['']);
   $('setting-default-torch').onclick=()=>{const next=!nativeSettings.scanDefaultTorch;updateNativeSetting({scanDefaultTorch:next});toast(next?'进扫码将自动开启补光灯':'进扫码改为手动开启补光灯');};
   document.querySelectorAll('[data-cooldown]').forEach(btn=>btn.onclick=()=>{const ms=Number(btn.dataset.cooldown||1800);updateNativeSetting({batchCooldownMs:ms});toast('连扫防重冷却已设为 '+(ms/1000).toFixed(1)+' 秒');});
   $('setting-default-all').onclick=()=>{state.defaultAllFields=!state.defaultAllFields;syncSettingsUI();updateAdvancedUI();save();toast(state.defaultAllFields?'已设为默认搜索全部字段':'已恢复默认搜索核心字段');};
   $('setting-dial-nudge').onclick=()=>{state.dialNudge=!state.dialNudge;if(!state.dialNudge)dialNudgeActive=false;syncSettingsUI();save();toast(state.dialNudge?'已开启拨号后备注提醒':'已关闭拨号后备注提醒');};
   $('setting-preserve-bg').onclick=()=>{const next=!(nativeSettings.preserveOnBackground!==false);updateNativeSetting({preserveOnBackground:next});toast(next?'切后台/锁屏回来将保留当前查看页面':'切回桌面或锁屏再进将回到空首页');};
+  let autoSyncTimer=0;
+  function scheduleAutoWebDavSync(){
+    if(!nativeSettings.webDavConfigured||nativeSettings.webDavAutoSync===false)return;
+    clearTimeout(autoSyncTimer);
+    autoSyncTimer=setTimeout(()=>send('syncWebDavNow',[state.databaseId]),5000);
+  }
+  if($('setting-auto-scan-gps'))$('setting-auto-scan-gps').onclick=()=>{const next=!(nativeSettings.autoScanGps!==false);updateNativeSetting({autoScanGps:next});toast(next?'已开启扫码命中自动记录 GPS':'已关闭扫码自动记录 GPS');};
+  if($('setting-webdav-auto'))$('setting-webdav-auto').onclick=()=>{const next=!(nativeSettings.webDavAutoSync!==false);updateNativeSetting({webDavAutoSync:next});toast(next?'已开启后台自动同步':'已改为手动点“立即同步”');};
+  if($('scan-webdav-qr'))$('scan-webdav-qr').onclick=()=>native('scanWebDavConfigQr',[]);
+  if($('save-webdav-btn'))$('save-webdav-btn').onclick=()=>{
+    const url=String($('webdav-url').value||'').trim();
+    const user=String($('webdav-user').value||'').trim();
+    const pass=String($('webdav-pass').value||'').trim();
+    const key=String($('webdav-key').value||'').trim();
+    if(!url||!user){toast('请填写 WebDAV 地址与账号');return}
+    if($('webdav-status'))$('webdav-status').textContent='正在验证坚果云 / WebDAV 连接…';
+    send('saveWebDavConfig',[url,user,pass,key,nativeSettings.webDavAutoSync!==false]);
+  };
+  if($('sync-webdav-now'))$('sync-webdav-now').onclick=()=>{
+    if(!nativeSettings.webDavConfigured){toast('请先配置并保存坚果云同步信息');return}
+    toast('正在与坚果云加密同步…');
+    send('syncWebDavNow',[state.databaseId]);
+  };
+  if($('show-webdav-qr'))$('show-webdav-qr').onclick=()=>{
+    if(!nativeSettings.webDavConfigured){toast('请先配置并保存坚果云同步信息');return}
+    const panel=$('webdav-qr-panel'),img=$('webdav-qr-img');
+    if(!panel||!img)return;
+    const hide=panel.classList.toggle('hidden');
+    if(!hide)img.src='https://tongshi.local/sync-qr.png?t='+Date.now();
+  };
+  if($('clear-webdav-btn'))$('clear-webdav-btn').onclick=()=>{
+    if($('webdav-url'))$('webdav-url').value='';
+    if($('webdav-user'))$('webdav-user').value='';
+    if($('webdav-pass'))$('webdav-pass').value='';
+    if($('webdav-key'))$('webdav-key').value='';
+    if($('webdav-qr-panel'))$('webdav-qr-panel').classList.add('hidden');
+    send('clearWebDavConfig',[]);
+    toast('已清空班组云同步配置');
+  };
   $('copy-box-summary').onclick=()=>{
     if(!resultContext.boxAsset||!currentRows.length)return;
     const rows=currentRows.map((raw,idx)=>{const r=normalize(raw);return {r,idx,row:coordinateNumber(r.boxRow)||99999,col:coordinateNumber(r.boxColumn)||99999};})
@@ -1433,9 +1559,9 @@
     else if(method==='saveFilterPresets'){try{window.DEV_DATA.presets=JSON.parse(args[1]||'[]')}catch(e){window.DEV_DATA.presets=[]}data=window.DEV_DATA.presets;type='presets'}
     else if(method==='getDiagnostics'){const boxes=new Set(all.map(r=>normalize(r).boxAsset).filter(Boolean));const areaMap=new Map();all.forEach(r=>{const a=normalize(r).area;if(a)areaMap.set(a,(areaMap.get(a)||0)+1)});const topAreas=Array.from(areaMap.entries()).map(([area,count])=>({area,count})).sort((a,b)=>b.count-a.count);data={databaseId:'demo',totalRecords:all.length,distinctBoxes:boxes.size,missingPhoneCount:all.filter(r=>!normalize(r).phone).length,missingBoxPosCount:all.filter(r=>normalize(r).boxAsset&&(!normalize(r).boxRow||!normalize(r).boxColumn)).length,noteCount:all.filter(r=>r.noteRemark||r.notePhone).length,topAreas,duplicatePosBoxes:[]};type='diagnostics'}
     else if(method==='migrateNotes'){data={migrated:0,skipped:0,unmatched:0};type='notesMigrated'}
-    else if(method==='getNativeSettings'){data=Object.assign({scanBeepEnabled:true,scanSoundLoud:true,scanAudioStream:'media',scanVibrateEnabled:true,scanDefaultTorch:false,scanCloseupZoom:false,autoCheckUpdate:true,scanTtsEnabled:true,amapKeySet:false,amapKeyMasked:'',batchCooldownMs:1800,preserveOnBackground:true,mediaMuted:false,streamMuted:false,streamPercent:80,alarmStream:false},window.DEV_DATA.nativeSettings||{});type='nativeSettings'}
-    else if(method==='saveNativeSettings'){try{window.DEV_DATA.nativeSettings=Object.assign({scanBeepEnabled:true,scanSoundLoud:true,scanAudioStream:'media',scanVibrateEnabled:true,scanDefaultTorch:false,scanCloseupZoom:false,autoCheckUpdate:true,scanTtsEnabled:true,amapKeySet:false,amapKeyMasked:'',batchCooldownMs:1800,preserveOnBackground:true,mediaMuted:false,streamMuted:false,streamPercent:80,alarmStream:false},window.DEV_DATA.nativeSettings||{},JSON.parse(args[0]||'{}'));}catch(e){}data=window.DEV_DATA.nativeSettings;type='nativeSettings'}
-    else if(method==='resetNativeSettings'){window.DEV_DATA.nativeSettings={scanBeepEnabled:true,scanSoundLoud:true,scanAudioStream:'media',scanVibrateEnabled:true,scanDefaultTorch:false,scanCloseupZoom:false,autoCheckUpdate:true,scanTtsEnabled:true,amapKeySet:false,amapKeyMasked:'',batchCooldownMs:1800,preserveOnBackground:true,mediaMuted:false,streamMuted:false,streamPercent:80,alarmStream:false};data=window.DEV_DATA.nativeSettings;type='nativeSettings'}
+    else if(method==='getNativeSettings'){data=Object.assign({scanBeepEnabled:true,scanSoundLoud:true,scanAudioStream:'media',scanVibrateEnabled:true,scanDefaultTorch:false,scanCloseupZoom:false,autoCheckUpdate:true,scanTtsEnabled:true,scanTtsFields:'name,tail',scanTtsTailLen:5,autoScanGps:true,webDavConfigured:false,webDavUrl:'',webDavUser:'',webDavPassMasked:'',webDavHasKey:false,webDavAutoSync:true,webDavLastSyncAt:0,amapKey:'',amapKeySet:false,amapKeyMasked:'',batchCooldownMs:1800,preserveOnBackground:true,mediaMuted:false,streamMuted:false,streamPercent:80,alarmStream:false},window.DEV_DATA.nativeSettings||{});type='nativeSettings'}
+    else if(method==='saveNativeSettings'){try{window.DEV_DATA.nativeSettings=Object.assign({scanBeepEnabled:true,scanSoundLoud:true,scanAudioStream:'media',scanVibrateEnabled:true,scanDefaultTorch:false,scanCloseupZoom:false,autoCheckUpdate:true,scanTtsEnabled:true,scanTtsFields:'name,tail',scanTtsTailLen:5,autoScanGps:true,webDavConfigured:false,webDavUrl:'',webDavUser:'',webDavPassMasked:'',webDavHasKey:false,webDavAutoSync:true,webDavLastSyncAt:0,amapKey:'',amapKeySet:false,amapKeyMasked:'',batchCooldownMs:1800,preserveOnBackground:true,mediaMuted:false,streamMuted:false,streamPercent:80,alarmStream:false},window.DEV_DATA.nativeSettings||{},JSON.parse(args[0]||'{}'));}catch(e){}data=window.DEV_DATA.nativeSettings;type='nativeSettings'}
+    else if(method==='resetNativeSettings'){window.DEV_DATA.nativeSettings={scanBeepEnabled:true,scanSoundLoud:true,scanAudioStream:'media',scanVibrateEnabled:true,scanDefaultTorch:false,scanCloseupZoom:false,autoCheckUpdate:true,scanTtsEnabled:true,scanTtsFields:'name,tail',scanTtsTailLen:5,autoScanGps:true,webDavConfigured:false,webDavUrl:'',webDavUser:'',webDavPassMasked:'',webDavHasKey:false,webDavAutoSync:true,webDavLastSyncAt:0,amapKey:'',amapKeySet:false,amapKeyMasked:'',batchCooldownMs:1800,preserveOnBackground:true,mediaMuted:false,streamMuted:false,streamPercent:80,alarmStream:false};data=window.DEV_DATA.nativeSettings;type='nativeSettings'}
     else if(method==='checkUpdate'){data={status:'latest',versionCode:23,versionName:'3.1.0',currentVersionName:'3.1.0'};type='updateChecked'}
     else if(method==='openPgyerPage'){toast('将在浏览器打开蒲公英下载页：https://www.pgyer.com/diannengbiaosucha');return}
     else if(method==='getAppLockStatus'){data=window.DEV_DATA.appLock||{enabled:false,biometric:true,biometricSupported:true};type='appLockStatus'}

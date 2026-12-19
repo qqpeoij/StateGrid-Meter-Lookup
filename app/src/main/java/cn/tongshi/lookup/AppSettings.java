@@ -25,6 +25,18 @@ public final class AppSettings {
     static final String KEY_LATEST_NOTICE = "latest_remote_notice";
     static final String KEY_AMAP_KEY = "amap_web_api_key";
     static final String KEY_SCAN_TTS = "scan_tts_enabled";
+    static final String KEY_SCAN_TTS_FIELDS = "scan_tts_fields";
+    static final String KEY_SCAN_TTS_TAIL_LEN = "scan_tts_tail_len";
+    static final String KEY_AUTO_SCAN_GPS = "auto_scan_gps";
+    static final String KEY_WEBDAV_URL = "webdav_url";
+    static final String KEY_WEBDAV_USER = "webdav_user";
+    static final String KEY_WEBDAV_PASS = "webdav_pass";
+    static final String KEY_WEBDAV_KEY = "webdav_sync_key";
+    static final String KEY_WEBDAV_AUTO = "webdav_auto_sync";
+    static final String KEY_WEBDAV_DEVICE_ID = "webdav_device_id";
+    static final String KEY_WEBDAV_LAST_SYNC = "webdav_last_sync_at";
+    public static final String DEFAULT_SCAN_TTS_FIELDS = "name,tail";
+    private static final String[] TTS_FIELD_ORDER = {"pos", "name", "tail", "account", "area", "issue"};
 
     private AppSettings() {}
 
@@ -149,6 +161,111 @@ public final class AppSettings {
         return prefs(context).getBoolean(KEY_SCAN_TTS, true);
     }
 
+    public static String scanTtsFields(Context context) {
+        return normalizeTtsFields(prefs(context).getString(KEY_SCAN_TTS_FIELDS, DEFAULT_SCAN_TTS_FIELDS));
+    }
+
+    public static int scanTtsTailLen(Context context) {
+        return normalizeTtsTailLen(prefs(context).getInt(KEY_SCAN_TTS_TAIL_LEN, 5));
+    }
+
+    /** Normalizes a comma-separated list of TTS fields into canonical order; falls back to name,tail. */
+    public static String normalizeTtsFields(String raw) {
+        if (raw == null || raw.trim().isEmpty()) return DEFAULT_SCAN_TTS_FIELDS;
+        java.util.Set<String> picked = new java.util.HashSet<>();
+        for (String part : raw.split(",")) {
+            String t = part.trim().toLowerCase(java.util.Locale.ROOT);
+            if (!t.isEmpty()) picked.add(t);
+        }
+        StringBuilder sb = new StringBuilder();
+        for (String key : TTS_FIELD_ORDER) {
+            if (picked.contains(key)) {
+                if (sb.length() > 0) sb.append(',');
+                sb.append(key);
+            }
+        }
+        return sb.length() == 0 ? DEFAULT_SCAN_TTS_FIELDS : sb.toString();
+    }
+
+    public static int normalizeTtsTailLen(int len) {
+        if (len <= 4) return 4;
+        if (len >= 6) return 6;
+        return 5;
+    }
+
+    public static boolean isAutoScanGps(Context context) {
+        return prefs(context).getBoolean(KEY_AUTO_SCAN_GPS, true);
+    }
+
+    public static String webDavUrl(Context context) {
+        return prefs(context).getString(KEY_WEBDAV_URL, "").trim();
+    }
+
+    public static String webDavUser(Context context) {
+        return prefs(context).getString(KEY_WEBDAV_USER, "").trim();
+    }
+
+    public static String webDavPass(Context context) {
+        return prefs(context).getString(KEY_WEBDAV_PASS, "").trim();
+    }
+
+    public static String webDavSyncKey(Context context) {
+        return prefs(context).getString(KEY_WEBDAV_KEY, "").trim();
+    }
+
+    public static boolean isWebDavAutoSync(Context context) {
+        return prefs(context).getBoolean(KEY_WEBDAV_AUTO, true);
+    }
+
+    public static boolean isWebDavConfigured(Context context) {
+        return !webDavUrl(context).isEmpty() && !webDavUser(context).isEmpty() && !webDavPass(context).isEmpty();
+    }
+
+    public static String webDavDeviceId(Context context) {
+        SharedPreferences p = prefs(context);
+        String id = p.getString(KEY_WEBDAV_DEVICE_ID, "").trim();
+        if (id.isEmpty()) {
+            id = java.util.UUID.randomUUID().toString().replace("-", "").substring(0, 8).toLowerCase(java.util.Locale.ROOT);
+            p.edit().putString(KEY_WEBDAV_DEVICE_ID, id).apply();
+        }
+        return id;
+    }
+
+    public static long webDavLastSyncAt(Context context) {
+        return prefs(context).getLong(KEY_WEBDAV_LAST_SYNC, 0L);
+    }
+
+    public static void setWebDavLastSyncAt(Context context, long ts) {
+        prefs(context).edit().putLong(KEY_WEBDAV_LAST_SYNC, ts).apply();
+    }
+
+    public static void saveWebDavConfig(Context context, String url, String user, String pass, String syncKey, boolean autoSync) {
+        String normUrl = WebDavSync.normalizeWebDavUrl(url);
+        if (!normUrl.isEmpty() && !(normUrl.startsWith("https://") || normUrl.startsWith("http://"))) {
+            throw new IllegalArgumentException("WebDAV 地址必须以 https:// 或 http:// 开头");
+        }
+        SharedPreferences p = prefs(context);
+        String finalPass = (pass == null || pass.trim().isEmpty()) ? p.getString(KEY_WEBDAV_PASS, "") : pass.trim();
+        String finalKey = syncKey == null ? p.getString(KEY_WEBDAV_KEY, "") : syncKey.trim();
+        p.edit()
+                .putString(KEY_WEBDAV_URL, normUrl)
+                .putString(KEY_WEBDAV_USER, user == null ? "" : user.trim())
+                .putString(KEY_WEBDAV_PASS, finalPass)
+                .putString(KEY_WEBDAV_KEY, finalKey)
+                .putBoolean(KEY_WEBDAV_AUTO, autoSync)
+                .apply();
+    }
+
+    public static void clearWebDavConfig(Context context) {
+        prefs(context).edit()
+                .remove(KEY_WEBDAV_URL)
+                .remove(KEY_WEBDAV_USER)
+                .remove(KEY_WEBDAV_PASS)
+                .remove(KEY_WEBDAV_KEY)
+                .putLong(KEY_WEBDAV_LAST_SYNC, 0L)
+                .apply();
+    }
+
     public static int normalizeCooldown(int ms) {
         if (ms <= 1000) return 800;
         if (ms >= 2500) return 3000;
@@ -168,6 +285,20 @@ public final class AppSettings {
                 .put("scanCloseupZoom", p.getBoolean(KEY_CLOSEUP_ZOOM, false))
                 .put("autoCheckUpdate", p.getBoolean(KEY_AUTO_CHECK_UPDATE, true))
                 .put("scanTtsEnabled", p.getBoolean(KEY_SCAN_TTS, true))
+                .put("scanTtsFields", normalizeTtsFields(p.getString(KEY_SCAN_TTS_FIELDS, DEFAULT_SCAN_TTS_FIELDS)))
+                .put("scanTtsTailLen", normalizeTtsTailLen(p.getInt(KEY_SCAN_TTS_TAIL_LEN, 5)))
+                .put("autoScanGps", p.getBoolean(KEY_AUTO_SCAN_GPS, true))
+                .put("webDavConfigured", !p.getString(KEY_WEBDAV_URL, "").trim().isEmpty()
+                        && !p.getString(KEY_WEBDAV_USER, "").trim().isEmpty()
+                        && !p.getString(KEY_WEBDAV_PASS, "").trim().isEmpty())
+                .put("webDavUrl", p.getString(KEY_WEBDAV_URL, "").trim())
+                .put("webDavUser", p.getString(KEY_WEBDAV_USER, "").trim())
+                .put("webDavPassMasked", maskKey(p.getString(KEY_WEBDAV_PASS, "")))
+                .put("webDavHasKey", !p.getString(KEY_WEBDAV_KEY, "").trim().isEmpty())
+                .put("webDavAutoSync", p.getBoolean(KEY_WEBDAV_AUTO, true))
+                .put("webDavLastSyncAt", p.getLong(KEY_WEBDAV_LAST_SYNC, 0L))
+                .put("webDavDeviceId", webDavDeviceId(context))
+                .put("amapKey", p.getString(KEY_AMAP_KEY, "").trim())
                 .put("amapKeySet", !p.getString(KEY_AMAP_KEY, "").trim().isEmpty())
                 .put("amapKeyMasked", maskKey(p.getString(KEY_AMAP_KEY, "")));
     }
@@ -204,6 +335,18 @@ public final class AppSettings {
         if (obj.has("scanTtsEnabled")) {
             editor.putBoolean(KEY_SCAN_TTS, obj.optBoolean("scanTtsEnabled", true));
         }
+        if (obj.has("scanTtsFields")) {
+            editor.putString(KEY_SCAN_TTS_FIELDS, normalizeTtsFields(obj.optString("scanTtsFields", DEFAULT_SCAN_TTS_FIELDS)));
+        }
+        if (obj.has("scanTtsTailLen")) {
+            editor.putInt(KEY_SCAN_TTS_TAIL_LEN, normalizeTtsTailLen(obj.optInt("scanTtsTailLen", 5)));
+        }
+        if (obj.has("autoScanGps")) {
+            editor.putBoolean(KEY_AUTO_SCAN_GPS, obj.optBoolean("autoScanGps", true));
+        }
+        if (obj.has("webDavAutoSync")) {
+            editor.putBoolean(KEY_WEBDAV_AUTO, obj.optBoolean("webDavAutoSync", true));
+        }
         editor.apply();
         return toJson(context);
     }
@@ -220,6 +363,9 @@ public final class AppSettings {
                 .putBoolean(KEY_CLOSEUP_ZOOM, false)
                 .putBoolean(KEY_AUTO_CHECK_UPDATE, true)
                 .putBoolean(KEY_SCAN_TTS, true)
+                .putString(KEY_SCAN_TTS_FIELDS, DEFAULT_SCAN_TTS_FIELDS)
+                .putInt(KEY_SCAN_TTS_TAIL_LEN, 5)
+                .putBoolean(KEY_AUTO_SCAN_GPS, true)
                 .putInt(KEY_SKIPPED_UPDATE_CODE, 0)
                 .apply();
         return toJson(context);

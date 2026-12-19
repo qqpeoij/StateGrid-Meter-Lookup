@@ -145,7 +145,28 @@
         </div>
         <div id="sound-test-status" class="sound-test-status hidden" role="status"></div>
         <div class="setting-row"><span><strong>扫码震动反馈</strong><small>扫码成功给予扎实脉冲震动（不依赖系统触感开关）</small></span><button id="setting-vibrate" type="button" class="setting-pill active" aria-pressed="true">已开启</button></div>
-        <div class="setting-row"><span><strong>扫码语音播报核对</strong><small>扫中后自动语音报出“行列、户名、电表尾号”，重码报“已扫过”</small></span><button id="setting-scan-tts" type="button" class="setting-pill active" aria-pressed="true">已开启</button></div>
+        <div class="setting-row"><span><strong>扫码语音播报核对</strong><small>扫中后自动按自定义内容语音播报（默认户名+电表尾号），重码报“已扫过”</small></span><button id="setting-scan-tts" type="button" class="setting-pill active" aria-pressed="true">已开启</button></div>
+        <div id="tts-custom-box" class="tts-custom-box">
+          <div class="setting-row"><span><strong>播报内容（点击多选）</strong></span></div>
+          <div id="tts-fields-group" class="segmented" role="group" aria-label="播报内容">
+            <button type="button" class="seg-btn" data-tts-field="pos">行列</button>
+            <button type="button" class="seg-btn active" data-tts-field="name">户名</button>
+            <button type="button" class="seg-btn active" data-tts-field="tail">电表尾号</button>
+            <button type="button" class="seg-btn" data-tts-field="account">户号尾号</button>
+            <button type="button" class="seg-btn" data-tts-field="area">台区</button>
+            <button type="button" class="seg-btn" data-tts-field="issue">待消缺预警</button>
+          </div>
+          <div class="setting-row"><span><strong>尾号播报位数</strong></span></div>
+          <div id="tts-tail-group" class="segmented" role="group" aria-label="尾号播报位数">
+            <button type="button" class="seg-btn" data-tts-tail="4">后4位</button>
+            <button type="button" class="seg-btn active" data-tts-tail="5">后5位</button>
+            <button type="button" class="seg-btn" data-tts-tail="6">后6位</button>
+          </div>
+          <div class="setting-inline-actions" style="margin-top:8px">
+            <button id="test-scan-tts" type="button" class="setting-action-btn">试听当前播报</button>
+            <span id="tts-preview-text" class="box-loc-note"></span>
+          </div>
+        </div>
         <div class="setting-row"><span><strong>进扫码默认开启补光灯</strong><small>昏暗楼道、地下配电室集中作业时可设为自动常亮</small></span><button id="setting-default-torch" type="button" class="setting-pill" aria-pressed="false">手动开关</button></div>
         <div class="setting-row"><span><strong>近距扫码默认 2× 防虚焦</strong><small>大底手机贴近表箱易虚焦时，开启后自动用 2× 中距清晰扫码</small></span><button id="setting-closeup-zoom" type="button" class="setting-pill" aria-pressed="false">默认 1×</button></div>
         <div class="setting-row"><span><strong>连续扫码同码防重冷却时间</strong><small>扫一排电表时避免镜头晃回同一只表连续触发提示音</small></span></div>
@@ -160,6 +181,28 @@
         <div class="setting-row"><span><strong>搜索框默认匹配全部字段</strong><small>开启后无需进高级筛选，输入关键词直接搜台区/地址/线路等</small></span><button id="setting-default-all" type="button" class="setting-pill" aria-pressed="false">仅核心字段</button></div>
         <div class="setting-row"><span><strong>拨号返回后提醒补充备注</strong><small>挂断电话回到详情页时出现温和提示条，便于顺手记备注</small></span><button id="setting-dial-nudge" type="button" class="setting-pill active" aria-pressed="true">已开启</button></div>
         <div class="setting-row"><span><strong>切后台 / 锁屏保留页面</strong><small>开启后仅划掉或冷启动才回空首页，切微信看消息不丢现场</small></span><button id="setting-preserve-bg" type="button" class="setting-pill active" aria-pressed="true">保留现场</button></div>
+        <div class="setting-row"><span><strong>扫码命中自动记录 GPS 定位</strong><small>扫中电表或表箱条码时后台静默保存高精度坐标（需授予定位权限，自动过滤漂移点）</small></span><button id="setting-auto-scan-gps" type="button" class="setting-pill active" aria-pressed="true">已开启</button></div>
+      </section>
+      <section class="settings-group" aria-label="班组云同步（坚果云 / WebDAV）">
+        <h3>班组云同步（坚果云 / WebDAV）</h3>
+        <div class="setting-row"><span><strong>多人扫码 GPS 与备注自动同步</strong><small>仅同步表箱/电表 GPS 坐标与备注/巡检状态（不含户名与地址），全程 AES-256 加密；支持坚果云或家用 NAS</small></span></div>
+        <div id="webdav-status" class="font-sys-note" role="status">当前未配置同步（使用纯本机离线模式）</div>
+        <input id="webdav-url" class="modal-input" type="url" maxlength="200" placeholder="WebDAV 地址，如 https://dav.jianguoyun.com/dav/TongshiLookupSync/" autocomplete="off" style="margin-top:6px">
+        <input id="webdav-user" class="modal-input" type="text" maxlength="120" placeholder="坚果云 / WebDAV 账号（邮箱）" autocomplete="off" style="margin-top:6px">
+        <input id="webdav-pass" class="modal-input" type="password" maxlength="120" placeholder="坚果云应用密码（已保存时留空保持不变）" autocomplete="off" style="margin-top:6px">
+        <input id="webdav-key" class="modal-input" type="password" maxlength="120" placeholder="可选：班组加密口令（留空则自动用应用密码派生）" autocomplete="off" style="margin-top:6px">
+        <div class="setting-row" style="margin-top:4px"><span><strong>扫码/改备注后自动后台同步</strong><small>有网时自动上传本机增量并拉取同事最新定位与备注</small></span><button id="setting-webdav-auto" type="button" class="setting-pill active" aria-pressed="true">已开启</button></div>
+        <div class="setting-inline-actions" style="margin-top:6px">
+          <button id="scan-webdav-qr" type="button" class="setting-action-btn">扫码导入配置</button>
+          <button id="save-webdav-btn" type="button" class="setting-action-btn">保存并测试</button>
+          <button id="sync-webdav-now" type="button" class="setting-action-btn">立即同步</button>
+          <button id="show-webdav-qr" type="button" class="setting-action-btn">分享二维码</button>
+          <button id="clear-webdav-btn" type="button" class="setting-action-btn">清空</button>
+        </div>
+        <div id="webdav-qr-panel" class="webdav-qr-panel hidden">
+          <img id="webdav-qr-img" alt="班组坚果云同步配置二维码">
+          <p class="box-loc-note">同事打开本软件点击【扫码导入配置】或直接主界面扫码，即可一键接入同一坚果云同步目录（含应用密码，请勿公开截图）。</p>
+        </div>
       </section>
       <section class="settings-group" aria-label="高德地图增强（选填）">
         <h3>高德地图增强（选填）</h3>
@@ -169,6 +212,7 @@
         <div class="setting-inline-actions" style="margin-top:8px">
           <button id="save-amap-key" type="button" class="setting-action-btn">保存 Key</button>
           <button id="test-amap-key" type="button" class="setting-action-btn">测试连通</button>
+          <button id="copy-amap-key" type="button" class="setting-action-btn">复制 Key</button>
           <button id="clear-amap-key" type="button" class="setting-action-btn">清空</button>
         </div>
         <p class="box-loc-note">免费申请步骤：打开高德开放平台（lbs.amap.com）→ 控制台创建应用 → 添加 Key 选择“Web 服务”。</p>
@@ -198,7 +242,7 @@
         <div class="setting-row"><span><strong>重新查看新手引导</strong><small>3 屏快速了解模板导入、扫码导航与隐私安全</small></span><button id="open-onboarding" type="button" class="setting-action-btn">查看引导</button></div>
       </section>
       <div class="privacy"><svg aria-hidden="true"><use href="#i-shield"/></svg><div><strong>台账留在手机里</strong><br>台账、查询、扫码、拍照与坐标全程保存在本机，绝不上传任何用户个人信息；联网权限仅用于检查新版本与接收远程公告（可在上方关闭）。</div></div>
-      <button id="open-licenses" class="license-button">开源许可</button><div class="app-version">电能表速查 · 3.1.0</div>
+      <button id="open-licenses" class="license-button">开源许可</button><div class="app-version">电能表速查 · 3.1.1</div>
     </div>
   </main>
   <nav class="bottom-nav" aria-label="主导航"><button class="nav-button active" data-tab="query" aria-current="page"><svg aria-hidden="true"><use href="#i-search"/></svg><span>查询</span></button><button class="nav-button" data-tab="history"><svg aria-hidden="true"><use href="#i-clock"/></svg><span>最近</span></button><button class="nav-button" data-tab="data"><svg aria-hidden="true"><use href="#i-db"/></svg><span>数据</span></button><button class="nav-button" data-tab="sponsor"><svg aria-hidden="true"><use href="#i-heart"/></svg><span>赞赏</span></button><button class="nav-button" data-tab="settings"><svg aria-hidden="true"><use href="#i-settings"/></svg><span>设置</span></button></nav>

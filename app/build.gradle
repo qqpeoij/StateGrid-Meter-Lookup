@@ -5,7 +5,7 @@ if (signingFile.exists()) signingFile.withInputStream { releaseProperties.load(i
 android {
     namespace 'cn.tongshi.lookup'
     compileSdk 34
-    defaultConfig { applicationId 'cn.tongshi.lookup'; minSdk 26; targetSdk 34; versionCode 23; versionName '3.1.0' }
+    defaultConfig { applicationId 'cn.tongshi.lookup'; minSdk 26; targetSdk 34; versionCode 24; versionName '3.1.1' }
     signingConfigs {
         release {
             if (signingFile.exists()) {

@@ -233,6 +233,14 @@
     .seg-btn{flex:1 1 0;min-width:64px;min-height:40px;padding:6px 8px;border-radius:11px;border:1px solid #d5e2d5;background:#f3f7f2;color:#446756;font-size:12px;font-weight:600;text-align:center;line-height:1.25}
     .seg-btn.active{background:var(--ink);border-color:var(--ink);color:#fff}
     .setting-inline-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+    .tts-custom-box{margin:4px 0 8px;padding:8px 10px 10px;border-radius:12px;background:rgba(22,116,99,.05);border:1px dashed rgba(22,116,99,.22);display:flex;flex-direction:column;gap:6px}
+    .tts-custom-box.disabled{opacity:.48;pointer-events:none}
+    .tts-custom-box .setting-row{padding:2px 0;border-bottom:none}
+    .tts-custom-box .box-loc-note{margin:0;flex:1 1 160px;word-break:break-word}
+    #app[data-theme="dark"] .tts-custom-box{background:rgba(148,224,199,.06);border-color:rgba(148,224,199,.2)}
+    .webdav-qr-panel{margin-top:10px;padding:12px;border-radius:12px;background:#fff;border:1px solid #cfe0d0;text-align:center}
+    .webdav-qr-panel img{width:210px;height:210px;max-width:100%;display:block;margin:0 auto 8px;border-radius:8px;background:#fff}
+    #app[data-theme="dark"] .webdav-qr-panel{background:#182b25;border-color:#2b4b40}
     .setting-action-btn{height:38px;padding:0 13px;border-radius:11px;border:1px solid #cfe0d1;background:#eaf4eb;color:#1e6650;font-size:12px;font-weight:650}
     .setting-action-btn.danger{background:#fbf2ee;border-color:#e9d1c6;color:#98573d}
     .font-preview-card{padding:12px 14px;border-radius:14px;border:1px dashed #c8dccb;background:#f8fbf7;display:flex;flex-direction:column;gap:6px}

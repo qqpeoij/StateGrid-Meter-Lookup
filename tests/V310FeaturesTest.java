@@ -6,6 +6,7 @@ import cn.tongshi.lookup.DataStore;
 import cn.tongshi.lookup.NoteBackup;
 import cn.tongshi.lookup.OcrEngine;
 import cn.tongshi.lookup.UpdateChecker;
+import cn.tongshi.lookup.WebDavSync;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -129,8 +130,10 @@ public final class V310FeaturesTest {
         // 7. AmapService parsing & key format validation
         check(AmapService.isValidKeyFormat("1234567890abcdef1234567890abcdef") && !AmapService.isValidKeyFormat("bad key!"),
                 "AMap key format check");
-        String regeoAddr = AmapService.parseReverseGeocode("{\"status\":\"1\",\"regeocode\":{\"formatted_address\":\"山东省临沂市平邑县铜石镇昌里村\"}}");
-        check("山东省临沂市平邑县铜石镇昌里村".equals(regeoAddr), "Reverse geocode parsed: " + regeoAddr);
+        String regeoAddr = AmapService.parseReverseGeocode("{\"status\":\"1\",\"regeocode\":{\"formatted_address\":\"山东省临沂市平邑县铜石镇昌里村\",\"addressComponent\":{\"province\":\"山东省\",\"city\":\"临沂市\",\"district\":\"平邑县\",\"township\":\"铜石镇\"},\"pois\":[{\"name\":\"昌里小学\"}]}}");
+        check("昌里村 昌里小学附近".equals(regeoAddr), "Reverse geocode stripped to village + POI: " + regeoAddr);
+        String regeoNoPoi = AmapService.parseReverseGeocode("{\"status\":\"1\",\"regeocode\":{\"formatted_address\":\"山东省临沂市平邑县铜石镇昌里村东口12号\",\"addressComponent\":{\"province\":\"山东省\",\"city\":\"临沂市\",\"district\":\"平邑县\",\"township\":\"铜石镇\"}}}");
+        check("昌里村东口12号附近".equals(regeoNoPoi), "Reverse geocode stripped without POI: " + regeoNoPoi);
         AmapService.GeoPoint geoPt = AmapService.parseGeocodeAddress("{\"status\":\"1\",\"geocodes\":[{\"location\":\"117.634567,35.512345\",\"formatted_address\":\"铜石镇\"}]}");
         check(geoPt != null && Math.abs(geoPt.gcjLat - 35.512345) < 1e-6, "Forward geocode parsed");
 
@@ -157,6 +160,87 @@ public final class V310FeaturesTest {
         // Orphan photo file cleaned on deleteDatabase
         store.deleteDatabase(dbId);
         check(!realJpg.exists(), "Orphan photo JPEG deleted when database is deleted");
+
+        // --- WebDAV Sync & Auto-Scan GPS ---
+        check("https://dav.jianguoyun.com/dav/TongshiLookupSync/".equals(
+                WebDavSync.normalizeWebDavUrl("https://dav.jianguoyun.com/dav/")), "Jianguoyun root auto-appends subdir");
+        check("https://nas.local/dav/".equals(
+                WebDavSync.normalizeWebDavUrl("https://nas.local/dav")), "Generic WebDAV adds trailing slash");
+
+        String qr = WebDavSync.encodeConfigQr("https://dav.jianguoyun.com/dav/", "user@example.com", "dummy-app-pass", "team-key");
+        check(WebDavSync.isConfigQr(qr), "QR prefix valid");
+        JSONObject decodedQr = WebDavSync.decodeConfigQr(qr);
+        check("https://dav.jianguoyun.com/dav/TongshiLookupSync/".equals(decodedQr.getString("url")), "QR url round-trip");
+        check("user@example.com".equals(decodedQr.getString("user")), "QR user round-trip");
+        check("dummy-app-pass".equals(decodedQr.getString("pass")), "QR pass round-trip");
+        check("team-key".equals(decodedQr.getString("syncKey")), "QR syncKey round-trip");
+
+        boolean qrRejected = false;
+        try { WebDavSync.decodeConfigQr("not-a-sync-qr"); } catch (IllegalArgumentException e) { qrRejected = true; }
+        check(qrRejected, "Invalid QR rejected");
+
+        String pfXml = "<d:multistatus xmlns:d=\"DAV:\"><d:response><d:href>/dav/TongshiLookupSync/</d:href></d:response>"
+                + "<d:response><d:href>/dav/TongshiLookupSync/dev-a1b2c3d4.tsync</d:href></d:response>"
+                + "<d:response><d:href>/dav/TongshiLookupSync/dev-99887766.tsync</d:href></d:response>"
+                + "<d:response><d:href>/dav/TongshiLookupSync/readme.txt</d:href></d:response></d:multistatus>";
+        java.util.List<String> tsyncFiles = WebDavSync.parsePropfindTsyncFiles(pfXml);
+        check(tsyncFiles.size() == 2 && tsyncFiles.contains("dev-a1b2c3d4.tsync"), "PROPFIND .tsync parser: " + tsyncFiles);
+
+        // Fresh dataset for sync payload + Last-Write-Wins + auto-scan GPS accuracy guard
+        String syncCsv = "户号,户名,资产号,表箱资产号,地址\n90001,王保密,37300000000000009001,BOX900,保密路1号\n90002,李保密,37300000000000009002,,保密路2号\n";
+        Path syncCsvPath = appDir.resolve("sync_test.csv");
+        Files.writeString(syncCsvPath, syncCsv, StandardCharsets.UTF_8);
+        JSONObject syncImp = store.importCsv(new ByteArrayInputStream(syncCsv.getBytes(StandardCharsets.UTF_8)), "同步测试库");
+        String syncDbId = syncImp.getString("databaseId");
+        long s1 = store.search("90001", "account", 5, 0).getJSONArray("items").getJSONObject(0).getLong("id");
+        long s2 = store.search("90002", "account", 5, 0).getJSONArray("items").getJSONObject(0).getLong("id");
+        store.saveRecordNote(s1, "13900001111", "表箱已核实", "ok");
+
+        JSONObject auto1 = store.saveAutoScanLocation("meter:37300000000000009002", 35.111, 118.222, 12.0, "昌里村东口附近");
+        check(auto1.getBoolean("saved") && !auto1.getBoolean("addedAlt"), "First auto-scan GPS saved as primary");
+        JSONObject autoFar = store.saveAutoScanLocation("meter:37300000000000009002", 35.199, 118.299, 5.0, "昌里村西口附近");
+        check(autoFar.getBoolean("saved") && autoFar.getBoolean("addedAlt")
+                && autoFar.optLong("distanceMeters") > 1000, "Far auto-scan GPS (>100m) saved as alt: " + autoFar);
+        JSONObject autoWorse = store.saveAutoScanLocation("meter:37300000000000009002", 35.1112, 118.2222, 45.0, "昌里村东口附近");
+        check(!autoWorse.getBoolean("saved"), "Worse recent auto-scan GPS within 100m ignored");
+        JSONObject autoBetter = store.saveAutoScanLocation("meter:37300000000000009002", 35.1112, 118.2222, 5.0, "昌里村东口 昌里小学附近");
+        check(autoBetter.getBoolean("saved") && !autoBetter.getBoolean("addedAlt"), "Better auto-scan GPS within 100m updates primary");
+        JSONObject s2Detail = store.detail(s2);
+        check(s2Detail.has("boxLocation") && Math.abs(s2Detail.getJSONObject("boxLocation").getDouble("lat") - 35.1112) < 0.0001,
+                "Standalone meter detail keeps primary GPS");
+        check(s2Detail.has("altLocations") && s2Detail.getJSONArray("altLocations").length() == 1
+                && Math.abs(s2Detail.getJSONArray("altLocations").getJSONObject(0).getDouble("lat") - 35.199) < 0.0001,
+                "Detail ALSO preserves far altLocation: " + s2Detail);
+        store.saveBoxLocation("meter:37300000000000009002", 35.2500, 118.3500, 4.0, "手动更新");
+        check(Math.abs(store.getBoxLocation("meter:37300000000000009002").getDouble("lat") - 35.2500) < 0.0001,
+                "Manual saveBoxLocation still overrides >100m");
+
+        String envPwd = WebDavSync.deriveEnvelopePassword("dummy-pass", "team-key");
+        byte[] syncBytes = store.exportSyncBytes(syncDbId, "dev1", envPwd);
+        String syncEnvStr = new String(syncBytes, StandardCharsets.UTF_8);
+        check(syncEnvStr.contains("tongshi-notes-encrypted-v1") && !syncEnvStr.contains("王保密") && !syncEnvStr.contains("BOX900"),
+                "Sync payload is AES-256-GCM encrypted");
+        byte[] plainBytes = NoteBackup.decryptEnvelope(new JSONObject(syncEnvStr), envPwd);
+        String plainStr = new String(plainBytes, StandardCharsets.UTF_8);
+        check(!plainStr.contains("王保密") && !plainStr.contains("保密路1号"),
+                "Decrypted sync payload contains ZERO customer names or addresses");
+
+        // Merge with newer peer timestamp updates local note & box location
+        long futureTs = System.currentTimeMillis() + 600_000L;
+        JSONObject peerPlain = new JSONObject()
+                .put("schema", "tongshi-sync-v1")
+                .put("deviceId", "dev2")
+                .put("exportedAt", futureTs)
+                .put("boxLocations", new JSONArray().put(new JSONObject()
+                        .put("boxAsset", "BOX900").put("lat", 35.333).put("lng", 118.444).put("accuracy", 6.0).put("label", "同事新定位").put("updatedAt", futureTs)))
+                .put("notes", new JSONArray().put(new JSONObject()
+                        .put("account", "90001").put("asset", "37300000000000009001").put("phone", "13900002222").put("remark", "同事更新备注").put("status", "issue").put("updatedAt", futureTs)));
+        byte[] peerEnv = NoteBackup.encryptEnvelope(peerPlain.toString().getBytes(StandardCharsets.UTF_8), envPwd).getBytes(StandardCharsets.UTF_8);
+        JSONObject merged = store.mergeSyncBytes(syncDbId, peerEnv, envPwd);
+        check(merged.getInt("locationsMerged") == 1 && merged.getInt("notesMerged") == 1, "Peer newer records merged: " + merged);
+        check("同事更新备注".equals(store.detail(s1).getString("noteRemark")), "Peer newer note applied");
+        check(store.getBoxLocation("BOX900") != null && Math.abs(store.getBoxLocation("BOX900").getDouble("lat") - 35.333) < 0.0001,
+                "Peer newer box GPS applied");
 
         System.out.println("V310FeaturesTest PASSED (" + checks + " checks)");
     }

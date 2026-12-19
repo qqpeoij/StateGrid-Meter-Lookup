@@ -40,6 +40,14 @@ public final class V300UpdateCheckerTest {
         check(UpdateChecker.DEFAULT_DOWNLOAD_URL.equals(
                 UpdateChecker.sanitizeDownloadUrl("javascript:alert(1)")), "Reject javascript URL");
 
+        // 4. AppSettings customizable TTS normalization
+        check("name,tail".equals(AppSettings.normalizeTtsFields("")), "Empty TTS fields fallback to name,tail");
+        check("name,tail".equals(AppSettings.normalizeTtsFields("unknown,invalid")), "Invalid TTS fields fallback to name,tail");
+        check("pos,name,tail,area".equals(AppSettings.normalizeTtsFields("area, tail, name, tail, pos, bogus")), "Canonical TTS field order and dedup");
+        check(AppSettings.normalizeTtsTailLen(3) == 4, "TTS tail len floor is 4");
+        check(AppSettings.normalizeTtsTailLen(5) == 5, "TTS tail len keeps 5");
+        check(AppSettings.normalizeTtsTailLen(8) == 6, "TTS tail len ceiling is 6");
+
         System.out.println("V300UpdateCheckerTest PASSED (" + checks + " checks)");
     }
 }

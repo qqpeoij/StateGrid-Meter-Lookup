@@ -1963,6 +1963,113 @@ public final class DataStore {
         return getBoxLocation(box);
     }
 
+    /** Lists primary and alternate (#alt2..#alt5) GPS locations for a given box or meter key. */
+    public JSONArray listBoxLocationsForKey(String locKey) throws JSONException {
+        requireReady();
+        String key = locKey == null ? "" : locKey.trim();
+        JSONArray arr = new JSONArray();
+        if (key.isEmpty()) return arr;
+        try (Cursor c = db.rawQuery(
+                "SELECT boxAsset,lat,lng,accuracy,label,updatedAt FROM box_locations "
+                        + "WHERE boxAsset=? COLLATE NOCASE OR boxAsset LIKE ? COLLATE NOCASE "
+                        + "ORDER BY CASE WHEN boxAsset=? COLLATE NOCASE THEN 0 ELSE 1 END, updatedAt DESC",
+                new String[]{key, key + "#alt%", key})) {
+            while (c.moveToNext()) {
+                arr.put(new JSONObject()
+                        .put("boxAsset", c.getString(0))
+                        .put("lat", Double.parseDouble(c.getString(1)))
+                        .put("lng", Double.parseDouble(c.getString(2)))
+                        .put("accuracy", Double.parseDouble(c.getString(3)))
+                        .put("label", c.getString(4))
+                        .put("updatedAt", c.getLong(5)));
+            }
+        }
+        return arr;
+    }
+
+    /**
+     * Auto-saves GPS coordinates captured silently during live camera scan.
+     * - If > 100m away from ALL existing spots for this key, saves as an alternate location (#alt2..#alt5)
+     *   so BOTH positions are preserved without overwriting the original.
+     * - Within 100m of an existing spot, keeps the existing spot if updated <5 min ago with equal or better accuracy.
+     */
+    public JSONObject saveAutoScanLocation(String locKey, double lat, double lng, double accuracy, String label)
+            throws JSONException {
+        requireReady();
+        String key = locKey == null ? "" : locKey.trim();
+        if (key.isEmpty()) return new JSONObject().put("saved", false);
+        JSONArray all = listBoxLocationsForKey(key);
+        long now = System.currentTimeMillis();
+        if (all.length() == 0) {
+            JSONObject saved = saveBoxLocation(key, lat, lng, accuracy, label);
+            return new JSONObject().put("saved", true).put("addedAlt", false).put("location", saved);
+        }
+
+        // Check if within 100m of any existing saved spot
+        for (int i = 0; i < all.length(); i++) {
+            JSONObject ex = all.getJSONObject(i);
+            double exLat = ex.optDouble("lat", Double.NaN);
+            double exLng = ex.optDouble("lng", Double.NaN);
+            if (Double.isNaN(exLat) || Double.isNaN(exLng)) continue;
+            double distM = CoordTransform.haversineMeters(exLat, exLng, lat, lng);
+            if (distM <= 100.0) {
+                long age = now - ex.optLong("updatedAt", 0L);
+                double exAcc = ex.optDouble("accuracy", 0);
+                if (age < 5L * 60L * 1000L && exAcc > 0 && accuracy > 0 && exAcc <= accuracy) {
+                    return new JSONObject().put("saved", false).put("location", ex);
+                }
+                JSONObject saved = saveBoxLocation(ex.getString("boxAsset"), lat, lng, accuracy, label);
+                return new JSONObject().put("saved", true).put("addedAlt", false).put("location", saved);
+            }
+        }
+
+        // > 100m away from all existing spots: save as alternate location (#alt2..#alt5)
+        Set<String> used = new HashSet<>();
+        String oldestAltKey = null;
+        long oldestAltTs = Long.MAX_VALUE;
+        for (int i = 0; i < all.length(); i++) {
+            JSONObject ex = all.getJSONObject(i);
+            String k = ex.getString("boxAsset");
+            used.add(k.toLowerCase(Locale.ROOT));
+            if (k.toLowerCase(Locale.ROOT).contains("#alt")) {
+                long ts = ex.optLong("updatedAt", 0L);
+                if (ts < oldestAltTs) { oldestAltTs = ts; oldestAltKey = k; }
+            }
+        }
+        String altKey = null;
+        for (int slot = 2; slot <= 5; slot++) {
+            String candidate = key + "#alt" + slot;
+            if (!used.contains(candidate.toLowerCase(Locale.ROOT))) { altKey = candidate; break; }
+        }
+        if (altKey == null) altKey = oldestAltKey != null ? oldestAltKey : (key + "#alt2");
+
+        JSONObject primary = all.getJSONObject(0);
+        double distFromPrimary = CoordTransform.haversineMeters(
+                primary.optDouble("lat"), primary.optDouble("lng"), lat, lng);
+        JSONObject saved = saveBoxLocation(altKey, lat, lng, accuracy, label);
+        return new JSONObject()
+                .put("saved", true)
+                .put("addedAlt", true)
+                .put("altKey", altKey)
+                .put("distanceMeters", Math.round(distFromPrimary))
+                .put("location", saved)
+                .put("allLocations", listBoxLocationsForKey(key));
+    }
+
+    public byte[] exportSyncBytes(String datasetId, String deviceId, String envPassword)
+            throws IOException, JSONException {
+        requireReady();
+        String target = (datasetId == null || datasetId.trim().isEmpty()) ? activeId : datasetId.trim();
+        return WebDavSync.exportSyncPayload(db, target, deviceId, envPassword);
+    }
+
+    public JSONObject mergeSyncBytes(String datasetId, byte[] raw, String envPassword)
+            throws IOException, JSONException {
+        requireReady();
+        String target = (datasetId == null || datasetId.trim().isEmpty()) ? activeId : datasetId.trim();
+        return WebDavSync.mergeSyncPayload(db, target, raw, envPassword);
+    }
+
     public JSONObject getBoxLocation(String boxAsset) throws JSONException {
         requireReady();
         String box = boxAsset == null ? "" : boxAsset.trim();
@@ -1989,6 +2096,7 @@ public final class DataStore {
         try (Cursor c = db.rawQuery("SELECT boxAsset,lat,lng,accuracy,label,updatedAt FROM box_locations", null)) {
             while (c.moveToNext()) {
                 String box = c.getString(0);
+                if (box.toLowerCase(Locale.ROOT).contains("#alt")) continue;
                 double lat = Double.parseDouble(c.getString(1));
                 double lng = Double.parseDouble(c.getString(2));
                 double acc = Double.parseDouble(c.getString(3));
@@ -2348,9 +2456,19 @@ public final class DataStore {
             String box = cursor.getString(6);
             result.put("boxMeterCount", box == null || box.isEmpty() ? 0 :
                     count("SELECT COUNT(*) FROM records WHERE dataset_id=? AND boxAsset=? COLLATE NOCASE", new String[]{activeId, box}));
-            if (box != null && !box.isEmpty()) {
-                JSONObject loc = getBoxLocation(box);
-                if (loc != null) result.put("boxLocation", loc);
+            String assetForLoc = cursor.getString(3);
+            String locKey = (box != null && !box.isEmpty()) ? box
+                    : (assetForLoc != null && !assetForLoc.trim().isEmpty() ? "meter:" + assetForLoc.trim() : "");
+            if (!locKey.isEmpty()) {
+                JSONArray allLocs = listBoxLocationsForKey(locKey);
+                if (allLocs.length() > 0) {
+                    result.put("boxLocation", allLocs.getJSONObject(0));
+                    if (allLocs.length() > 1) {
+                        JSONArray alts = new JSONArray();
+                        for (int i = 1; i < allLocs.length(); i++) alts.put(allLocs.getJSONObject(i));
+                        result.put("altLocations", alts);
+                    }
+                }
             }
             result.put("inTask", count("SELECT COUNT(*) FROM task_items WHERE dataset_id=? AND record_id=?",
                     new String[]{activeId, String.valueOf(id)}) > 0);
