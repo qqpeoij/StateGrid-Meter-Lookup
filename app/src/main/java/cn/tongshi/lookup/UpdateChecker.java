@@ -22,6 +22,7 @@ import java.util.Locale;
  */
 public final class UpdateChecker {
     public static final String DEFAULT_DOWNLOAD_URL = "https://www.pgyer.com/diannengbiaosucha";
+    public static final String PGYER_CHECK_URL = "https://www.pgyer.com/apiv2/app/check";
     static final String[] MANIFEST_URLS = {
             "https://gitee.com/qqpeoij/StateGrid-Meter-Lookup/raw/main/update.json",
             "https://cdn.jsdelivr.net/gh/qqpeoij/StateGrid-Meter-Lookup@main/update.json",
@@ -212,9 +213,88 @@ public final class UpdateChecker {
                 downloadUrl, apkUrl, sha256, apkSize, releaseDate, notice, headerAliasesJson, sourceMirror);
     }
 
+    public static UpdateInfo parsePgyerCheckResponse(String jsonText, int currentVersionCode) throws JSONException {
+        if (jsonText == null || jsonText.trim().isEmpty()) {
+            throw new JSONException("Empty Pgyer response");
+        }
+        JSONObject root = new JSONObject(jsonText);
+        if (root.optInt("code", -1) != 0) {
+            throw new JSONException("Pgyer API error: " + root.optString("message", "code=" + root.optInt("code")));
+        }
+        JSONObject data = root.getJSONObject("data");
+        int remoteCode = 0;
+        String verNoRaw = data.optString("buildVersionNo", "").trim();
+        if (!verNoRaw.isEmpty()) {
+            try { remoteCode = Integer.parseInt(verNoRaw); } catch (NumberFormatException ignored) {}
+        }
+        String versionName = data.optString("buildVersion", "").trim();
+        String changelog = data.optString("buildUpdateDescription", "").trim();
+        boolean hasUpdate = remoteCode > currentVersionCode
+                || (remoteCode == 0 && data.optBoolean("buildHaveNewVersion", false));
+        return new UpdateInfo(hasUpdate, false, remoteCode, 0, versionName, changelog,
+                DEFAULT_DOWNLOAD_URL, "", "", 0L, "", null, "", "pgyer.com");
+    }
+
+    public static UpdateInfo checkPgyerBlocking(String apiKey, String appKey, int currentVersionCode)
+            throws IOException, JSONException {
+        String ak = apiKey == null ? "" : apiKey.trim();
+        String pk = appKey == null ? "" : appKey.trim();
+        if (ak.isEmpty() || pk.isEmpty()) throw new IOException("Pgyer keys not configured");
+        String body = "_api_key=" + java.net.URLEncoder.encode(ak, "UTF-8")
+                + "&appKey=" + java.net.URLEncoder.encode(pk, "UTF-8");
+        byte[] payload = body.getBytes(StandardCharsets.UTF_8);
+        HttpURLConnection conn = (HttpURLConnection) new URL(PGYER_CHECK_URL).openConnection();
+        try {
+            conn.setRequestMethod("POST");
+            conn.setDoOutput(true);
+            conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
+            conn.setReadTimeout(READ_TIMEOUT_MS);
+            conn.setUseCaches(false);
+            conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8");
+            conn.setRequestProperty("Accept", "application/json");
+            conn.setRequestProperty("User-Agent", "TongshiLookup/3.1");
+            conn.setFixedLengthStreamingMode(payload.length);
+            try (java.io.OutputStream out = conn.getOutputStream()) {
+                out.write(payload);
+            }
+            int code = conn.getResponseCode();
+            if (code < 200 || code >= 300) throw new IOException("Pgyer HTTP " + code);
+            try (InputStream in = conn.getInputStream();
+                 ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+                byte[] buf = new byte[4096];
+                int total = 0, n;
+                while ((n = in.read(buf)) != -1) {
+                    total += n;
+                    if (total > MAX_MANIFEST_BYTES) throw new IOException("Pgyer 响应过大");
+                    out.write(buf, 0, n);
+                }
+                return parsePgyerCheckResponse(new String(out.toByteArray(), StandardCharsets.UTF_8), currentVersionCode);
+            }
+        } finally {
+            conn.disconnect();
+        }
+    }
+
     public static void checkAsync(int currentVersionCode, Callback callback) {
+        checkAsync("", "", currentVersionCode, callback);
+    }
+
+    public static void checkAsync(String pgyerApiKey, String pgyerAppKey, int currentVersionCode, Callback callback) {
         Thread t = new Thread(() -> {
             String lastError = "无法连接更新服务器";
+            // 1. Primary fast domestic path: Pgyer official check API (when injected locally at build time)
+            if (pgyerApiKey != null && !pgyerApiKey.trim().isEmpty()
+                    && pgyerAppKey != null && !pgyerAppKey.trim().isEmpty()) {
+                try {
+                    UpdateInfo pg = checkPgyerBlocking(pgyerApiKey, pgyerAppKey, currentVersionCode);
+                    if (callback != null) callback.onSuccess(pg);
+                    return;
+                } catch (Exception e) {
+                    String msg = e.getMessage();
+                    if (msg != null && !msg.trim().isEmpty()) lastError = msg.trim();
+                }
+            }
+            // 2. Fallback: static update.json mirrors (picks highest versionCode)
             UpdateInfo best = null;
             for (String endpoint : MANIFEST_URLS) {
                 try {

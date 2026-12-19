@@ -1,6 +1,11 @@
 # 更新日志（Changelog）
 
-完整记录从初始版本 **1.0.0** 到最新 **3.1.4** 的演进历程。
+完整记录从初始版本 **1.0.0** 到最新 **3.1.5** 的演进历程。
+
+## [3.1.5] - 2026-12-19 (`versionCode 28`)
+- **接入蒲公英官方检查更新接口（路线 B）**：`UpdateChecker` 优先直连 `https://www.pgyer.com/apiv2/app/check` 获取最新版本号与蒲公英更新日志并一键跳转下载，国内手机秒级弹窗；若未注入或网络异常则自动回退 `update.json` 多镜像。
+- **构建期本地注入（仓库零密钥）**：`scripts/release.py` 仅在本地签名打包时将 `signing/pgyer.properties` 注入 `build-cli/merged-assets/pgyer-local.properties`，开源仓库零 `_api_key` / `appKey` 泄露。
+- **验证**：已实测 `LIVE_PGYER_CHECK_OK`、7 套后端 SQLite 集成测试（565 项断言）、Playwright 双视口 UI 校验与 `apksigner` v2+v3 签名校验全部通过。
 
 ## [3.1.4] - 2026-12-19 (`versionCode 27`)
 - **修复自动检查更新报错**：修复 `UpdateChecker.fetchHttpsText` 在建立连接后调用 `setRequestProperty("Accept", ...)` 导致 `IllegalStateException: Cannot set request property after connection is made` 的真机 Bug，将 `Accept`、`Cache-Control: no-cache`、`User-Agent` 统一移入 `openWithRedirects` 连接建立前设置。

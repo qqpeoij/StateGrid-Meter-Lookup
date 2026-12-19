@@ -324,6 +324,16 @@ public class MainActivity extends Activity {
         if(!forceShow)return;
         if(pageFinished&&web!=null)web.evaluateJavascript("window.openPrivacyModal && window.openPrivacyModal()",null);
     }
+    private String[] loadPgyerCheckConfig(){
+        String apiKey="",appKey="";
+        try(InputStream in=getAssets().open("pgyer-local.properties")){
+            java.util.Properties props=new java.util.Properties();
+            props.load(in);
+            apiKey=props.getProperty("PGYER_API_KEY","").trim();
+            appKey=props.getProperty("PGYER_APP_KEY","").trim();
+        }catch(IOException ignored){}
+        return new String[]{apiKey,appKey};
+    }
     private int currentVersionCode(){
         try{return getPackageManager().getPackageInfo(getPackageName(),0).versionCode;}
         catch(Exception e){return 0;}
@@ -340,7 +350,8 @@ public class MainActivity extends Activity {
     private void checkForUpdates(boolean manual,String callbackId){
         final int curCode=currentVersionCode();
         final String curName=currentVersionName();
-        UpdateChecker.checkAsync(curCode,new UpdateChecker.Callback(){
+        final String[] pgyer=loadPgyerCheckConfig();
+        UpdateChecker.checkAsync(pgyer[0],pgyer[1],curCode,new UpdateChecker.Callback(){
             @Override public void onSuccess(UpdateChecker.UpdateInfo info){
                 runOnUiThread(()->{
                     if(destroyed)return;

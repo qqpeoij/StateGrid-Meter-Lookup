@@ -82,12 +82,19 @@ def build_apk(version: str, code: int, out_dir: Path, tools_dir: Path, signing_d
         if p.returncode:
             raise RuntimeError("Command failed: " + " ".join(str(a) for a in cmd))
 
+    merged_assets = build / "merged-assets"
+    shutil.copytree(main_dir / "assets", merged_assets)
+    pgyer_props = signing_dir / "pgyer.properties"
+    if pgyer_props.is_file():
+        shutil.copyfile(pgyer_props, merged_assets / "pgyer-local.properties")
+        print("PGYER_LOCAL_CONFIG_INJECTED (outside git)")
+
     run([bt / "aapt2.exe", "compile", "--dir", main_dir / "res", "-o", build / "res.zip"])
     run([bt / "aapt2.exe", "link", "-o", build / "resources.apk", "-I", android_jar,
          "--manifest", main_dir / "AndroidManifest.xml",
          "--min-sdk-version", "26", "--target-sdk-version", "34",
          "--version-code", str(code), "--version-name", version,
-         "-A", main_dir / "assets", build / "res.zip"])
+         "-A", merged_assets, build / "res.zip"])
 
     cls_dir = build / "classes"
     cls_dir.mkdir()

@@ -270,6 +270,14 @@ public final class V310FeaturesTest {
         String restoredCsv = new String(WebDavSync.gunzipBase64(unpacked.getString("csvGzipB64")), StandardCharsets.UTF_8);
         check(restoredCsv.contains("赵保密") && restoredCsv.contains("37300000000000008001"), "Bundle GZIP CSV round-trip");
 
+        // --- Pgyer /apiv2/app/check response parser ---
+        String pgNew = "{\"code\":0,\"data\":{\"buildVersionNo\":\"28\",\"buildVersion\":\"3.1.5\",\"buildUpdateDescription\":\"修复更新\"}}";
+        UpdateChecker.UpdateInfo pgInfo = UpdateChecker.parsePgyerCheckResponse(pgNew, 27);
+        check(pgInfo.hasUpdate && pgInfo.versionCode == 28 && "3.1.5".equals(pgInfo.versionName) && "pgyer.com".equals(pgInfo.sourceMirror),
+                "Pgyer newer version parsed");
+        UpdateChecker.UpdateInfo pgSame = UpdateChecker.parsePgyerCheckResponse(pgNew, 28);
+        check(!pgSame.hasUpdate, "Pgyer same version not flagged");
+
         System.out.println("V310FeaturesTest PASSED (" + checks + " checks)");
     }
 }
