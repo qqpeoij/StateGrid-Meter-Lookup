@@ -1,6 +1,11 @@
 # 更新日志（Changelog）
 
-完整记录从初始版本 **1.0.0** 到最新 **3.1.3** 的演进历程。
+完整记录从初始版本 **1.0.0** 到最新 **3.1.4** 的演进历程。
+
+## [3.1.4] - 2026-12-19 (`versionCode 27`)
+- **修复自动检查更新报错**：修复 `UpdateChecker.fetchHttpsText` 在建立连接后调用 `setRequestProperty("Accept", ...)` 导致 `IllegalStateException: Cannot set request property after connection is made` 的真机 Bug，将 `Accept`、`Cache-Control: no-cache`、`User-Agent` 统一移入 `openWithRedirects` 连接建立前设置。
+- **多镜像取最高版本号**：`checkAsync` 会对比可达镜像的 `versionCode` 并选取最大值，彻底避免 CDN 旧缓存遮蔽新版本。
+- **验证**：已实跑 `LiveUpdateTest` 直连线上检查通过（成功识别最新 `versionCode` 并无异常），含 v3.1.3 全套班组一键导入功能。
 
 ## [3.1.3] - 2026-12-19 (`versionCode 26`)
 - **班组全套一键导入（数据库 + 坚果云 + 高德 Key + 全部软件设置）**：升级 `.tsbundle` 加密分享包，打包上传与扫码导入时一并同步 `nativeSettings`（扫码提示音/洪亮/震动/语音播报字段与尾号位数/自动 GPS/后台自动同步等）与 `uiSettings`（主题/高对比/字号档位/自动折叠/拨号后提醒等），并自动剥离设备 ID 与凭据字段。

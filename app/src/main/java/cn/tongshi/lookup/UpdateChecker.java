@@ -215,18 +215,28 @@ public final class UpdateChecker {
     public static void checkAsync(int currentVersionCode, Callback callback) {
         Thread t = new Thread(() -> {
             String lastError = "无法连接更新服务器";
+            UpdateInfo best = null;
             for (String endpoint : MANIFEST_URLS) {
                 try {
                     String body = fetchHttpsText(endpoint);
                     UpdateInfo info = parseManifest(body, currentVersionCode, hostOf(endpoint));
-                    if (callback != null) callback.onSuccess(info);
-                    return;
+                    if (best == null || info.versionCode > best.versionCode) {
+                        best = info;
+                    }
+                    // Authoritative origin reached; no need to keep polling further mirrors.
+                    if (endpoint.contains("raw.githubusercontent.com") || (best != null && best.hasUpdate && endpoint.contains("gitee.com"))) {
+                        break;
+                    }
                 } catch (Exception e) {
                     String msg = e.getMessage();
                     if (msg != null && !msg.trim().isEmpty()) lastError = msg.trim();
                 }
             }
-            if (callback != null) callback.onError(lastError);
+            if (best != null) {
+                if (callback != null) callback.onSuccess(best);
+            } else {
+                if (callback != null) callback.onError(lastError);
+            }
         }, "tongshi-update-check");
         t.setDaemon(true);
         t.start();
@@ -304,6 +314,11 @@ public final class UpdateChecker {
     }
 
     private static HttpURLConnection openWithRedirects(String urlString, int readTimeoutMs) throws IOException {
+        return openWithRedirects(urlString, readTimeoutMs, null);
+    }
+
+    private static HttpURLConnection openWithRedirects(String urlString, int readTimeoutMs, String acceptHeader)
+            throws IOException {
         String current = urlString;
         for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
             if (!isAllowedRedirectHost(current)) {
@@ -315,6 +330,11 @@ public final class UpdateChecker {
             conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
             conn.setReadTimeout(readTimeoutMs);
             conn.setUseCaches(false);
+            if (acceptHeader != null && !acceptHeader.isEmpty()) {
+                conn.setRequestProperty("Accept", acceptHeader);
+            }
+            conn.setRequestProperty("Cache-Control", "no-cache");
+            conn.setRequestProperty("User-Agent", "TongshiLookup/3.1");
             int code = conn.getResponseCode();
             if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
                 String loc = conn.getHeaderField("Location");
@@ -329,9 +349,8 @@ public final class UpdateChecker {
     }
 
     private static String fetchHttpsText(String urlString) throws IOException {
-        HttpURLConnection conn = openWithRedirects(urlString, READ_TIMEOUT_MS);
+        HttpURLConnection conn = openWithRedirects(urlString, READ_TIMEOUT_MS, "application/json");
         try {
-            conn.setRequestProperty("Accept", "application/json");
             int code = conn.getResponseCode();
             if (code < 200 || code >= 300) throw new IOException("HTTP " + code);
             try (InputStream in = conn.getInputStream();
