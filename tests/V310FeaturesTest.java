@@ -250,7 +250,9 @@ public final class V310FeaturesTest {
         check("team-bundle.tsbundle".equals(decBQr.getString("bundleFile")), "Bundle QR filename round-trip");
 
         byte[] bundleCsv = "户号,户名,资产号\n80001,赵保密,37300000000000008001\n".getBytes(StandardCharsets.UTF_8);
-        byte[] packed = WebDavSync.packEncryptedBundle("测试班组库", bundleCsv, "abcd1234efgh5678abcd1234efgh5678", "SharePwd99");
+        JSONObject mockNative = new JSONObject().put("scanTtsFields", "name,tail").put("scanTtsTailLen", 5).put("autoScanGps", true).put("webDavUser", "should-be-stripped");
+        JSONObject mockUi = new JSONObject().put("theme", "dark").put("fontScale", "large");
+        byte[] packed = WebDavSync.packEncryptedBundle("测试班组库", bundleCsv, "abcd1234efgh5678abcd1234efgh5678", mockNative, mockUi, "SharePwd99");
         String packedStr = new String(packed, StandardCharsets.UTF_8);
         check(packedStr.contains("tongshi-notes-encrypted-v1") && !packedStr.contains("赵保密") && !packedStr.contains("abcd1234efgh5678"),
                 "Packed team bundle hides CSV and AMap Key");
@@ -261,6 +263,10 @@ public final class V310FeaturesTest {
         JSONObject unpacked = WebDavSync.unpackEncryptedBundle(packed, "SharePwd99");
         check("测试班组库".equals(unpacked.getString("datasetName")), "Bundle datasetName decrypted");
         check("abcd1234efgh5678abcd1234efgh5678".equals(unpacked.getString("amapKey")), "Bundle AMap Key decrypted");
+        check(unpacked.has("nativeSettings") && "name,tail".equals(unpacked.getJSONObject("nativeSettings").getString("scanTtsFields"))
+                && !unpacked.getJSONObject("nativeSettings").has("webDavUser"), "Bundle nativeSettings round-trip & stripped creds");
+        check(unpacked.has("uiSettings") && "large".equals(unpacked.getJSONObject("uiSettings").getString("fontScale")),
+                "Bundle uiSettings round-trip");
         String restoredCsv = new String(WebDavSync.gunzipBase64(unpacked.getString("csvGzipB64")), StandardCharsets.UTF_8);
         check(restoredCsv.contains("赵保密") && restoredCsv.contains("37300000000000008001"), "Bundle GZIP CSV round-trip");
 

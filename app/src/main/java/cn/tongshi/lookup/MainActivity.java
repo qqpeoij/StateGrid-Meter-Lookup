@@ -824,7 +824,10 @@ public class MainActivity extends Activity {
             });
         }
         @JavascriptInterface public void packAndUploadTeamBundle(String databaseId,String id){
-            runOnUiThread(()->promptPackTeamBundle(databaseId,id));
+            runOnUiThread(()->promptPackTeamBundle(databaseId,"",id));
+        }
+        @JavascriptInterface public void packAndUploadTeamBundleWithUi(String databaseId,String uiSettingsJson,String id){
+            runOnUiThread(()->promptPackTeamBundle(databaseId,uiSettingsJson,id));
         }
         @JavascriptInterface public void deleteBoxLocation(String boxAsset,String id){
             task("boxLocationDeleted",id,()->{store.deleteBoxLocation(boxAsset);return new JSONObject().put("boxAsset",boxAsset);});
@@ -1248,7 +1251,7 @@ public class MainActivity extends Activity {
             .setPositiveButton("解密并导入",(d,w)->runImportNotes(uri,targetDbId,overwrite,input.getText().toString().trim()))
             .show();
     }
-    private void promptPackTeamBundle(String databaseId,String id){
+    private void promptPackTeamBundle(String databaseId,String uiSettingsJson,String id){
         if(!AppSettings.isWebDavConfigured(this)){
             send("teamBundlePacked",id,null,"请先在【设置 → 班组云同步】配置或扫码导入坚果云");return;
         }
@@ -1260,7 +1263,7 @@ public class MainActivity extends Activity {
         wrap.addView(input);
         new AlertDialog.Builder(this)
                 .setTitle("打包加密班组分享包")
-                .setMessage("将把【当前数据库 + 高德 Key】使用您设置的密码进行 AES-256 加密并上传到坚果云，二维码不包含密码。")
+                .setMessage("将把【当前数据库 + 高德 Key + 全部软件设置】使用您设置的密码进行 AES-256 加密并上传到坚果云，二维码不包含密码。")
                 .setView(wrap)
                 .setPositiveButton("加密并上传",(d,w)->{
                     String pwd=input.getText()==null?"":input.getText().toString().trim();
@@ -1270,13 +1273,18 @@ public class MainActivity extends Activity {
                         String dsName=store.safeDatasetName(databaseId);
                         byte[] csv=store.exportDatasetCsvBytes(databaseId);
                         String amapKey=AppSettings.amapWebKey(MainActivity.this);
-                        byte[] packed=WebDavSync.packEncryptedBundle(dsName,csv,amapKey,pwd);
+                        JSONObject nativePrefs=AppSettings.toJson(MainActivity.this);
+                        JSONObject uiPrefs=null;
+                        if(uiSettingsJson!=null&&!uiSettingsJson.trim().isEmpty()){
+                            try{uiPrefs=new JSONObject(uiSettingsJson);}catch(JSONException ignored){}
+                        }
+                        byte[] packed=WebDavSync.packEncryptedBundle(dsName,csv,amapKey,nativePrefs,uiPrefs,pwd);
                         JSONObject up=WebDavSync.uploadTeamBundle(
                                 AppSettings.webDavUrl(MainActivity.this),
                                 AppSettings.webDavUser(MainActivity.this),
                                 AppSettings.webDavPass(MainActivity.this),
                                 WebDavSync.DEFAULT_BUNDLE_FILE,packed);
-                        up.put("datasetName",dsName).put("hasAmapKey",!amapKey.isEmpty());
+                        up.put("datasetName",dsName).put("hasAmapKey",!amapKey.isEmpty()).put("hasSettings",true);
                         return up;
                     });
                 })
@@ -1323,12 +1331,23 @@ public class MainActivity extends Activity {
                                 AppSettings.setAmapWebKey(MainActivity.this,amapKey);
                                 amapImported=true;
                             }
+                            boolean settingsImported=false;
+                            if(bundle.has("nativeSettings")&&!bundle.isNull("nativeSettings")){
+                                AppSettings.updateFromJson(MainActivity.this,bundle.getJSONObject("nativeSettings").toString());
+                                settingsImported=true;
+                            }
                             JSONObject out=new JSONObject()
                                     .put("databaseId",imp.optString("databaseId",""))
                                     .put("datasetName",imp.optString("databaseName",dsName))
                                     .put("importedRows",imp.optInt("count",0))
                                     .put("amapKeyImported",amapImported)
+                                    .put("settingsImported",settingsImported)
                                     .put("settings",buildNativeSettingsJson());
+                            if(bundle.has("uiSettings")&&!bundle.isNull("uiSettings")){
+                                out.put("uiSettings",bundle.getJSONObject("uiSettings"));
+                                settingsImported=true;
+                                out.put("settingsImported",true);
+                            }
                             runOnUiThread(()->send("teamBundleImported","",out,null));
                         }catch(Exception e){
                             runOnUiThread(()->send("teamBundleImported","",null,message(e)));

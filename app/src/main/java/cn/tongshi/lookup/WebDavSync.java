@@ -189,6 +189,14 @@ public final class WebDavSync {
     /** Packs dataset CSV (GZIP) + optional AMap Key into an AES-256-GCM password-encrypted team bundle. */
     public static byte[] packEncryptedBundle(String datasetName, byte[] csvUtf8, String amapKey, String sharePassword)
             throws IOException, JSONException {
+        return packEncryptedBundle(datasetName, csvUtf8, amapKey, null, null, sharePassword);
+    }
+
+    /** Packs dataset CSV (GZIP) + optional AMap Key + software settings into an AES-256-GCM password-encrypted team bundle. */
+    public static byte[] packEncryptedBundle(String datasetName, byte[] csvUtf8, String amapKey,
+                                             JSONObject nativeSettings, JSONObject uiSettings,
+                                             String sharePassword)
+            throws IOException, JSONException {
         String pwd = sharePassword == null ? "" : sharePassword.trim();
         if (pwd.length() < 4) throw new IllegalArgumentException("分享密码至少需要 4 位字符");
         if (csvUtf8 == null || csvUtf8.length == 0) throw new IllegalArgumentException("数据库内容为空");
@@ -204,6 +212,15 @@ public final class WebDavSync {
                 .put("datasetName", (datasetName == null || datasetName.trim().isEmpty()) ? "班组共享数据库" : datasetName.trim())
                 .put("amapKey", amapKey == null ? "" : amapKey.trim())
                 .put("csvGzipB64", csvGzipB64);
+        if (nativeSettings != null) {
+            JSONObject cleanNative = new JSONObject(nativeSettings.toString());
+            String[] stripKeys = {"webDavUrl", "webDavUser", "webDavPassMasked", "webDavDeviceId", "webDavLastSyncAt", "amapKey", "amapKeyMasked", "amapKeySet"};
+            for (String k : stripKeys) cleanNative.remove(k);
+            root.put("nativeSettings", cleanNative);
+        }
+        if (uiSettings != null) {
+            root.put("uiSettings", uiSettings);
+        }
         byte[] plain = root.toString().getBytes(StandardCharsets.UTF_8);
         return NoteBackup.encryptEnvelope(plain, pwd).getBytes(StandardCharsets.UTF_8);
     }
