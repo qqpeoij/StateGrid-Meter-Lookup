@@ -2,7 +2,7 @@
 
 > 面向一线电力外勤、网格抄核与台账核对人员的 **纯本地、100% 离线查表/扫码 + 启动轻量化检测新版跳转蒲公英的 Android 工具**（包名 `cn.tongshi.lookup`，兼容 Android 8.0+ / API 26–34，台账全程不出本机，零广告与云端依赖）。
 >
-> 最新版本：**v3.0.0**（`versionCode 21`） · [前往 Releases 下载 APK](https://github.com/qqpeoij/StateGrid-Meter-Lookup/releases) · [查看完整版本演进](CHANGELOG.md)
+> 最新版本：**v3.0.1**（`versionCode 22`） · [前往 Releases 下载 APK](https://github.com/qqpeoij/StateGrid-Meter-Lookup/releases) · [查看完整版本演进](CHANGELOG.md)
 
 ---
 
