@@ -78,6 +78,19 @@
       <div class="data-meta"><div class="meta-line"><span class="meta-label">数据文件</span><span class="meta-value" id="data-source">—</span></div><div class="meta-line"><span class="meta-label">更新时间</span><span class="meta-value" id="data-updated">—</span></div></div>
       <section class="database-section"><div class="section-header"><h3>我的数据库</h3><span id="database-total">独立保存</span></div><div id="database-list"><div class="database-loading">正在读取数据库列表</div></div></section>
       <section class="import-card"><div class="import-title"><svg aria-hidden="true"><use href="#i-upload"/></svg>添加数据库</div><p class="import-description">支持直接选择 Excel（.xlsx）或 CSV 文件（多工作表 Excel 可选导入哪一页），也支持微信/QQ 用其他应用直接打开导入。每次导入都会新增并切换到一份数据库，旧库和各自记录保留。<span class="import-columns">可新增“手机号码”列，也支持同栏填写多个斜杠或换行分隔号码，导入后均可直接拨号。</span><span class="import-columns">还可增加“表箱资产号”列，同箱电表扫码即可查看整箱宫格；没有此列也能正常使用。</span></p><div id="import-feedback" class="error-note hidden" role="status"></div><button id="import-button" class="import-button"><svg aria-hidden="true"><use href="#i-upload"/></svg>导入 CSV / Excel 文件</button></section>
+      <section class="diag-card" id="team-bundle-card" aria-label="班组扫码一键导入">
+        <div class="diag-head"><h3>班组扫码一键导入（配置 + 加密台账）</h3><span class="diag-sub">仅限同事线下当面分享</span></div>
+        <p class="box-loc-note" style="margin:0 0 8px">扫码自动配置坚果云、高德 Key 并解密导入数据库；二维码不含密码，需验证同事当面告知的分享密码。</p>
+        <div class="setting-inline-actions">
+          <button id="data-scan-bundle-btn" type="button" class="setting-action-btn">扫码导入配置与数据库</button>
+          <button id="data-pack-bundle-btn" type="button" class="setting-action-btn">打包上传班组分享包</button>
+          <button id="data-show-bundle-qr" type="button" class="setting-action-btn">展示分享二维码</button>
+        </div>
+        <div id="bundle-qr-panel" class="webdav-qr-panel hidden">
+          <img id="bundle-qr-img" alt="班组一键导入二维码（配置 + 加密数据库）">
+          <p class="box-loc-note">同事在【数据】页点击「扫码导入配置与数据库」扫描此码，并输入您设置的分享密码即可导入（二维码不含密码，请当面告知）。</p>
+        </div>
+      </section>
       <section class="diag-card" id="data-tools-card" aria-label="备注备份与台账对比">
         <div class="diag-head"><h3>备注备份与台账对比</h3><span class="diag-sub">加密备份防泄露 · 新旧表差异核查</span></div>
         <div class="setting-inline-actions">
@@ -242,7 +255,7 @@
         <div class="setting-row"><span><strong>重新查看新手引导</strong><small>3 屏快速了解模板导入、扫码导航与隐私安全</small></span><button id="open-onboarding" type="button" class="setting-action-btn">查看引导</button></div>
       </section>
       <div class="privacy"><svg aria-hidden="true"><use href="#i-shield"/></svg><div><strong>台账留在手机里</strong><br>台账、查询、扫码、拍照与坐标全程保存在本机，绝不上传任何用户个人信息；联网权限仅用于检查新版本与接收远程公告（可在上方关闭）。</div></div>
-      <button id="open-licenses" class="license-button">开源许可</button><div class="app-version">电能表速查 · 3.1.1</div>
+      <button id="open-licenses" class="license-button">开源许可</button><div class="app-version">电能表速查 · 3.1.2</div>
     </div>
   </main>
   <nav class="bottom-nav" aria-label="主导航"><button class="nav-button active" data-tab="query" aria-current="page"><svg aria-hidden="true"><use href="#i-search"/></svg><span>查询</span></button><button class="nav-button" data-tab="history"><svg aria-hidden="true"><use href="#i-clock"/></svg><span>最近</span></button><button class="nav-button" data-tab="data"><svg aria-hidden="true"><use href="#i-db"/></svg><span>数据</span></button><button class="nav-button" data-tab="sponsor"><svg aria-hidden="true"><use href="#i-heart"/></svg><span>赞赏</span></button><button class="nav-button" data-tab="settings"><svg aria-hidden="true"><use href="#i-settings"/></svg><span>设置</span></button></nav>

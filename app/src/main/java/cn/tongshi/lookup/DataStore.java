@@ -2070,6 +2070,20 @@ public final class DataStore {
         return WebDavSync.mergeSyncPayload(db, target, raw, envPassword);
     }
 
+    public byte[] exportDatasetCsvBytes(String databaseId) throws IOException, JSONException {
+        requireReady();
+        String target = (databaseId == null || databaseId.trim().isEmpty()) ? activeId : databaseId.trim();
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        exportCsv(target, out);
+        return out.toByteArray();
+    }
+
+    public String safeDatasetName(String databaseId) throws IOException {
+        requireReady();
+        String target = (databaseId == null || databaseId.trim().isEmpty()) ? activeId : databaseId.trim();
+        return getDatabaseName(target);
+    }
+
     public JSONObject getBoxLocation(String boxAsset) throws JSONException {
         requireReady();
         String box = boxAsset == null ? "" : boxAsset.trim();

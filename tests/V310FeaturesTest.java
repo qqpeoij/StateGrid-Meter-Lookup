@@ -242,6 +242,28 @@ public final class V310FeaturesTest {
         check(store.getBoxLocation("BOX900") != null && Math.abs(store.getBoxLocation("BOX900").getDouble("lat") - 35.333) < 0.0001,
                 "Peer newer box GPS applied");
 
+        // --- Encrypted Team Onboarding Bundle (DB + WebDAV + AMap Key, password required) ---
+        String bQr = WebDavSync.encodeBundleQr("https://dav.jianguoyun.com/dav/", "user@example.com", "dummy-app-pass", "team-bundle.tsbundle", "");
+        check(WebDavSync.isBundleQr(bQr) && WebDavSync.isAnyTeamQr(bQr), "Bundle QR prefix recognized");
+        check(!bQr.contains("SharePwd"), "Share password never in QR");
+        JSONObject decBQr = WebDavSync.decodeBundleQr(bQr);
+        check("team-bundle.tsbundle".equals(decBQr.getString("bundleFile")), "Bundle QR filename round-trip");
+
+        byte[] bundleCsv = "户号,户名,资产号\n80001,赵保密,37300000000000008001\n".getBytes(StandardCharsets.UTF_8);
+        byte[] packed = WebDavSync.packEncryptedBundle("测试班组库", bundleCsv, "abcd1234efgh5678abcd1234efgh5678", "SharePwd99");
+        String packedStr = new String(packed, StandardCharsets.UTF_8);
+        check(packedStr.contains("tongshi-notes-encrypted-v1") && !packedStr.contains("赵保密") && !packedStr.contains("abcd1234efgh5678"),
+                "Packed team bundle hides CSV and AMap Key");
+        boolean wrongBundlePwd = false;
+        try { WebDavSync.unpackEncryptedBundle(packed, "WrongPwd"); }
+        catch (NoteBackup.PasswordRequiredException e) { wrongBundlePwd = e.wrongPassword; }
+        check(wrongBundlePwd, "Wrong bundle password rejected");
+        JSONObject unpacked = WebDavSync.unpackEncryptedBundle(packed, "SharePwd99");
+        check("测试班组库".equals(unpacked.getString("datasetName")), "Bundle datasetName decrypted");
+        check("abcd1234efgh5678abcd1234efgh5678".equals(unpacked.getString("amapKey")), "Bundle AMap Key decrypted");
+        String restoredCsv = new String(WebDavSync.gunzipBase64(unpacked.getString("csvGzipB64")), StandardCharsets.UTF_8);
+        check(restoredCsv.contains("赵保密") && restoredCsv.contains("37300000000000008001"), "Bundle GZIP CSV round-trip");
+
         System.out.println("V310FeaturesTest PASSED (" + checks + " checks)");
     }
 }

@@ -1197,6 +1197,8 @@
     if(event.type==='webDavConfigImported'){if(event.error){toast('二维码导入失败：'+String(event.error));return}if(data&&data.settings){nativeSettings=Object.assign({},nativeSettings,data.settings);syncSettingsUI();}toast('已通过二维码导入坚果云同步配置并验证连通');if(state.tab==='query')send('syncWebDavNow',[state.databaseId]);return}
     if(event.type==='webDavTested'){if(event.error){toast('连接失败：'+String(event.error));return}toast('WebDAV 连通正常（目录内 '+Number(data&&data.fileCount||0)+' 个同步包）');return}
     if(event.type==='webDavSynced'){if(event.error){toast('同步失败：'+String(event.error));return}if(data&&data.settings){nativeSettings=Object.assign({},nativeSettings,data.settings);syncSettingsUI();}const lm=Number(data&&data.locationsMerged||0),nm=Number(data&&data.notesMerged||0),pf=Number(data&&data.peerFiles||0);toast('同步完成：已上传本机，拉取 '+pf+' 个同事包（新增/更新定位 '+lm+'，备注 '+nm+'）');return}
+    if(event.type==='teamBundlePacked'){if(event.error){toast('打包上传失败：'+String(event.error));return}toast('加密班组分享包已上传坚果云（'+String(data&&data.datasetName||'')+(data&&data.hasAmapKey?' + 高德Key':'')+'），请展示下方二维码并当面告知密码');const p=$('bundle-qr-panel'),img=$('bundle-qr-img');if(p&&img){p.classList.remove('hidden');img.src='https://tongshi.local/bundle-qr.png?t='+Date.now();}return}
+    if(event.type==='teamBundleImported'){if(event.error){toast('班组包导入失败：'+String(event.error));return}if(data&&data.settings){nativeSettings=Object.assign({},nativeSettings,data.settings);syncSettingsUI();}if(data&&data.databaseId){state.databaseId=data.databaseId;state.detailId=null;state.query='';resetAdvancedState();save();}loadDatabases();loadStats();toast('已导入班组配置与数据库：'+String(data&&data.datasetName||'')+'（'+Number(data&&data.importedRows||0)+' 条'+(data&&data.amapKeyImported?'，已同步高德 Key':'')+'）');if(data&&data.databaseId)send('syncWebDavNow',[data.databaseId]);return}
     if(event.type==='boxLocationDeleted'){const delKey=data&&data.boxAsset?String(data.boxAsset):'';if(currentDetail){if(Array.isArray(currentDetail.altLocations)&&currentDetail.altLocations.some(a=>a.boxAsset===delKey)){currentDetail.altLocations=currentDetail.altLocations.filter(a=>a.boxAsset!==delKey);toast('已删除备选位置');}else{delete currentDetail.boxLocation;toast('已删除表箱坐标');}renderDetail(currentDetail);}return}
     if(event.type==='photoAdded'){if(event.error){toast(String(event.error));return}if(data&&data.photo&&currentDetail&&String(currentDetail.id)===String(data.recordId)){currentDetail.photos=[data.photo].concat(Array.isArray(currentDetail.photos)?currentDetail.photos:[]);renderDetail(currentDetail);toast('带水印现场照片已保存');}return}
     if(event.type==='photoDeleted'){if(event.error){toast(String(event.error));return}if(currentDetail&&Array.isArray(currentDetail.photos)){currentDetail.photos=currentDetail.photos.filter(p=>String(p.id)!==String(data&&data.id));renderDetail(currentDetail);}toast('照片已删除');return}
@@ -1305,6 +1307,18 @@
   if($('setting-auto-scan-gps'))$('setting-auto-scan-gps').onclick=()=>{const next=!(nativeSettings.autoScanGps!==false);updateNativeSetting({autoScanGps:next});toast(next?'已开启扫码命中自动记录 GPS':'已关闭扫码自动记录 GPS');};
   if($('setting-webdav-auto'))$('setting-webdav-auto').onclick=()=>{const next=!(nativeSettings.webDavAutoSync!==false);updateNativeSetting({webDavAutoSync:next});toast(next?'已开启后台自动同步':'已改为手动点“立即同步”');};
   if($('scan-webdav-qr'))$('scan-webdav-qr').onclick=()=>native('scanWebDavConfigQr',[]);
+  if($('data-scan-bundle-btn'))$('data-scan-bundle-btn').onclick=()=>native('scanWebDavConfigQr',[]);
+  if($('data-pack-bundle-btn'))$('data-pack-bundle-btn').onclick=()=>{
+    if(!nativeSettings.webDavConfigured){toast('请先在【设置 → 班组云同步】配置或扫码导入坚果云');return}
+    send('packAndUploadTeamBundle',[state.databaseId]);
+  };
+  if($('data-show-bundle-qr'))$('data-show-bundle-qr').onclick=()=>{
+    if(!nativeSettings.webDavConfigured){toast('请先在【设置 → 班组云同步】配置或扫码导入坚果云');return}
+    const p=$('bundle-qr-panel'),img=$('bundle-qr-img');
+    if(!p||!img)return;
+    const hide=p.classList.toggle('hidden');
+    if(!hide)img.src='https://tongshi.local/bundle-qr.png?t='+Date.now();
+  };
   if($('save-webdav-btn'))$('save-webdav-btn').onclick=()=>{
     const url=String($('webdav-url').value||'').trim();
     const user=String($('webdav-user').value||'').trim();

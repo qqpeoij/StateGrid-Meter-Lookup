@@ -110,6 +110,32 @@ public class MainActivity extends Activity {
         web.setWebViewClient(new WebViewClient(){
             @Override public WebResourceResponse shouldInterceptRequest(WebView view,WebResourceRequest request){
                 String url=request.getUrl().toString();
+                if(url.startsWith("https://tongshi.local/bundle-qr.png")){
+                    if(AppSettings.isWebDavConfigured(MainActivity.this)){
+                        try{
+                            String payload=WebDavSync.encodeBundleQr(
+                                    AppSettings.webDavUrl(MainActivity.this),
+                                    AppSettings.webDavUser(MainActivity.this),
+                                    AppSettings.webDavPass(MainActivity.this),
+                                    WebDavSync.DEFAULT_BUNDLE_FILE,
+                                    AppSettings.webDavSyncKey(MainActivity.this));
+                            com.google.zxing.common.BitMatrix m=new com.google.zxing.qrcode.QRCodeWriter()
+                                    .encode(payload,com.google.zxing.BarcodeFormat.QR_CODE,512,512);
+                            int w=m.getWidth(),h=m.getHeight();
+                            android.graphics.Bitmap bmp=android.graphics.Bitmap.createBitmap(w,h,android.graphics.Bitmap.Config.ARGB_8888);
+                            for(int y=0;y<h;y++){
+                                for(int x=0;x<w;x++){
+                                    bmp.setPixel(x,y,m.get(x,y)?0xff111816:0xffffffff);
+                                }
+                            }
+                            ByteArrayOutputStream bos=new ByteArrayOutputStream();
+                            bmp.compress(android.graphics.Bitmap.CompressFormat.PNG,100,bos);
+                            bmp.recycle();
+                            return new WebResourceResponse("image/png",null,new ByteArrayInputStream(bos.toByteArray()));
+                        }catch(Exception ignored){}
+                    }
+                    return new WebResourceResponse("text/plain","UTF-8",404,"No sync config",null,new ByteArrayInputStream(new byte[0]));
+                }
                 if(url.startsWith("https://tongshi.local/sync-qr.png")){
                     if(AppSettings.isWebDavConfigured(MainActivity.this)){
                         try{
@@ -797,6 +823,9 @@ public class MainActivity extends Activity {
                 try{startActivityForResult(scan,SCAN);}catch(ActivityNotFoundException|SecurityException e){openings.launchFailed();toast("扫码页面暂时无法打开");}
             });
         }
+        @JavascriptInterface public void packAndUploadTeamBundle(String databaseId,String id){
+            runOnUiThread(()->promptPackTeamBundle(databaseId,id));
+        }
         @JavascriptInterface public void deleteBoxLocation(String boxAsset,String id){
             task("boxLocationDeleted",id,()->{store.deleteBoxLocation(boxAsset);return new JSONObject().put("boxAsset",boxAsset);});
         }
@@ -1018,6 +1047,10 @@ public class MainActivity extends Activity {
             String code=data.getStringExtra("barcode");
             if(code!=null&&!code.trim().isEmpty()){
                 String trimmed=code.trim();
+                if(WebDavSync.isBundleQr(trimmed)){
+                    promptBundlePasswordAndImport(trimmed);
+                    return;
+                }
                 if(WebDavSync.isConfigQr(trimmed)){
                     handleScannedWebDavConfig(trimmed);
                     return;
@@ -1214,6 +1247,96 @@ public class MainActivity extends Activity {
             .setNegativeButton("取消",null)
             .setPositiveButton("解密并导入",(d,w)->runImportNotes(uri,targetDbId,overwrite,input.getText().toString().trim()))
             .show();
+    }
+    private void promptPackTeamBundle(String databaseId,String id){
+        if(!AppSettings.isWebDavConfigured(this)){
+            send("teamBundlePacked",id,null,"请先在【设置 → 班组云同步】配置或扫码导入坚果云");return;
+        }
+        final EditText input=new EditText(this);
+        input.setHint("请设置分享密码（至少 4 位，仅当面告知同事）");
+        input.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        int p=dp(16);
+        LinearLayout wrap=new LinearLayout(this);wrap.setOrientation(LinearLayout.VERTICAL);wrap.setPadding(p,dp(8),p,0);
+        wrap.addView(input);
+        new AlertDialog.Builder(this)
+                .setTitle("打包加密班组分享包")
+                .setMessage("将把【当前数据库 + 高德 Key】使用您设置的密码进行 AES-256 加密并上传到坚果云，二维码不包含密码。")
+                .setView(wrap)
+                .setPositiveButton("加密并上传",(d,w)->{
+                    String pwd=input.getText()==null?"":input.getText().toString().trim();
+                    if(pwd.length()<4){toast("分享密码至少需要 4 位字符");return;}
+                    toast("正在加密并上传到坚果云，请稍候…");
+                    task("teamBundlePacked",id,()->{
+                        String dsName=store.safeDatasetName(databaseId);
+                        byte[] csv=store.exportDatasetCsvBytes(databaseId);
+                        String amapKey=AppSettings.amapWebKey(MainActivity.this);
+                        byte[] packed=WebDavSync.packEncryptedBundle(dsName,csv,amapKey,pwd);
+                        JSONObject up=WebDavSync.uploadTeamBundle(
+                                AppSettings.webDavUrl(MainActivity.this),
+                                AppSettings.webDavUser(MainActivity.this),
+                                AppSettings.webDavPass(MainActivity.this),
+                                WebDavSync.DEFAULT_BUNDLE_FILE,packed);
+                        up.put("datasetName",dsName).put("hasAmapKey",!amapKey.isEmpty());
+                        return up;
+                    });
+                })
+                .setNegativeButton("取消",null)
+                .show();
+    }
+    private void promptBundlePasswordAndImport(String qrRaw){
+        final JSONObject cfg;
+        try{
+            cfg=WebDavSync.decodeBundleQr(qrRaw);
+        }catch(Exception e){
+            toast("二维码无效："+message(e));return;
+        }
+        final EditText input=new EditText(this);
+        input.setHint("请输入同事告知的分享密码");
+        input.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        int p=dp(16);
+        LinearLayout wrap=new LinearLayout(this);wrap.setOrientation(LinearLayout.VERTICAL);wrap.setPadding(p,dp(8),p,0);
+        wrap.addView(input);
+        new AlertDialog.Builder(this)
+                .setTitle("输入班组分享密码")
+                .setMessage("此二维码包含加密台账、坚果云与高德配置，仅限同事线下当面分享。")
+                .setView(wrap)
+                .setPositiveButton("验证并导入",(d,w)->{
+                    String pwd=input.getText()==null?"":input.getText().toString().trim();
+                    if(pwd.isEmpty()){toast("请输入分享密码");return;}
+                    toast("正在验证密码并从坚果云下载加密数据库…");
+                    new Thread(()->{
+                        try{
+                            String url=cfg.getString("url");
+                            String user=cfg.getString("user");
+                            String pass=cfg.getString("pass");
+                            String bundleFile=cfg.getString("bundleFile");
+                            String syncKey=cfg.optString("syncKey","");
+                            byte[] enc=WebDavSync.downloadTeamBundle(url,user,pass,bundleFile);
+                            JSONObject bundle=WebDavSync.unpackEncryptedBundle(enc,pwd);
+                            byte[] csv=WebDavSync.gunzipBase64(bundle.getString("csvGzipB64"));
+                            String dsName=bundle.optString("datasetName","班组共享数据库");
+                            String amapKey=bundle.optString("amapKey","").trim();
+                            JSONObject imp=store.importCsv(new ByteArrayInputStream(csv),dsName);
+                            AppSettings.saveWebDavConfig(MainActivity.this,url,user,pass,syncKey,true);
+                            boolean amapImported=false;
+                            if(!amapKey.isEmpty()&&AmapService.isValidKeyFormat(amapKey)){
+                                AppSettings.setAmapWebKey(MainActivity.this,amapKey);
+                                amapImported=true;
+                            }
+                            JSONObject out=new JSONObject()
+                                    .put("databaseId",imp.optString("databaseId",""))
+                                    .put("datasetName",imp.optString("databaseName",dsName))
+                                    .put("importedRows",imp.optInt("count",0))
+                                    .put("amapKeyImported",amapImported)
+                                    .put("settings",buildNativeSettingsJson());
+                            runOnUiThread(()->send("teamBundleImported","",out,null));
+                        }catch(Exception e){
+                            runOnUiThread(()->send("teamBundleImported","",null,message(e)));
+                        }
+                    },"tongshi-bundle-imp").start();
+                })
+                .setNegativeButton("取消",null)
+                .show();
     }
     private void handleScannedWebDavConfig(String raw){
         new Thread(()->{

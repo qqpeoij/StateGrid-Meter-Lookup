@@ -12,10 +12,13 @@ import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLSocket;
 import javax.net.ssl.SSLSocketFactory;
 import java.io.BufferedInputStream;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.util.zip.GZIPInputStream;
+import java.util.zip.GZIPOutputStream;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.URI;
@@ -41,11 +44,15 @@ import java.util.regex.Pattern;
  */
 public final class WebDavSync {
     public static final String QR_PREFIX = "TONGSHI_SYNC:v1:";
+    public static final String BUNDLE_QR_PREFIX = "TONGSHI_BUNDLE:v1:";
+    public static final String DEFAULT_BUNDLE_FILE = "team-bundle.tsbundle";
     public static final String DEFAULT_JIANGUOYUN_SUBDIR = "TongshiLookupSync/";
     private static final String SCHEMA_SYNC = "tongshi-sync-v1";
+    private static final String SCHEMA_BUNDLE = "tongshi-team-bundle-v1";
     private static final String SCHEMA_ENCRYPTED = "tongshi-notes-encrypted-v1";
-    private static final int TIMEOUT_MS = 15_000;
-    private static final int MAX_SYNC_BYTES = 16 * 1024 * 1024;
+    private static final int TIMEOUT_MS = 45_000;
+    private static final int MAX_SYNC_BYTES = 32 * 1024 * 1024;
+    private static final int MAX_BUNDLE_CSV_BYTES = 64 * 1024 * 1024;
     private static final Pattern HREF_PATTERN = Pattern.compile("<[^:>]*:?href[^>]*>([^<]+)</[^:>]*:?href>", Pattern.CASE_INSENSITIVE);
 
     private WebDavSync() {}
@@ -112,6 +119,179 @@ public final class WebDavSync {
 
     public static boolean isConfigQr(String value) {
         return value != null && value.trim().startsWith(QR_PREFIX);
+    }
+
+    public static boolean isBundleQr(String value) {
+        return value != null && value.trim().startsWith(BUNDLE_QR_PREFIX);
+    }
+
+    public static boolean isAnyTeamQr(String value) {
+        return isConfigQr(value) || isBundleQr(value);
+    }
+
+    /** Encodes WebDAV + bundle filename into a QR payload (NEVER includes the share password). */
+    public static String encodeBundleQr(String url, String user, String pass, String bundleFile, String syncKey)
+            throws JSONException {
+        String normUrl = normalizeWebDavUrl(url);
+        String u = user == null ? "" : user.trim();
+        String p = pass == null ? "" : pass.trim();
+        String b = sanitizeBundleFile(bundleFile);
+        String k = syncKey == null ? "" : syncKey.trim();
+        if (normUrl.isEmpty() || u.isEmpty() || p.isEmpty()) {
+            throw new IllegalArgumentException("WebDAV 地址、账号和应用密码不能为空");
+        }
+        JSONObject obj = new JSONObject().put("u", normUrl).put("n", u).put("p", p).put("b", b);
+        if (!k.isEmpty()) obj.put("k", k);
+        String b64 = Base64.getUrlEncoder().withoutPadding()
+                .encodeToString(obj.toString().getBytes(StandardCharsets.UTF_8));
+        return BUNDLE_QR_PREFIX + b64;
+    }
+
+    public static JSONObject decodeBundleQr(String raw) {
+        if (raw == null) throw new IllegalArgumentException("二维码内容为空");
+        String trimmed = raw.trim();
+        if (!trimmed.startsWith(BUNDLE_QR_PREFIX)) {
+            throw new IllegalArgumentException("不是有效的班组分享二维码");
+        }
+        String b64 = trimmed.substring(BUNDLE_QR_PREFIX.length()).trim();
+        try {
+            byte[] decoded = Base64.getUrlDecoder().decode(b64);
+            JSONObject obj = new JSONObject(new String(decoded, StandardCharsets.UTF_8));
+            String url = normalizeWebDavUrl(obj.optString("u", ""));
+            String user = obj.optString("n", "").trim();
+            String pass = obj.optString("p", "").trim();
+            String bundleFile = sanitizeBundleFile(obj.optString("b", DEFAULT_BUNDLE_FILE));
+            String syncKey = obj.optString("k", "").trim();
+            if (!(url.startsWith("https://") || url.startsWith("http://")) || user.isEmpty() || pass.isEmpty()) {
+                throw new IllegalArgumentException("二维码中的班组配置不完整");
+            }
+            return new JSONObject()
+                    .put("url", url)
+                    .put("user", user)
+                    .put("pass", pass)
+                    .put("bundleFile", bundleFile)
+                    .put("syncKey", syncKey);
+        } catch (IllegalArgumentException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IllegalArgumentException("班组分享二维码解析失败：" + e.getMessage(), e);
+        }
+    }
+
+    private static String sanitizeBundleFile(String name) {
+        String b = (name == null || name.trim().isEmpty()) ? DEFAULT_BUNDLE_FILE : name.trim();
+        if (b.contains("..") || b.contains("/") || b.contains("\\")) {
+            throw new IllegalArgumentException("分享包文件名无效");
+        }
+        return b;
+    }
+
+    /** Packs dataset CSV (GZIP) + optional AMap Key into an AES-256-GCM password-encrypted team bundle. */
+    public static byte[] packEncryptedBundle(String datasetName, byte[] csvUtf8, String amapKey, String sharePassword)
+            throws IOException, JSONException {
+        String pwd = sharePassword == null ? "" : sharePassword.trim();
+        if (pwd.length() < 4) throw new IllegalArgumentException("分享密码至少需要 4 位字符");
+        if (csvUtf8 == null || csvUtf8.length == 0) throw new IllegalArgumentException("数据库内容为空");
+
+        ByteArrayOutputStream gzOut = new ByteArrayOutputStream();
+        try (GZIPOutputStream gz = new GZIPOutputStream(gzOut)) {
+            gz.write(csvUtf8);
+        }
+        String csvGzipB64 = Base64.getEncoder().encodeToString(gzOut.toByteArray());
+        JSONObject root = new JSONObject()
+                .put("schema", SCHEMA_BUNDLE)
+                .put("createdAt", System.currentTimeMillis())
+                .put("datasetName", (datasetName == null || datasetName.trim().isEmpty()) ? "班组共享数据库" : datasetName.trim())
+                .put("amapKey", amapKey == null ? "" : amapKey.trim())
+                .put("csvGzipB64", csvGzipB64);
+        byte[] plain = root.toString().getBytes(StandardCharsets.UTF_8);
+        return NoteBackup.encryptEnvelope(plain, pwd).getBytes(StandardCharsets.UTF_8);
+    }
+
+    /** Decrypts and validates a team bundle with the share password. */
+    public static JSONObject unpackEncryptedBundle(byte[] encryptedBytes, String sharePassword)
+            throws IOException, JSONException {
+        String pwd = sharePassword == null ? "" : sharePassword.trim();
+        if (pwd.isEmpty()) throw new NoteBackup.PasswordRequiredException(false);
+        String text = new String(encryptedBytes, StandardCharsets.UTF_8).trim();
+        JSONObject env;
+        try {
+            env = new JSONObject(text);
+        } catch (JSONException e) {
+            throw new IOException("班组分享包格式无效", e);
+        }
+        if (!SCHEMA_ENCRYPTED.equals(env.optString("schema"))) {
+            throw new IOException("班组分享包未加密或版本不兼容");
+        }
+        byte[] plain = NoteBackup.decryptEnvelope(env, pwd);
+        JSONObject root;
+        try {
+            root = new JSONObject(new String(plain, StandardCharsets.UTF_8));
+        } catch (JSONException e) {
+            throw new NoteBackup.PasswordRequiredException(true);
+        }
+        if (!SCHEMA_BUNDLE.equals(root.optString("schema")) || !root.has("csvGzipB64")) {
+            throw new IOException("无效的班组分享包内容");
+        }
+        return root;
+    }
+
+    public static byte[] gunzipBase64(String b64) throws IOException {
+        byte[] compressed = Base64.getDecoder().decode(b64 == null ? "" : b64.trim());
+        try (GZIPInputStream gz = new GZIPInputStream(new ByteArrayInputStream(compressed));
+             ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            byte[] buf = new byte[16384];
+            int total = 0, n;
+            while ((n = gz.read(buf)) != -1) {
+                total += n;
+                if (total > MAX_BUNDLE_CSV_BYTES) throw new IOException("解压后数据库超过 64MB 安全限制");
+                out.write(buf, 0, n);
+            }
+            return out.toByteArray();
+        }
+    }
+
+    public static JSONObject uploadTeamBundle(String rawUrl, String user, String pass,
+                                              String bundleFile, byte[] encryptedBundle) throws IOException, JSONException {
+        String url = normalizeWebDavUrl(rawUrl);
+        String safeFile = sanitizeBundleFile(bundleFile);
+        String u = user == null ? "" : user.trim();
+        String p = pass == null ? "" : pass.trim();
+        HttpResponse mk = request("MKCOL", url, u, p, Collections.emptyMap(), null);
+        if (mk.status == 401 || mk.status == 403) {
+            throw new IOException("坚果云账号或应用密码不正确（HTTP " + mk.status + "）");
+        }
+        Map<String, String> headers = new LinkedHashMap<>();
+        headers.put("Content-Type", "application/json; charset=utf-8");
+        HttpResponse put = request("PUT", url + safeFile, u, p, headers, encryptedBundle);
+        if (put.status == 401 || put.status == 403) {
+            throw new IOException("坚果云写入被拒绝（HTTP " + put.status + "）");
+        }
+        if (put.status < 200 || put.status >= 300) {
+            throw new IOException("上传班组分享包失败（HTTP " + put.status + "）");
+        }
+        return new JSONObject()
+                .put("ok", true)
+                .put("url", url)
+                .put("bundleFile", safeFile)
+                .put("bytes", encryptedBundle.length);
+    }
+
+    public static byte[] downloadTeamBundle(String rawUrl, String user, String pass,
+                                            String bundleFile) throws IOException {
+        String url = normalizeWebDavUrl(rawUrl);
+        String safeFile = sanitizeBundleFile(bundleFile);
+        HttpResponse get = request("GET", url + safeFile, user.trim(), pass.trim(), Collections.emptyMap(), null);
+        if (get.status == 401 || get.status == 403) {
+            throw new IOException("坚果云账号或应用密码不正确（HTTP " + get.status + "）");
+        }
+        if (get.status == 404) {
+            throw new IOException("坚果云目录下未找到加密数据库分享包，请让同事先打包上传");
+        }
+        if (get.status < 200 || get.status >= 300 || get.body.length == 0) {
+            throw new IOException("下载班组分享包失败（HTTP " + get.status + "）");
+        }
+        return get.body;
     }
 
     public static List<String> parsePropfindTsyncFiles(String xml) {

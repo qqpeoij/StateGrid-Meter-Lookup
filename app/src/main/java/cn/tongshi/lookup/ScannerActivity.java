@@ -835,7 +835,7 @@ public final class ScannerActivity extends Activity implements SurfaceHolder.Cal
             returnBarcode(value, false);
             return;
         }
-        if (WebDavSync.isConfigQr(value)) {
+        if (WebDavSync.isAnyTeamQr(value)) {
             returnBarcode(value, false);
             return;
         }
@@ -876,7 +876,7 @@ public final class ScannerActivity extends Activity implements SurfaceHolder.Cal
 
     private void returnBarcode(String value, boolean fromPhoto) {
         if (finished || !resumed) return;
-        if (WebDavSync.isConfigQr(value)) {
+        if (WebDavSync.isAnyTeamQr(value)) {
             finished = true;
             photoSession++;
             closeCamera();
@@ -1322,7 +1322,7 @@ public final class ScannerActivity extends Activity implements SurfaceHolder.Cal
         notice.setVisibility(View.GONE);
         List<String> accepted = new ArrayList<>();
         for (String v : values) {
-            if ((WebDavSync.isConfigQr(v) || scanRules.accepts(v)) && !accepted.contains(v)) accepted.add(v);
+            if ((WebDavSync.isAnyTeamQr(v) || scanRules.accepts(v)) && !accepted.contains(v)) accepted.add(v);
         }
         final List<String> candidates = accepted.isEmpty() ? values : accepted;
         String[] labels = new String[candidates.size()];
