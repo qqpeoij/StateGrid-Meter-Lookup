@@ -55,7 +55,8 @@
       <form id="search-form" role="search" autocomplete="off"><div class="search-box"><svg class="search-icon" aria-hidden="true"><use href="#i-search"/></svg><label class="sr-only" for="search-input">搜索户号、户名、电表资产号或表箱资产号</label><input id="search-input" type="search" inputmode="search" enterkeyhint="search" placeholder="户号 / 户名 / 电表资产号 / 表箱资产号" spellcheck="false" autocapitalize="off"><button id="clear-search" type="button" class="clear-search hidden" aria-label="清空搜索"><svg><use href="#i-close"/></svg></button></div></form>
       <div class="filters" role="group" aria-label="查询范围"><button class="filter active" data-mode="all" aria-pressed="true">全部</button><button class="filter" data-mode="account" aria-pressed="false">户号</button><button class="filter" data-mode="name" aria-pressed="false">户名</button><button class="filter" data-mode="asset" aria-pressed="false" aria-label="按电表资产号查询">电表</button><button class="filter" data-mode="box" aria-pressed="false" aria-label="按表箱资产号查询">表箱</button><button id="advanced-toggle" type="button" class="advanced-toggle" aria-label="高级筛选" aria-expanded="false" aria-controls="advanced-modal"><svg aria-hidden="true"><use href="#i-filter"/></svg><span>高级</span><span id="advanced-badge" class="advanced-badge hidden">0</span></button></div>
       <div id="advanced-summary" class="advanced-summary hidden" role="status"><span id="advanced-summary-text"></span><button id="advanced-export" type="button" class="advanced-export">导出CSV</button><button id="advanced-clear" type="button" class="advanced-clear">清除筛选</button></div>
-      <div class="scan-row"><button id="scan-button" class="scan-button"><svg aria-hidden="true"><use href="#i-scan"/></svg>扫码查询<span class="scan-hint">电表 / 表箱</span></button><button id="batch-scan-button" type="button" class="batch-scan-button" aria-label="开启连续扫码">连续扫码</button></div>
+      <div id="remote-notice-banner" class="remote-notice hidden" role="status"><div class="remote-notice-body"><strong id="remote-notice-title"></strong><p id="remote-notice-content"></p></div><div class="remote-notice-actions"><button id="remote-notice-link" type="button" class="setting-action-btn hidden">查看</button><button id="remote-notice-close" type="button" class="icon-button" aria-label="关闭公告"><svg><use href="#i-close"/></svg></button></div></div>
+      <div class="scan-row"><button id="scan-button" class="scan-button"><svg aria-hidden="true"><use href="#i-scan"/></svg>扫码查询<span class="scan-hint">电表 / 表箱</span></button><button id="batch-scan-button" type="button" class="batch-scan-button" aria-label="开启连续扫码">连扫</button><button id="open-tasks-btn" type="button" class="batch-scan-button task-chip-btn" aria-label="今日任务清单">任务<span id="tasks-badge" class="tasks-badge hidden">0</span></button><button id="open-nearby-btn" type="button" class="batch-scan-button task-chip-btn" aria-label="附近表箱雷达">附近</button></div>
     </div>
     <div class="results-top"><span id="results-title" class="section-title">全部用户</span><span id="results-count" class="result-count" aria-live="polite"></span></div>
     </div></div>
@@ -78,11 +79,13 @@
       <section class="database-section"><div class="section-header"><h3>我的数据库</h3><span id="database-total">独立保存</span></div><div id="database-list"><div class="database-loading">正在读取数据库列表</div></div></section>
       <section class="import-card"><div class="import-title"><svg aria-hidden="true"><use href="#i-upload"/></svg>添加数据库</div><p class="import-description">支持直接选择 Excel（.xlsx）或 CSV 文件（多工作表 Excel 可选导入哪一页），也支持微信/QQ 用其他应用直接打开导入。每次导入都会新增并切换到一份数据库，旧库和各自记录保留。<span class="import-columns">可新增“手机号码”列，也支持同栏填写多个斜杠或换行分隔号码，导入后均可直接拨号。</span><span class="import-columns">还可增加“表箱资产号”列，同箱电表扫码即可查看整箱宫格；没有此列也能正常使用。</span></p><div id="import-feedback" class="error-note hidden" role="status"></div><button id="import-button" class="import-button"><svg aria-hidden="true"><use href="#i-upload"/></svg>导入 CSV / Excel 文件</button></section>
       <section class="diag-card" id="data-tools-card" aria-label="备注备份与台账对比">
-        <div class="diag-head"><h3>备注备份与台账对比</h3><span class="diag-sub">换机不丢备注 · 新旧表差异核查</span></div>
+        <div class="diag-head"><h3>备注备份与台账对比</h3><span class="diag-sub">加密备份防泄露 · 新旧表差异核查</span></div>
         <div class="setting-inline-actions">
-          <button id="export-notes-backup" type="button" class="setting-action-btn">导出备注备份包</button>
-          <button id="import-notes-backup" type="button" class="setting-action-btn">导入备注备份包</button>
+          <button id="export-notes-backup" type="button" class="setting-action-btn">导出备注/坐标包</button>
+          <button id="import-notes-backup" type="button" class="setting-action-btn">导入备注/坐标包</button>
           <button id="open-diff-modal" type="button" class="setting-action-btn">对比新旧台账差异</button>
+          <button id="open-tasks-data" type="button" class="setting-action-btn">今日任务清单</button>
+          <button id="open-nearby-data" type="button" class="setting-action-btn">附近表箱雷达</button>
         </div>
       </section>
       <section id="data-diagnostics" class="diag-card" aria-label="台账体检与台区分布">
@@ -142,6 +145,7 @@
         </div>
         <div id="sound-test-status" class="sound-test-status hidden" role="status"></div>
         <div class="setting-row"><span><strong>扫码震动反馈</strong><small>扫码成功给予扎实脉冲震动（不依赖系统触感开关）</small></span><button id="setting-vibrate" type="button" class="setting-pill active" aria-pressed="true">已开启</button></div>
+        <div class="setting-row"><span><strong>扫码语音播报核对</strong><small>扫中后自动语音报出“行列、户名、电表尾号”，重码报“已扫过”</small></span><button id="setting-scan-tts" type="button" class="setting-pill active" aria-pressed="true">已开启</button></div>
         <div class="setting-row"><span><strong>进扫码默认开启补光灯</strong><small>昏暗楼道、地下配电室集中作业时可设为自动常亮</small></span><button id="setting-default-torch" type="button" class="setting-pill" aria-pressed="false">手动开关</button></div>
         <div class="setting-row"><span><strong>近距扫码默认 2× 防虚焦</strong><small>大底手机贴近表箱易虚焦时，开启后自动用 2× 中距清晰扫码</small></span><button id="setting-closeup-zoom" type="button" class="setting-pill" aria-pressed="false">默认 1×</button></div>
         <div class="setting-row"><span><strong>连续扫码同码防重冷却时间</strong><small>扫一排电表时避免镜头晃回同一只表连续触发提示音</small></span></div>
@@ -157,21 +161,44 @@
         <div class="setting-row"><span><strong>拨号返回后提醒补充备注</strong><small>挂断电话回到详情页时出现温和提示条，便于顺手记备注</small></span><button id="setting-dial-nudge" type="button" class="setting-pill active" aria-pressed="true">已开启</button></div>
         <div class="setting-row"><span><strong>切后台 / 锁屏保留页面</strong><small>开启后仅划掉或冷启动才回空首页，切微信看消息不丢现场</small></span><button id="setting-preserve-bg" type="button" class="setting-pill active" aria-pressed="true">保留现场</button></div>
       </section>
+      <section class="settings-group" aria-label="高德地图增强（选填）">
+        <h3>高德地图增强（选填）</h3>
+        <div class="setting-row"><span><strong>自带高德 Web 服务 Key</strong><small>不填也能离线纠偏并唤起高德/百度导航；填写个人免费 Key 后解锁“中文地标水印、地址精准编码、表箱静态小地图”（仅传坐标/公共地址，绝不传户名电话）</small></span></div>
+        <div id="amap-key-status" class="font-sys-note" role="status">当前未配置 Key（使用默认离线纠偏导航模式）</div>
+        <input id="amap-key-input" class="modal-input" type="text" maxlength="64" placeholder="粘贴您自己的高德 Web 服务 API Key（可留空）" autocomplete="off" style="margin-top:6px">
+        <div class="setting-inline-actions" style="margin-top:8px">
+          <button id="save-amap-key" type="button" class="setting-action-btn">保存 Key</button>
+          <button id="test-amap-key" type="button" class="setting-action-btn">测试连通</button>
+          <button id="clear-amap-key" type="button" class="setting-action-btn">清空</button>
+        </div>
+        <p class="box-loc-note">免费申请步骤：打开高德开放平台（lbs.amap.com）→ 控制台创建应用 → 添加 Key 选择“Web 服务”。</p>
+      </section>
+      <section class="settings-group" aria-label="安全与隐私">
+        <h3>安全与隐私</h3>
+        <div class="setting-row"><span><strong>应用锁（PIN 密码保护）</strong><small>防止手机借出或遗失时泄露本地台账与电话</small></span><button id="setting-app-lock" type="button" class="setting-pill" aria-pressed="false">未开启</button></div>
+        <div class="setting-row hidden" id="row-lock-bio"><span><strong>指纹 / 面容快捷解锁</strong><small>Android 9+ 支持调用系统生物识别解锁</small></span><button id="setting-lock-bio" type="button" class="setting-pill active" aria-pressed="true">已开启</button></div>
+        <div class="setting-row"><span><strong>隐私政策与权限说明</strong><small>透明说明全部权限用途与数据不出本机承诺</small></span><button id="open-privacy" type="button" class="setting-action-btn">查看政策</button></div>
+      </section>
       <section class="settings-group" aria-label="维护与说明">
-        <h3>维护与关于</h3>
-        <div class="setting-row"><span><strong>启动时自动检查新版本</strong><small>仅联网比对版本号并跳转蒲公英下载，绝不上传台账</small></span><button id="setting-auto-update" type="button" class="setting-pill active" aria-pressed="true">已开启</button></div>
+        <h3>维护、反馈与更新</h3>
+        <div class="setting-row"><span><strong>启动时自动检查新版本</strong><small>优先国内 Gitee/CDN 镜像，支持应用内更新或跳转蒲公英</small></span><button id="setting-auto-update" type="button" class="setting-pill active" aria-pressed="true">已开启</button></div>
         <div class="setting-row"><span><strong>软件更新（蒲公英分发）</strong><small>可手动检查新版或直接打开蒲公英下载页</small></span></div>
         <div class="setting-inline-actions">
           <button id="check-update-now" type="button" class="setting-action-btn">检查更新</button>
           <button id="open-pgyer-page" type="button" class="setting-action-btn">蒲公英下载页</button>
         </div>
         <div id="update-check-status" class="sound-test-status hidden" role="status"></div>
+        <div class="setting-row"><span><strong>问题反馈与崩溃日志</strong><small id="crash-status-note">正在读取本地日志状态…</small></span></div>
+        <div class="setting-inline-actions">
+          <button id="share-feedback" type="button" class="setting-action-btn">一键分享反馈</button>
+          <button id="clear-crash-logs" type="button" class="setting-action-btn">清空崩溃日志</button>
+        </div>
         <div class="setting-row"><span><strong>导入临时解析缓存</strong><small>清理大文件解析残余，绝不影响数据库和备注</small></span><button id="setting-clear-cache" type="button" class="setting-action-btn">清理缓存</button></div>
         <div class="setting-row"><span><strong>恢复默认外观与扫码设置</strong><small>仅重置字体、深色、提示音、震动等选项（不删数据）</small></span><button id="setting-reset-defaults" type="button" class="setting-action-btn danger">恢复默认</button></div>
-        <div class="setting-row"><span><strong>使用说明与模板提示</strong><small>随时重看初次进入时的模板引导与隐私说明</small></span><button id="open-notice" type="button" class="setting-action-btn">查看说明</button></div>
+        <div class="setting-row"><span><strong>重新查看新手引导</strong><small>3 屏快速了解模板导入、扫码导航与隐私安全</small></span><button id="open-onboarding" type="button" class="setting-action-btn">查看引导</button></div>
       </section>
-      <div class="privacy"><svg aria-hidden="true"><use href="#i-shield"/></svg><div><strong>台账留在手机里</strong><br>台账、查询与扫码全程本机离线处理，绝不上传任何用户数据；联网权限仅用于检查新版本并跳转蒲公英下载（可在上方关闭）。</div></div>
-      <button id="open-licenses" class="license-button">开源许可</button><div class="app-version">电能表速查 · 3.0.1</div>
+      <div class="privacy"><svg aria-hidden="true"><use href="#i-shield"/></svg><div><strong>台账留在手机里</strong><br>台账、查询、扫码、拍照与坐标全程保存在本机，绝不上传任何用户个人信息；联网权限仅用于检查新版本与接收远程公告（可在上方关闭）。</div></div>
+      <button id="open-licenses" class="license-button">开源许可</button><div class="app-version">电能表速查 · 3.1.0</div>
     </div>
   </main>
   <nav class="bottom-nav" aria-label="主导航"><button class="nav-button active" data-tab="query" aria-current="page"><svg aria-hidden="true"><use href="#i-search"/></svg><span>查询</span></button><button class="nav-button" data-tab="history"><svg aria-hidden="true"><use href="#i-clock"/></svg><span>最近</span></button><button class="nav-button" data-tab="data"><svg aria-hidden="true"><use href="#i-db"/></svg><span>数据</span></button><button class="nav-button" data-tab="sponsor"><svg aria-hidden="true"><use href="#i-heart"/></svg><span>赞赏</span></button><button class="nav-button" data-tab="settings"><svg aria-hidden="true"><use href="#i-settings"/></svg><span>设置</span></button></nav>
@@ -197,6 +224,84 @@
   <div id="confirm-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="confirm-title"><div class="modal"><div class="modal-icon"><svg aria-hidden="true"><use href="#i-trash"/></svg></div><h3 id="confirm-title">清空最近查询？</h3><p>清空后无法恢复。<br>本地用户数据库不受影响。</p><div class="modal-actions"><button id="confirm-cancel">保留记录</button><button id="confirm-clear" class="confirm">确认清空</button></div></div></div>
   <div id="import-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="import-title"><div class="modal"><span class="spinner modal-spinner"></span><h3 id="import-title">正在导入数据库</h3><p id="import-message">正在读取和整理用户数据…</p><p class="import-progress">请保持 App 打开，完成后即可查询</p></div></div>
   <div id="switch-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="switch-title"><div class="modal"><span class="spinner modal-spinner"></span><h3 id="switch-title">正在切换数据库</h3><p id="switch-message">即将打开选中的资料<br>每份数据库和最近记录独立保存</p></div></div>
+  <div id="onboarding-modal" class="onboarding-backdrop hidden" role="dialog" aria-modal="true" aria-label="欢迎使用电能表速查">
+    <div class="onboarding-card">
+      <div class="onboarding-slides" id="onboarding-slides">
+        <div class="onboarding-slide active" data-slide="0">
+          <div class="onboarding-emoji">📊</div>
+          <h3>默认数据是《导入模板》</h3>
+          <p>首次打开已内置 11 条脱敏示例与表箱数据。请去底部【数据】页点 <strong>“导出模板 CSV”</strong>，用 Excel 按表头列填入自己的台账再重新导入，即可立即使用。</p>
+        </div>
+        <div class="onboarding-slide" data-slide="1">
+          <div class="onboarding-emoji">📍</div>
+          <h3>户外扫码 · 导航 · 留证</h3>
+          <p>支持拼音首字母秒查、整箱连扫漏扫雷达、<strong>记录表箱 GPS 坐标一键导航</strong>、<strong>带水印拍照留证</strong> 以及 <strong>今日任务清单</strong> 打卡核对。</p>
+        </div>
+        <div class="onboarding-slide" data-slide="2">
+          <div class="onboarding-emoji">🔒</div>
+          <h3>台账绝不上传 · 安全放心</h3>
+          <p>姓名、户号、电话、备注与照片全程保存在本机，支持 <strong>应用锁</strong> 与 <strong>AES-256 加密备份包</strong>。联网权限仅用于启动检测新版并跳转蒲公英更新。</p>
+        </div>
+      </div>
+      <div class="onboarding-dots" id="onboarding-dots"><span class="dot active"></span><span class="dot"></span><span class="dot"></span></div>
+      <div class="onboarding-actions">
+        <button id="onboarding-skip" type="button" class="onboarding-skip">跳过</button>
+        <button id="onboarding-privacy" type="button" class="onboarding-link">隐私政策</button>
+        <button id="onboarding-next" type="button" class="onboarding-next">下一步</button>
+      </div>
+    </div>
+  </div>
+  <div id="privacy-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="privacy-title">
+    <div class="modal diff-modal-card">
+      <h3 id="privacy-title">隐私政策与权限说明</h3>
+      <div class="privacy-doc">
+        <p><strong>1. 数据存储原则</strong>：本软件导入的所有用户台账、历史记录、本地备注、巡检状态、表箱 GPS 坐标及现场水印照片<strong>仅保存在您的手机本地</strong>，绝不上传至任何服务器。</p>
+        <p><strong>2. 权限用途说明</strong>：</p>
+        <ul>
+          <li><code>CAMERA（相机）</code>：用于电表/表箱条码扫描与现场拍照留证。</li>
+          <li><code>ACCESS_FINE_LOCATION（定位）</code>：仅在您主动点击“记录表箱位置”时获取一次坐标，用于下次导航与照片水印。</li>
+          <li><code>INTERNET（网络）</code>：仅用于启动检查新版本清单（<code>update.json</code>）与获取远程公告，可在【设置】关闭。</li>
+          <li><code>REQUEST_INSTALL_PACKAGES</code>：用于应用内下载新版 APK 后拉起系统安装器。</li>
+          <li><code>USE_BIOMETRIC</code>：仅在您主动开启应用锁时用于指纹/面容解锁。</li>
+          <li><code>VIBRATE</code>：用于户外扫码震动提醒。</li>
+        </ul>
+        <p><strong>3. 个人使用声明</strong>：台账含敏感用户信息，建议开启【应用锁】并使用【加密导出】分享备份包。赞赏完全自愿，不影响任何功能。</p>
+      </div>
+      <div class="modal-actions"><button id="privacy-close" type="button" class="confirm">我知道了</button></div>
+    </div>
+  </div>
+  <div id="tasks-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="tasks-title">
+    <div class="modal diff-modal-card">
+      <h3 id="tasks-title">今日任务清单</h3>
+      <div class="task-progress-wrap"><div class="task-progress-bar"><div id="task-progress-fill" class="task-progress-fill" style="width:0%"></div></div><span id="task-progress-text">0 / 0</span></div>
+      <div id="task-filter-tabs" class="segmented" role="group"><button type="button" class="seg-btn active" data-task-filter="all">全部</button><button type="button" class="seg-btn" data-task-filter="todo">待办</button><button type="button" class="seg-btn" data-task-filter="ok">已核实</button><button type="button" class="seg-btn" data-task-filter="issue">待消缺</button></div>
+      <div id="task-list" class="migrate-list" style="max-height:240px"></div>
+      <div class="setting-inline-actions" style="margin-top:8px">
+        <button id="task-import-btn" type="button" class="setting-action-btn">粘贴微信/清单导入</button>
+        <button id="task-export-zip-btn" type="button" class="setting-action-btn">导出图文交差包(.zip)</button>
+        <button id="task-clear-done-btn" type="button" class="setting-action-btn">清已完成</button>
+        <button id="task-clear-all-btn" type="button" class="setting-action-btn danger">清空</button>
+      </div>
+      <div class="modal-actions"><button id="tasks-close" type="button" class="confirm">关闭</button></div>
+    </div>
+  </div>
+  <div id="task-import-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="task-import-title">
+    <form id="task-import-form" class="modal diff-modal-card">
+      <h3 id="task-import-title">批量粘贴导入今日任务</h3>
+      <p>可直接粘贴整段微信群消息、多行户号、电表资产号或 4-8 位尾号，系统自动智能提取并匹配。</p>
+      <textarea id="task-import-textarea" class="modal-textarea" rows="6" maxlength="20000" placeholder="例如直接粘贴整段微信通知：&#10;今天复核 3700637517256 张三、电表 10002、10005 这几户…"></textarea>
+      <div class="modal-actions"><button id="task-import-cancel" type="button">取消</button><button id="task-import-submit" type="submit" class="confirm">智能提取并导入</button></div>
+    </form>
+  </div>
+  <div id="nearby-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="nearby-title">
+    <div class="modal diff-modal-card">
+      <h3 id="nearby-title">附近表箱雷达</h3>
+      <p id="nearby-desc">按您已记录的表箱 GPS 坐标从近到远排序（已自动 GCJ-02 纠偏）</p>
+      <div id="nearby-list" class="migrate-list" style="max-height:280px"></div>
+      <div class="modal-actions"><button id="nearby-refresh" type="button">刷新距离</button><button id="nearby-close" type="button" class="confirm">关闭</button></div>
+    </div>
+  </div>
+  <div id="photo-overlay" class="qr-overlay hidden" role="dialog" aria-modal="true" aria-label="现场照片大图"><button id="photo-close" class="icon-button" aria-label="关闭照片大图"><svg><use href="#i-close"/></svg></button><img id="photo-large" alt="现场取证照片"><div class="setting-inline-actions" style="max-width:315px;width:100%"><button id="photo-share-btn" type="button" class="save-qr" style="flex:1">分享照片</button><button id="photo-delete-btn" type="button" class="save-qr danger" style="flex:1;background:#602927;color:#ffd5d2">删除照片</button></div></div>
   <div id="qr-overlay" class="qr-overlay hidden" role="dialog" aria-modal="true" aria-label="收款码大图"><button id="qr-close" class="icon-button" aria-label="关闭收款码大图"><svg><use href="#i-close"/></svg></button><img id="qr-large" alt="开发者收款码，长按保存到相册" draggable="false"><p>长按图片保存，或截图后扫码赞赏</p><button id="save-sponsor-large" class="save-qr"><svg aria-hidden="true"><use href="#i-download"/></svg>保存收款码</button></div>
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 </div>

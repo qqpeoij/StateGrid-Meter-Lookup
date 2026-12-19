@@ -1,16 +1,29 @@
 package cn.tongshi.lookup;
 
+import android.Manifest;
 import android.app.*;
+import android.content.pm.PackageManager;
+import android.location.Location;
+import android.location.LocationListener;
+import android.location.LocationManager;
 import android.os.*;
 import android.content.*;
 import android.content.res.Configuration;
 import android.database.Cursor;
+import android.hardware.biometrics.BiometricPrompt;
 import android.media.AudioManager;
 import android.net.Uri;
+import android.provider.MediaStore;
 import android.provider.OpenableColumns;
+import android.provider.Settings;
+import android.text.InputType;
 import android.view.*;
 import android.view.inputmethod.InputMethodManager;
 import android.webkit.*;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.TextView;
 import android.widget.Toast;
 import org.json.*;
 import java.io.*;
@@ -20,10 +33,11 @@ import java.util.Locale;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-/** The only web origin is an intercepted, bundled local page. No network permission. */
+/** Local-first field lookup app. User records stay strictly on device; HTTPS is used only for update/notice checks. */
 public class MainActivity extends Activity {
     private static final String PAGE="https://tongshi.local/index.html";
-    private static final int IMPORT=41, SCAN=42, SAVE_IMAGE=43, EXPORT=44, EXPORT_NOTES=45, IMPORT_NOTES=46, EXPORT_DIFF=47;
+    private static final int IMPORT=41, SCAN=42, SAVE_IMAGE=43, EXPORT=44, EXPORT_NOTES=45, IMPORT_NOTES=46, EXPORT_DIFF=47, CAPTURE_PHOTO=48, EXPORT_TASK_ZIP=49;
+    private static final int REQ_LOCATION=201, REQ_CAMERA_PHOTO=202, REQ_NEARBY_LOC=203;
     private static final String ACTION_QUICK_SCAN="cn.tongshi.lookup.ACTION_QUICK_SCAN";
     private static final String ACTION_QUICK_BATCH_SCAN="cn.tongshi.lookup.ACTION_QUICK_BATCH_SCAN";
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
@@ -36,14 +50,18 @@ public class MainActivity extends Activity {
     private final AtomicBoolean savingImage=new AtomicBoolean(false);
     private final AtomicBoolean exporting=new AtomicBoolean(false);
     private final AtomicBoolean launchingScan=new AtomicBoolean(false);
-    private String exportDatabaseId,exportName,exportQuery,exportMode,exportFiltersJson,exportBatchBarcodesJson,exportDiffOldId;
-    private boolean exportFiltered,exportAllFields,exportBatch,currentDarkTheme;
+    private String exportDatabaseId,exportName,exportQuery,exportMode,exportFiltersJson,exportBatchBarcodesJson,exportDiffOldId,exportNotePassword;
+    private boolean exportFiltered,exportAllFields,exportBatch,exportIncludeLocations=true,currentDarkTheme;
     private String pendingScan;
     private ArrayList<String> pendingBatchBarcodes;
     private AppOpenTracker openings=new AppOpenTracker(0);
-    private boolean pageFinished,homeRequested,dialReturnPending,updateCheckedThisRun;
-    private long openingSequence;
+    private boolean pageFinished,homeRequested,dialReturnPending,updateCheckedThisRun,appLockedNow,lockDialogShowing;
+    private long lastStoppedAt,openingSequence;
     private float rawSystemFontScale=1.0f;
+    private String pendingLocBox,pendingLocLabel,pendingLocId,pendingNearbyDbId,pendingNearbyId;
+    private JSONObject pendingRemoteNotice;
+    private String pendingPhotoDbId,pendingPhotoAccount,pendingPhotoName,pendingPhotoTail,pendingPhotoBox,pendingPhotoTempName;
+    private long pendingPhotoRecordId;
 
     @Override protected void attachBaseContext(Context newBase){
         float raw=newBase.getResources().getConfiguration().fontScale;
@@ -56,6 +74,8 @@ public class MainActivity extends Activity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        CrashReporter.install(this);
+        CsvParser.applyRemoteAliases(AppSettings.remoteHeaderAliases(this));
         if(state!=null){
             exportDatabaseId=state.getString("exportDatabaseId");
             exportName=state.getString("exportName");
@@ -74,8 +94,10 @@ public class MainActivity extends Activity {
             savingImage.set(pendingProvider!=null);
         }
         applyWindowAppearance(false);
+        updateWindowSecurityFlag();
         applyAudioStreamControl();
         ScanSoundPlayer.warmup(this);
+        ScanSpeech.warmup(this);
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         web=new WebView(this); web.setBackgroundColor(0xfff5f7f3); setContentView(web);
         WebSettings settings=web.getSettings(); settings.setJavaScriptEnabled(true);
@@ -86,6 +108,31 @@ public class MainActivity extends Activity {
         web.setWebViewClient(new WebViewClient(){
             @Override public WebResourceResponse shouldInterceptRequest(WebView view,WebResourceRequest request){
                 String url=request.getUrl().toString();
+                if(url.startsWith("https://tongshi.local/amap-static?")){
+                    String key=AppSettings.amapWebKey(MainActivity.this);
+                    if(AmapService.isValidKeyFormat(key)){
+                        try{
+                            Uri u=Uri.parse(url);
+                            double wLat=Double.parseDouble(u.getQueryParameter("lat"));
+                            double wLng=Double.parseDouble(u.getQueryParameter("lng"));
+                            double[] gcj=CoordTransform.wgs84ToGcj02(wLat,wLng);
+                            byte[] png=AmapService.fetchStaticMapPng(key,gcj[0],gcj[1]);
+                            return new WebResourceResponse("image/png",null,new ByteArrayInputStream(png));
+                        }catch(Exception ignored){}
+                    }
+                    return new WebResourceResponse("text/plain","UTF-8",404,"No map",null,new ByteArrayInputStream(new byte[0]));
+                }
+                if(url.startsWith("https://tongshi.local/photos/")){
+                    String name=url.substring("https://tongshi.local/photos/".length());
+                    if(!name.contains("..")&&!name.contains("/")&&!name.contains("\\")){
+                        File photo=new File(new File(getFilesDir(),"photos"),name);
+                        if(photo.isFile()){
+                            try{return new WebResourceResponse("image/jpeg",null,new FileInputStream(photo));}
+                            catch(IOException ignored){}
+                        }
+                    }
+                    return new WebResourceResponse("text/plain","UTF-8",404,"Not found",null,new ByteArrayInputStream(new byte[0]));
+                }
                 String asset=PAGE.equals(url)?"index.html":
                     ("https://tongshi.local/app.css".equals(url)?"app.css":
                     ("https://tongshi.local/app.js".equals(url)?"app.js":
@@ -101,15 +148,21 @@ public class MainActivity extends Activity {
             }
             @Override public boolean shouldOverrideUrlLoading(WebView view,WebResourceRequest req){return true;}
             @Override public void onPageFinished(WebView view,String url){
-                if(PAGE.equals(url)){pageFinished=true;view.evaluateJavascript("window.onNativeReady && window.onNativeReady()",null);dispatchHomeOpening();}
+                if(PAGE.equals(url)){
+                    pageFinished=true;
+                    view.evaluateJavascript("window.onNativeReady && window.onNativeReady()",null);
+                    dispatchHomeOpening();
+                    if(pendingRemoteNotice!=null){
+                        JSONObject n=pendingRemoteNotice;pendingRemoteNotice=null;
+                        send("remoteNotice","",n,null);
+                    }
+                }
             }
         });
         worker.execute(()->{try{store=new DataStore(getApplicationContext());store.ensureSeed();}catch(Exception|LinkageError e){seedError=message(e);}});
         web.loadUrl(PAGE);
-        showNoticeDialog(false);
-        if(getPreferences(MODE_PRIVATE).getBoolean("notice_21_accepted",false)){
-            maybeAutoCheckUpdate();
-        }
+        if(AppLock.isEnabled(this)){appLockedNow=true;web.setVisibility(View.INVISIBLE);}
+        maybeAutoCheckUpdate();
         if(state==null)handleIncomingIntent(getIntent());
     }
     private void applyWindowAppearance(boolean dark){
@@ -123,6 +176,10 @@ public class MainActivity extends Activity {
     private AlertDialog.Builder dialogBuilder(){
         int theme=currentDarkTheme?android.R.style.Theme_DeviceDefault_Dialog_Alert:android.R.style.Theme_DeviceDefault_Light_Dialog_Alert;
         return new AlertDialog.Builder(this,theme);
+    }
+    private void updateWindowSecurityFlag(){
+        if(AppLock.isEnabled(this))getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
     }
     private void applyAudioStreamControl(){
         setVolumeControlStream(AppSettings.isAlarmAudio(this)?AudioManager.STREAM_ALARM:AudioManager.STREAM_MUSIC);
@@ -148,8 +205,12 @@ public class MainActivity extends Activity {
             if(pageFinished&&web!=null)web.evaluateJavascript("window.onAfterDial && window.onAfterDial()",null);
         }
         if(openings.resumed(!AppSettings.isPreserveOnBackground(this))){openingSequence++;homeRequested=true;dispatchHomeOpening();}
+        if(AppLock.isEnabled(this)){
+            if(lastStoppedAt>0&&System.currentTimeMillis()-lastStoppedAt>=AppLock.timeoutMs(this))appLockedNow=true;
+            if(appLockedNow)showAppLockPrompt();
+        }
     }
-    @Override protected void onStop(){openings.stopped();super.onStop();}
+    @Override protected void onStop(){lastStoppedAt=System.currentTimeMillis();openings.stopped();super.onStop();}
     @Override protected void onNewIntent(Intent intent){
         super.onNewIntent(intent);setIntent(intent);
         if(Intent.ACTION_MAIN.equals(intent.getAction())&&intent.hasCategory(Intent.CATEGORY_LAUNCHER))openings.launcherOpened();
@@ -207,19 +268,8 @@ public class MainActivity extends Activity {
         return name.trim();
     }
     private void showNoticeDialog(boolean forceShow){
-        if(!forceShow&&getPreferences(MODE_PRIVATE).getBoolean("notice_21_accepted",false))return;
-        String upgradeNote=getDatabasePath("tongshi-secure.db").exists()?"\n\n如旧版 2.0 中已有导入资料，请重新导入原 CSV。本版本不再读取旧版加密库，原文件保留。":"";
-        AlertDialog.Builder builder=dialogBuilder().setTitle("使用说明与模板提示")
-            .setMessage("1. 内置模板说明：当前默认加载的《数据导入模板（示例）》仅供体验与参考表头格式。请前往底部【数据】页点击“导出模板 CSV”，用 Excel / WPS 按模板列头填入自己的台账后重新导入，即可直接使用。\n\n2. 隐私与联网说明：台账、查询和扫码全程本机离线处理，绝不上传任何用户数据；联网权限仅用于启动时检查软件新版本并跳转蒲公英下载（可在设置中关闭）。\n\n3. 个人使用声明：本应用仅供个人使用，数据仅保存在本机未加密，请妥善保管手机、源表与导出文件。赞赏完全自愿，不影响任何功能。"+upgradeNote);
-        if(forceShow){
-            builder.setCancelable(true).setPositiveButton("关闭",null).show();
-        }else{
-            builder.setCancelable(false).setNegativeButton("退出",(d,w)->finish())
-                .setPositiveButton("我已了解",(d,w)->{
-                    getPreferences(MODE_PRIVATE).edit().putBoolean("notice_21_accepted",true).apply();
-                    maybeAutoCheckUpdate();
-                }).show();
-        }
+        if(!forceShow)return;
+        if(pageFinished&&web!=null)web.evaluateJavascript("window.openPrivacyModal && window.openPrivacyModal()",null);
     }
     private int currentVersionCode(){
         try{return getPackageManager().getPackageInfo(getPackageName(),0).versionCode;}
@@ -241,17 +291,33 @@ public class MainActivity extends Activity {
             @Override public void onSuccess(UpdateChecker.UpdateInfo info){
                 runOnUiThread(()->{
                     if(destroyed)return;
-                    if(info.hasUpdate&&(manual||info.versionCode!=AppSettings.skippedUpdateCode(MainActivity.this))){
+                    if(!info.headerAliasesJson.isEmpty()){
+                        AppSettings.setRemoteHeaderAliases(MainActivity.this,info.headerAliasesJson);
+                        CsvParser.applyRemoteAliases(info.headerAliasesJson);
+                    }
+                    if(info.notice!=null){
+                        try{
+                            JSONObject nJson=info.notice.toJson();
+                            AppSettings.setLatestRemoteNotice(MainActivity.this,nJson.toString());
+                            if(manual||!info.notice.id.equals(AppSettings.dismissedNoticeId(MainActivity.this))){
+                                if(pageFinished)send("remoteNotice","",nJson,null);
+                                else pendingRemoteNotice=nJson;
+                            }
+                        }catch(JSONException ignored){}
+                    }
+                    if((info.hasUpdate||info.forceUpdate)&&(manual||info.forceUpdate||info.versionCode!=AppSettings.skippedUpdateCode(MainActivity.this))){
                         showUpdateDialog(info);
                     }
                     if(callbackId!=null){
                         try{
                             JSONObject data=new JSONObject()
                                 .put("status",info.hasUpdate?"available":"latest")
+                                .put("forceUpdate",info.forceUpdate)
                                 .put("versionCode",info.versionCode)
                                 .put("versionName",info.versionName)
                                 .put("currentVersionName",curName)
-                                .put("downloadUrl",info.downloadUrl);
+                                .put("downloadUrl",info.downloadUrl)
+                                .put("mirror",info.sourceMirror);
                             send("updateChecked",callbackId,data,null);
                         }catch(JSONException ignored){}
                     }
@@ -274,14 +340,146 @@ public class MainActivity extends Activity {
         StringBuilder msg=new StringBuilder();
         msg.append("当前版本：v").append(currentVersionName()).append("\n最新版本：v").append(info.versionName);
         if(!info.releaseDate.isEmpty())msg.append("（").append(info.releaseDate).append("）");
+        if(info.forceUpdate)msg.append("\n\n【重要】当前版本过低，请升级至最新版本后继续使用。");
         if(!info.changelog.isEmpty())msg.append("\n\n更新内容：\n").append(info.changelog);
-        msg.append("\n\n点击“前往蒲公英下载”将在浏览器中打开国内高速下载页。");
-        dialogBuilder().setTitle("发现新版本 v"+info.versionName)
+        if(!info.apkUrl.isEmpty()){
+            msg.append("\n\n支持应用内直连下载并自动校验 SHA-256，也可跳转蒲公英下载页。");
+        }else{
+            msg.append("\n\n点击“前往蒲公英下载”将在浏览器中打开国内高速下载页。");
+        }
+        AlertDialog.Builder b=dialogBuilder()
+            .setTitle((info.forceUpdate?"必须更新至 v":"发现新版本 v")+info.versionName)
             .setMessage(msg.toString())
-            .setPositiveButton("前往蒲公英下载",(d,w)->openExternalUrl(info.downloadUrl))
-            .setNeutralButton("忽略此版本",(d,w)->AppSettings.setSkippedUpdateCode(MainActivity.this,info.versionCode))
-            .setNegativeButton("稍后再说",null)
-            .show();
+            .setCancelable(!info.forceUpdate);
+        if(!info.apkUrl.isEmpty()){
+            b.setPositiveButton("应用内更新",(d,w)->startInAppApkDownload(info));
+            b.setNeutralButton("蒲公英下载",(d,w)->openExternalUrl(info.downloadUrl));
+            if(info.forceUpdate)b.setNegativeButton("退出应用",(d,w)->finish());
+            else b.setNegativeButton("忽略此版本",(d,w)->AppSettings.setSkippedUpdateCode(MainActivity.this,info.versionCode));
+        }else{
+            b.setPositiveButton("前往蒲公英下载",(d,w)->openExternalUrl(info.downloadUrl));
+            if(info.forceUpdate){
+                b.setNegativeButton("退出应用",(d,w)->finish());
+            }else{
+                b.setNeutralButton("忽略此版本",(d,w)->AppSettings.setSkippedUpdateCode(MainActivity.this,info.versionCode));
+                b.setNegativeButton("稍后再说",null);
+            }
+        }
+        b.show();
+    }
+    private void startInAppApkDownload(UpdateChecker.UpdateInfo info){
+        LinearLayout wrap=new LinearLayout(this);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        int pad=dp(20);wrap.setPadding(pad,pad/2,pad,pad/2);
+        TextView label=new TextView(this);label.setText("正在连接下载源…");label.setPadding(0,0,0,dp(10));
+        ProgressBar bar=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
+        bar.setMax(100);bar.setIndeterminate(true);
+        wrap.addView(label);wrap.addView(bar);
+        final AlertDialog dlg=dialogBuilder().setTitle("正在下载 v"+info.versionName).setView(wrap).setCancelable(false)
+            .setNegativeButton("改用蒲公英下载",(d,w)->openExternalUrl(info.downloadUrl)).create();
+        dlg.show();
+        File dest=new File(new File(getCacheDir(),"updates"),"tongshi-"+info.versionName+".apk");
+        UpdateChecker.downloadApkAsync(info.apkUrl,info.sha256,dest,new UpdateChecker.DownloadCallback(){
+            @Override public void onProgress(int percent,long downloaded,long total){
+                runOnUiThread(()->{
+                    if(destroyed)return;
+                    if(percent>=0){bar.setIndeterminate(false);bar.setProgress(percent);label.setText("已下载 "+percent+"%（"+(downloaded/1024)+" KB"+(total>0?" / "+(total/1024)+" KB":"")+"）");}
+                    else{label.setText("已下载 "+(downloaded/1024)+" KB…");}
+                });
+            }
+            @Override public void onComplete(File apkFile){
+                runOnUiThread(()->{
+                    if(destroyed)return;
+                    try{dlg.dismiss();}catch(Exception ignored){}
+                    installApkFile(apkFile);
+                });
+            }
+            @Override public void onError(String reason){
+                runOnUiThread(()->{
+                    if(destroyed)return;
+                    try{dlg.dismiss();}catch(Exception ignored){}
+                    dialogBuilder().setTitle("下载未完成")
+                        .setMessage(reason+"\n\n您可以直接前往蒲公英浏览器下载安装。")
+                        .setPositiveButton("前往蒲公英下载",(d,w)->openExternalUrl(info.downloadUrl))
+                        .setNegativeButton("取消",null).show();
+                });
+            }
+        });
+    }
+    private void installApkFile(File apkFile){
+        try{
+            if(Build.VERSION.SDK_INT>=26&&!getPackageManager().canRequestPackageInstalls()){
+                dialogBuilder().setTitle("需要开启“安装未知应用”权限")
+                    .setMessage("新版安装包已下载并完成 SHA-256 安全校验。请先在系统设置中允许“电能表速查”安装应用，返回后点击“立即安装”。")
+                    .setPositiveButton("去开启权限",(d,w)->{
+                        try{startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,Uri.parse("package:"+getPackageName())));}
+                        catch(Exception ex){openExternalUrl(UpdateChecker.DEFAULT_DOWNLOAD_URL);}
+                    })
+                    .setNeutralButton("已开启，立即安装",(d,w)->installApkFile(apkFile))
+                    .setNegativeButton("改用蒲公英",(d,w)->openExternalUrl(UpdateChecker.DEFAULT_DOWNLOAD_URL))
+                    .show();
+                return;
+            }
+            Uri uri=LocalFileProvider.uriFor("updates",apkFile.getName());
+            Intent install=new Intent(Intent.ACTION_VIEW);
+            install.setDataAndType(uri,"application/vnd.android.package-archive");
+            install.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(install);
+        }catch(Exception e){
+            toast("无法拉起安装器，请在浏览器通过蒲公英安装："+message(e));
+            openExternalUrl(UpdateChecker.DEFAULT_DOWNLOAD_URL);
+        }
+    }
+    private int dp(int v){return Math.round(v*getResources().getDisplayMetrics().density);}
+    private void showAppLockPrompt(){
+        if(destroyed||isFinishing()||lockDialogShowing||!AppLock.isEnabled(this))return;
+        lockDialogShowing=true;
+        if(web!=null)web.setVisibility(View.INVISIBLE);
+        final EditText input=new EditText(this);
+        input.setInputType(InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+        input.setHint("输入 4-6 位数字密码");
+        LinearLayout wrap=new LinearLayout(this);wrap.setPadding(dp(20),dp(12),dp(20),dp(4));
+        wrap.addView(input,new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT));
+        AlertDialog.Builder b=dialogBuilder().setTitle("电能表速查已锁定").setMessage("请输入解锁密码以查看本地台账").setView(wrap).setCancelable(false)
+            .setPositiveButton("解锁",null);
+        final boolean canBio=Build.VERSION.SDK_INT>=28&&AppLock.isBiometricEnabled(this);
+        if(canBio)b.setNeutralButton("指纹/面容",null);
+        final AlertDialog dlg=b.create();
+        dlg.setOnShowListener(x->{
+            dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+                if(AppLock.verify(MainActivity.this,input.getText().toString())){
+                    unlockApp(dlg);
+                }else{
+                    input.setText("");toast("密码不正确，请重试");
+                }
+            });
+            if(canBio){
+                dlg.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v->triggerBiometricUnlock(dlg));
+            }
+        });
+        dlg.setOnDismissListener(x->lockDialogShowing=false);
+        dlg.show();
+        if(canBio)triggerBiometricUnlock(dlg);
+    }
+    private void unlockApp(AlertDialog dlg){
+        appLockedNow=false;lockDialogShowing=false;
+        if(web!=null)web.setVisibility(View.VISIBLE);
+        if(dlg!=null)try{dlg.dismiss();}catch(Exception ignored){}
+    }
+    private void triggerBiometricUnlock(AlertDialog pinDialog){
+        if(Build.VERSION.SDK_INT<28)return;
+        try{
+            BiometricPrompt prompt=new BiometricPrompt.Builder(this)
+                .setTitle("解锁电能表速查")
+                .setSubtitle("验证身份以查看本地台账")
+                .setNegativeButton("使用数字密码",getMainExecutor(),(d,w)->{})
+                .build();
+            prompt.authenticate(new CancellationSignal(),getMainExecutor(),new BiometricPrompt.AuthenticationCallback(){
+                @Override public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult result){
+                    unlockApp(pinDialog);
+                }
+            });
+        }catch(Throwable ignored){}
     }
     private void openExternalUrl(String url){
         String safeUrl=UpdateChecker.sanitizeDownloadUrl(url);
@@ -428,6 +626,144 @@ public class MainActivity extends Activity {
         @JavascriptInterface public void clearImportCache(String id){task("cacheCleared",id,()->store.clearImportCache());}
         @JavascriptInterface public void checkUpdate(String id){checkForUpdates(true,id);}
         @JavascriptInterface public void openPgyerPage(){runOnUiThread(()->openExternalUrl(UpdateChecker.DEFAULT_DOWNLOAD_URL));}
+        @JavascriptInterface public void openSafeUrl(String url){runOnUiThread(()->openExternalUrl(url));}
+        @JavascriptInterface public void saveAmapKey(String key,String id){
+            runOnUiThread(()->{
+                String clean=key==null?"":key.trim();
+                if(!clean.isEmpty()&&!AmapService.isValidKeyFormat(clean)){
+                    send("amapKeySaved",id,null,"高德 Key 格式不正确（应为 16-64 位字母数字）");return;
+                }
+                AppSettings.setAmapWebKey(MainActivity.this,clean);
+                try{send("nativeSettings","",buildNativeSettingsJson(),null);send("amapKeySaved",id,new JSONObject().put("set",!clean.isEmpty()),null);}
+                catch(JSONException ignored){}
+            });
+        }
+        @JavascriptInterface public void testAmapKey(String key,String id){
+            final String target=(key==null||key.trim().isEmpty())?AppSettings.amapWebKey(MainActivity.this):key.trim();
+            new Thread(()->{
+                try{send("amapKeyTested",id,AmapService.testKey(target),null);}
+                catch(Exception e){send("amapKeyTested",id,null,message(e));}
+            },"tongshi-amap-test").start();
+        }
+        @JavascriptInterface public void speakScanResult(String text){ScanSpeech.speak(MainActivity.this,text);}
+        @JavascriptInterface public void listNearbyBoxes(String databaseId,String id){runOnUiThread(()->requestNearbyBoxes(databaseId,id));}
+        @JavascriptInterface public void exportTaskReportZip(String databaseId){requestExportTaskZip(databaseId);}
+        @JavascriptInterface public void dismissRemoteNotice(String noticeId){AppSettings.setDismissedNoticeId(MainActivity.this,noticeId);}
+        @JavascriptInterface public void getLatestRemoteNotice(String id){
+            runOnUiThread(()->{
+                try{
+                    String raw=AppSettings.latestRemoteNotice(MainActivity.this);
+                    send("remoteNotice",id,raw.isEmpty()?null:new JSONObject(raw),null);
+                }catch(Exception e){send("remoteNotice",id,null,null);}
+            });
+        }
+        @JavascriptInterface public void getCrashStatus(String id){
+            runOnUiThread(()->{
+                try{send("crashStatus",id,CrashReporter.statusJson(MainActivity.this),null);}
+                catch(Exception e){send("crashStatus",id,null,message(e));}
+            });
+        }
+        @JavascriptInterface public void shareFeedback(){
+            runOnUiThread(()->{
+                String text=CrashReporter.buildFeedbackText(MainActivity.this);
+                Intent share=new Intent(Intent.ACTION_SEND);share.setType("text/plain");
+                share.putExtra(Intent.EXTRA_SUBJECT,"电能表速查问题反馈");
+                share.putExtra(Intent.EXTRA_TEXT,text);
+                try{startActivity(Intent.createChooser(share,"发送问题反馈（不含用户台账）"));}
+                catch(ActivityNotFoundException e){toast("未找到可分享的应用");}
+            });
+        }
+        @JavascriptInterface public void clearCrashLogs(String id){
+            runOnUiThread(()->{
+                int n=CrashReporter.clearLogs(MainActivity.this);
+                try{send("crashCleared",id,new JSONObject().put("cleared",n),null);}
+                catch(JSONException ignored){}
+            });
+        }
+        @JavascriptInterface public void getAppLockStatus(String id){
+            runOnUiThread(()->{
+                try{
+                    send("appLockStatus",id,new JSONObject()
+                        .put("enabled",AppLock.isEnabled(MainActivity.this))
+                        .put("biometric",AppLock.isBiometricEnabled(MainActivity.this))
+                        .put("biometricSupported",Build.VERSION.SDK_INT>=28),null);
+                }catch(JSONException ignored){}
+            });
+        }
+        @JavascriptInterface public void enableAppLock(String pin,boolean biometric,String id){
+            runOnUiThread(()->{
+                try{
+                    AppLock.enableWithPin(MainActivity.this,pin,biometric);
+                    updateWindowSecurityFlag();
+                    send("appLockStatus",id,new JSONObject().put("enabled",true).put("biometric",biometric).put("biometricSupported",Build.VERSION.SDK_INT>=28),null);
+                }catch(Exception e){send("appLockStatus",id,null,message(e));}
+            });
+        }
+        @JavascriptInterface public void disableAppLock(String pin,String id){
+            runOnUiThread(()->{
+                try{
+                    if(!AppLock.verify(MainActivity.this,pin)){send("appLockStatus",id,null,"原密码不正确");return;}
+                    AppLock.disable(MainActivity.this);appLockedNow=false;
+                    updateWindowSecurityFlag();
+                    if(web!=null)web.setVisibility(View.VISIBLE);
+                    send("appLockStatus",id,new JSONObject().put("enabled",false).put("biometric",false).put("biometricSupported",Build.VERSION.SDK_INT>=28),null);
+                }catch(Exception e){send("appLockStatus",id,null,message(e));}
+            });
+        }
+        @JavascriptInterface public void setAppLockBiometric(boolean enabled,String id){
+            runOnUiThread(()->{
+                AppLock.setBiometricEnabled(MainActivity.this,enabled);
+                try{send("appLockStatus",id,new JSONObject().put("enabled",AppLock.isEnabled(MainActivity.this)).put("biometric",enabled).put("biometricSupported",Build.VERSION.SDK_INT>=28),null);}
+                catch(JSONException ignored){}
+            });
+        }
+        @JavascriptInterface public void saveCurrentBoxLocation(String boxAsset,String label,String id){
+            runOnUiThread(()->requestSaveBoxLocation(boxAsset,label,id));
+        }
+        @JavascriptInterface public void deleteBoxLocation(String boxAsset,String id){
+            task("boxLocationDeleted",id,()->{store.deleteBoxLocation(boxAsset);return new JSONObject().put("boxAsset",boxAsset);});
+        }
+        @JavascriptInterface public void navigateTo(double lat,double lng,String label,String address){
+            runOnUiThread(()->launchMapNavigation(lat,lng,label,address));
+        }
+        @JavascriptInterface public void captureEvidencePhoto(long recordId,String account,String name,String assetTail,String boxAsset,String databaseId){
+            runOnUiThread(()->requestCapturePhoto(recordId,account,name,assetTail,boxAsset,databaseId));
+        }
+        @JavascriptInterface public void deleteEvidencePhoto(long photoId,String databaseId,String id){
+            task("photoDeleted",id,()->{
+                String fn=store.deleteRecordPhoto(databaseId,photoId);
+                if(!fn.isEmpty()){File f=new File(new File(getFilesDir(),"photos"),fn);if(f.exists())f.delete();}
+                return new JSONObject().put("id",photoId);
+            });
+        }
+        @JavascriptInterface public void shareEvidencePhoto(String fileName){
+            runOnUiThread(()->{
+                if(fileName==null||fileName.contains("..")||fileName.contains("/"))return;
+                Uri uri=LocalFileProvider.uriFor("photos",fileName);
+                Intent share=new Intent(Intent.ACTION_SEND).setType("image/jpeg");
+                share.putExtra(Intent.EXTRA_STREAM,uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                try{startActivity(Intent.createChooser(share,"分享现场取证照片"));}
+                catch(ActivityNotFoundException e){toast("未找到可分享的应用");}
+            });
+        }
+        @JavascriptInterface public void toggleTaskItem(long recordId,String databaseId,String id){
+            task("taskToggled",id,()->store.toggleTaskItem(databaseId,recordId));
+        }
+        @JavascriptInterface public void importTaskList(String rawText,String databaseId,String id){
+            task("tasksImported",id,()->store.importTaskList(databaseId,rawText));
+        }
+        @JavascriptInterface public void listTasks(String filter,String databaseId,String id){
+            task("tasksList",id,()->store.listTasks(databaseId,filter));
+        }
+        @JavascriptInterface public void clearTasks(boolean onlyDone,String databaseId,String id){
+            task("tasksCleared",id,()->{store.clearTasks(databaseId,onlyDone);return store.listTasks(databaseId,"all");});
+        }
+        @JavascriptInterface public void getOcrStatus(String id){
+            runOnUiThread(()->{
+                try{send("ocrStatus",id,new JSONObject().put("nativeModel",OcrEngine.isNativeModelAvailable()),null);}
+                catch(JSONException ignored){}
+            });
+        }
         @JavascriptInterface public void showNotice(){runOnUiThread(()->showNoticeDialog(true));}
         @JavascriptInterface public void consumeScan(){runOnUiThread(()->{
             if(destroyed||homeRequested)return;
@@ -473,7 +809,25 @@ public class MainActivity extends Activity {
     }
     @Override protected void onActivityResult(int request,int result,Intent data){
         super.onActivityResult(request,result,data);
-        if(request==SCAN||request==IMPORT||request==EXPORT||request==EXPORT_NOTES||request==IMPORT_NOTES||request==EXPORT_DIFF)openings.toolReturned();
+        if(request==SCAN||request==IMPORT||request==EXPORT||request==EXPORT_NOTES||request==IMPORT_NOTES||request==EXPORT_DIFF||request==EXPORT_TASK_ZIP)openings.toolReturned();
+        if(request==EXPORT_TASK_ZIP){
+            final String databaseId=exportDatabaseId,name=exportName;
+            exportDatabaseId=null;exportName=null;
+            if(result!=RESULT_OK||data==null||data.getData()==null){exporting.set(false);send("export","",null,"已取消导出");return;}
+            final Uri uri=data.getData();
+            worker.execute(()->{
+                try{
+                    JSONObject summary;
+                    try(OutputStream output=getContentResolver().openOutputStream(uri,"wt")){
+                        if(output==null)throw new IOException("无法写入所选文件");
+                        summary=store.exportTaskReportZip(databaseId,output);
+                    }
+                    int rows=summary.optInt("rows",0),phs=summary.optInt("photos",0);
+                    send("export","",new JSONObject().put("name",name).put("message","巡检图文交差包已导出（"+rows+" 户，"+phs+" 张水印照片）"),null);
+                }catch(Exception e){send("export","",null,"导出未完成："+message(e));}
+                finally{exporting.set(false);}
+            });return;
+        }
         if(request==EXPORT_NOTES){
             final String databaseId=exportDatabaseId,name=exportName;
             exportDatabaseId=null;exportName=null;
@@ -483,11 +837,48 @@ public class MainActivity extends Activity {
                 try{
                     try(OutputStream output=getContentResolver().openOutputStream(uri,"wt")){
                         if(output==null)throw new IOException("无法写入所选文件");
-                        store.exportNoteBackup(databaseId,output);
+                        store.exportNoteBackup(databaseId,output,exportNotePassword,exportIncludeLocations);
                     }
-                    send("export","",new JSONObject().put("name",name).put("message","备注备份包已导出"),null);
-                }catch(Exception e){send("export","",null,"导出未完成："+message(e));}
+                    boolean enc=exportNotePassword!=null&&!exportNotePassword.trim().isEmpty();
+                    exportNotePassword=null;
+                    send("export","",new JSONObject().put("name",name).put("message",enc?"已加密导出备注与表箱坐标备份包":"已导出备注与表箱坐标备份包"),null);
+                }catch(Exception e){exportNotePassword=null;send("export","",null,"导出未完成："+message(e));}
                 finally{exporting.set(false);}
+            });return;
+        }
+        if(request==CAPTURE_PHOTO){
+            openings.toolReturned();
+            final String tmpName=pendingPhotoTempName,dbId=pendingPhotoDbId,acc=pendingPhotoAccount,nm=pendingPhotoName,tail=pendingPhotoTail,box=pendingPhotoBox;
+            final long recId=pendingPhotoRecordId;
+            pendingPhotoTempName=null;
+            if(result!=RESULT_OK||tmpName==null){
+                if(tmpName!=null){File tf=new File(new File(getFilesDir(),"photos"),tmpName);if(tf.exists())tf.delete();}
+                return;
+            }
+            worker.execute(()->{
+                File dir=new File(getFilesDir(),"photos");
+                File tmp=new File(dir,tmpName);
+                String finalName="photo-"+System.currentTimeMillis()+".jpg";
+                File dest=new File(dir,finalName);
+                try{
+                    if(store==null){store=new DataStore(getApplicationContext());store.ensureSeed();}
+                    String coords="";
+                    if(box!=null&&!box.isEmpty()){
+                        JSONObject loc=store.getBoxLocation(box);
+                        if(loc!=null){
+                            String lbl=loc.optString("label","").trim();
+                            coords=String.format(Locale.ROOT,"%.6f, %.6f",loc.optDouble("lat"),loc.optDouble("lng"))+(lbl.isEmpty()?"":" "+lbl);
+                        }
+                    }
+                    PhotoWatermark.stampAndSave(tmp,dest,acc,nm,tail,coords);
+                    if(tmp.exists())tmp.delete();
+                    JSONObject added=store.addRecordPhoto(dbId,recId,finalName,coords.isEmpty()?"现场取证":"含位置水印");
+                    send("photoAdded","",new JSONObject().put("recordId",recId).put("photo",added),null);
+                }catch(Exception e){
+                    if(tmp.exists())tmp.delete();
+                    if(dest.exists())dest.delete();
+                    send("photoAdded","",null,"照片处理失败："+message(e));
+                }
             });return;
         }
         if(request==EXPORT_DIFF){
@@ -638,6 +1029,25 @@ public class MainActivity extends Activity {
     }
     private void requestExportNotes(String databaseId){
         if(destroyed||!exporting.compareAndSet(false,true))return;
+        runOnUiThread(()->{
+            final EditText pwd=new EditText(this);
+            pwd.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
+            pwd.setHint("留空则明文导出；输入密码将 AES-256 加密");
+            LinearLayout wrap=new LinearLayout(this);wrap.setPadding(dp(20),dp(12),dp(20),dp(4));
+            wrap.addView(pwd,new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT));
+            dialogBuilder().setTitle("导出备注与表箱坐标备份包")
+                .setMessage("建议设置密码加密后再发微信，防止备注中的手机号泄露。")
+                .setView(wrap)
+                .setNegativeButton("取消",(d,w)->exporting.set(false))
+                .setOnCancelListener(d->exporting.set(false))
+                .setPositiveButton("选择保存位置",(d,w)->{
+                    exportNotePassword=pwd.getText().toString().trim();
+                    exportIncludeLocations=true;
+                    startExportNotesPicker(databaseId);
+                }).show();
+        });
+    }
+    private void startExportNotesPicker(String databaseId){
         worker.execute(()->{
             try{
                 if(store==null)throw new IllegalStateException("数据库尚未打开，请重试");
@@ -645,13 +1055,13 @@ public class MainActivity extends Activity {
                 runOnUiThread(()->{
                     if(destroyed){exporting.set(false);return;}
                     exportDatabaseId=databaseId;
-                    exportName=name+"-备注备份";
+                    exportName=name+(exportNotePassword!=null&&!exportNotePassword.isEmpty()?"-加密备注备份":"-备注备份");
                     Intent pick=new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/json");
                     pick.putExtra(Intent.EXTRA_TITLE,exportName.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]","_")+".json");
                     openings.beginTool();
                     try{startActivityForResult(pick,EXPORT_NOTES);}catch(ActivityNotFoundException|SecurityException e){
                         openings.launchFailed();
-                        exporting.set(false);exportDatabaseId=null;exportName=null;
+                        exporting.set(false);exportDatabaseId=null;exportName=null;exportNotePassword=null;
                         send("export","",null,"请先启用系统文件管理器");
                     }
                 });
@@ -687,23 +1097,227 @@ public class MainActivity extends Activity {
         final String targetDbId=(exportDatabaseId!=null&&!exportDatabaseId.isEmpty())?exportDatabaseId:"";
         exportDatabaseId=null;
         dialogBuilder().setTitle("导入备注备份包")
-            .setMessage(fileName+"\n\n将按户号或电表资产号匹配当前数据库记录并导入备用电话、本地备注与巡检状态。")
+            .setMessage(fileName+"\n\n支持明文或 AES-256 加密备注备份包（含表箱 GPS 坐标）。将按户号或电表资产号匹配当前数据库。")
             .setNegativeButton("取消",null)
             .setNeutralButton("仅补充空备注",(d,w)->runImportNotes(uri,targetDbId,false))
             .setPositiveButton("覆盖已有备注",(d,w)->runImportNotes(uri,targetDbId,true))
             .show();
     }
-    private void runImportNotes(Uri uri,String targetDbId,boolean overwrite){
+    private void runImportNotes(Uri uri,String targetDbId,boolean overwrite){runImportNotes(uri,targetDbId,overwrite,null);}
+    private void runImportNotes(Uri uri,String targetDbId,boolean overwrite,String password){
         worker.execute(()->{
             try{
                 if(store==null){store=new DataStore(getApplicationContext());store.ensureSeed();}
                 try(InputStream in=getContentResolver().openInputStream(uri)){
                     if(in==null)throw new IOException("无法读取所选备份文件");
-                    JSONObject res=store.importNoteBackup(targetDbId,in,overwrite);
+                    JSONObject res=store.importNoteBackup(targetDbId,in,overwrite,password);
                     send("notesBackupImported","",res,null);
                 }
+            }catch(NoteBackup.PasswordRequiredException pre){
+                runOnUiThread(()->promptBackupPassword(uri,targetDbId,overwrite,pre.wrongPassword));
             }catch(Exception e){send("notesBackupImported","",null,"导入备注失败："+message(e));}
         });
+    }
+    private void promptBackupPassword(Uri uri,String targetDbId,boolean overwrite,boolean wrongPwd){
+        if(destroyed||isFinishing())return;
+        final EditText input=new EditText(this);
+        input.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        input.setHint("输入导出时设置的解密密码");
+        LinearLayout wrap=new LinearLayout(this);wrap.setPadding(dp(20),dp(12),dp(20),dp(4));
+        wrap.addView(input,new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT));
+        dialogBuilder().setTitle(wrongPwd?"密码不正确，请重试":"请输入备份解密密码")
+            .setMessage("检测到这是 AES-256 加密备注备份包。")
+            .setView(wrap)
+            .setNegativeButton("取消",null)
+            .setPositiveButton("解密并导入",(d,w)->runImportNotes(uri,targetDbId,overwrite,input.getText().toString().trim()))
+            .show();
+    }
+    private void requestSaveBoxLocation(String boxAsset,String label,String callbackId){
+        pendingLocBox=boxAsset;pendingLocLabel=label;pendingLocId=callbackId;
+        if(checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)!=PackageManager.PERMISSION_GRANTED
+                &&checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)!=PackageManager.PERMISSION_GRANTED){
+            requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION,Manifest.permission.ACCESS_COARSE_LOCATION},REQ_LOCATION);
+            return;
+        }
+        fetchAndSaveLocation();
+    }
+    @SuppressWarnings("MissingPermission")
+    private void fetchAndSaveLocation(){
+        final String box=pendingLocBox,label=pendingLocLabel,id=pendingLocId;
+        try{
+            LocationManager lm=(LocationManager)getSystemService(LOCATION_SERVICE);
+            if(lm==null){send("boxLocationSaved",id,null,"设备不支持定位");return;}
+            Location best=null;
+            for(String p:new String[]{LocationManager.GPS_PROVIDER,LocationManager.NETWORK_PROVIDER}){
+                try{
+                    Location l=lm.getLastKnownLocation(p);
+                    if(l!=null&&(best==null||l.getTime()>best.getTime()))best=l;
+                }catch(Exception ignored){}
+            }
+            if(best!=null&&System.currentTimeMillis()-best.getTime()<120_000L){
+                saveLocationAsync(box,best,label,id);
+                return;
+            }
+            String provider=lm.isProviderEnabled(LocationManager.GPS_PROVIDER)?LocationManager.GPS_PROVIDER:
+                (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)?LocationManager.NETWORK_PROVIDER:null);
+            if(provider==null){
+                if(best!=null){saveLocationAsync(box,best,label,id);return;}
+                send("boxLocationSaved",id,null,"请先开启手机定位（GPS）服务");return;
+            }
+            final AtomicBoolean done=new AtomicBoolean(false);
+            final Handler h=new Handler(Looper.getMainLooper());
+            final LocationListener listener=new LocationListener(){
+                @Override public void onLocationChanged(Location loc){if(done.compareAndSet(false,true)){lm.removeUpdates(this);saveLocationAsync(box,loc,label,id);}}
+                @Override public void onStatusChanged(String p,int s,Bundle e){}
+                @Override public void onProviderEnabled(String p){}
+                @Override public void onProviderDisabled(String p){}
+            };
+            lm.requestLocationUpdates(provider,0L,0f,listener,Looper.getMainLooper());
+            final Location fallback=best;
+            h.postDelayed(()->{if(done.compareAndSet(false,true)){lm.removeUpdates(listener);if(fallback!=null)saveLocationAsync(box,fallback,label,id);else send("boxLocationSaved",id,null,"获取 GPS 定位超时，请移至开阔处重试");}},12_000L);
+        }catch(Exception e){send("boxLocationSaved",id,null,"定位失败："+message(e));}
+    }
+    private void saveLocationAsync(String box,Location loc,String label,String id){
+        final double wLat=loc.getLatitude(),wLng=loc.getLongitude(),acc=loc.getAccuracy();
+        final String key=AppSettings.amapWebKey(this);
+        new Thread(()->{
+            String finalLabel=label==null?"":label.trim();
+            if(AmapService.isValidKeyFormat(key)){
+                try{
+                    double[] gcj=CoordTransform.wgs84ToGcj02(wLat,wLng);
+                    String addr=AmapService.reverseGeocode(key,gcj[0],gcj[1]);
+                    if(!addr.isEmpty())finalLabel=addr;
+                }catch(Exception ignored){}
+            }
+            final String resolvedLabel=finalLabel;
+            task("boxLocationSaved",id,()->store.saveBoxLocation(box,wLat,wLng,acc,resolvedLabel));
+        },"tongshi-regeo").start();
+    }
+    private void launchMapNavigation(double lat,double lng,String label,String address){
+        final String safeLabel=(label==null||label.trim().isEmpty()?"表箱位置":label.trim());
+        final boolean hasCoords=!Double.isNaN(lat)&&!Double.isNaN(lng)&&(Math.abs(lat)>0.0001||Math.abs(lng)>0.0001);
+        if(hasCoords){
+            double[] gcj=CoordTransform.wgs84ToGcj02(lat,lng);
+            openNavigationChooser(gcj[0],gcj[1],safeLabel);
+            return;
+        }
+        final String cleanAddr=address==null?"":address.trim();
+        final String key=AppSettings.amapWebKey(this);
+        if(!cleanAddr.isEmpty()&&AmapService.isValidKeyFormat(key)){
+            toast("正在通过高德解析精准坐标…");
+            new Thread(()->{
+                AmapService.GeoPoint pt=null;
+                try{pt=AmapService.geocodeAddress(key,cleanAddr);}catch(Exception ignored){}
+                final AmapService.GeoPoint resolved=pt;
+                runOnUiThread(()->{
+                    if(destroyed)return;
+                    if(resolved!=null)openNavigationChooser(resolved.gcjLat,resolved.gcjLng,safeLabel);
+                    else openAddressSearchMap(cleanAddr);
+                });
+            },"tongshi-geo").start();
+        }else{
+            openAddressSearchMap(cleanAddr.isEmpty()?safeLabel:cleanAddr);
+        }
+    }
+    private void openNavigationChooser(double gcjLat,double gcjLng,String label){
+        try{
+            // Prefer AMap if installed (exact GCJ-02 dev=0), otherwise Baidu (BD-09) or system geo: (GCJ-02)
+            Intent amap=new Intent(Intent.ACTION_VIEW,Uri.parse("androidamap://navi?sourceApplication="+Uri.encode("电能表速查")+"&poiname="+Uri.encode(label)+"&lat="+gcjLat+"&lon="+gcjLng+"&dev=0"));
+            amap.setPackage("com.autonavi.minimap");
+            double[] bd=CoordTransform.gcj02ToBd09(gcjLat,gcjLng);
+            Intent baidu=new Intent(Intent.ACTION_VIEW,Uri.parse("baidumap://map/direction?destination=latlng:"+bd[0]+","+bd[1]+"|name:"+Uri.encode(label)+"&coord_type=bd09ll&mode=driving"));
+            baidu.setPackage("com.baidu.BaiduMap");
+            Intent geo=new Intent(Intent.ACTION_VIEW,Uri.parse("geo:"+gcjLat+","+gcjLng+"?q="+gcjLat+","+gcjLng+"("+Uri.encode(label)+")"));
+            List<Intent> extras=new ArrayList<>();
+            if(amap.resolveActivity(getPackageManager())!=null)extras.add(amap);
+            if(baidu.resolveActivity(getPackageManager())!=null)extras.add(baidu);
+            if(extras.size()==1&&geo.resolveActivity(getPackageManager())==null){startActivity(extras.get(0));return;}
+            Intent chooser=Intent.createChooser(geo,"选择导航地图（已自动 GCJ-02 纠偏）");
+            if(!extras.isEmpty())chooser.putExtra(Intent.EXTRA_INITIAL_INTENTS,extras.toArray(new Intent[0]));
+            startActivity(chooser);
+        }catch(ActivityNotFoundException e){
+            toast("未检测到地图应用（如高德/百度地图）");
+        }
+    }
+    private void openAddressSearchMap(String query){
+        try{
+            startActivity(Intent.createChooser(new Intent(Intent.ACTION_VIEW,Uri.parse("geo:0,0?q="+Uri.encode(query))),"选择导航地图"));
+        }catch(ActivityNotFoundException e){toast("未检测到地图应用（如高德/百度地图）");}
+    }
+    private void requestNearbyBoxes(String databaseId,String id){
+        pendingNearbyDbId=databaseId;pendingNearbyId=id;
+        if(checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)!=PackageManager.PERMISSION_GRANTED
+                &&checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)!=PackageManager.PERMISSION_GRANTED){
+            requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION,Manifest.permission.ACCESS_COARSE_LOCATION},REQ_NEARBY_LOC);
+            return;
+        }
+        resolveNearbyBoxes(true);
+    }
+    @SuppressWarnings("MissingPermission")
+    private void resolveNearbyBoxes(boolean hasPerm){
+        final String dbId=pendingNearbyDbId,id=pendingNearbyId;
+        double lat=0,lng=0;
+        if(hasPerm){
+            try{
+                LocationManager lm=(LocationManager)getSystemService(LOCATION_SERVICE);
+                if(lm!=null){
+                    Location best=null;
+                    for(String p:new String[]{LocationManager.GPS_PROVIDER,LocationManager.NETWORK_PROVIDER}){
+                        try{Location l=lm.getLastKnownLocation(p);if(l!=null&&(best==null||l.getTime()>best.getTime()))best=l;}catch(Exception ignored){}
+                    }
+                    if(best!=null){lat=best.getLatitude();lng=best.getLongitude();}
+                }
+            }catch(Exception ignored){}
+        }
+        final double fLat=lat,fLng=lng;
+        task("nearbyBoxes",id,()->new JSONObject()
+                .put("hasOrigin",Math.abs(fLat)>0.0001||Math.abs(fLng)>0.0001)
+                .put("items",store.listNearbyBoxes(dbId,fLat,fLng)));
+    }
+    private void requestExportTaskZip(String databaseId){
+        if(destroyed||!exporting.compareAndSet(false,true))return;
+        worker.execute(()->{
+            try{
+                if(store==null)throw new IllegalStateException("数据库尚未打开，请重试");
+                final String name=store.getDatabaseName(databaseId);
+                runOnUiThread(()->{
+                    if(destroyed){exporting.set(false);return;}
+                    exportDatabaseId=databaseId;
+                    exportName=name+"-巡检图文交差包";
+                    Intent pick=new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/zip");
+                    pick.putExtra(Intent.EXTRA_TITLE,exportName.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]","_")+".zip");
+                    openings.beginTool();
+                    try{startActivityForResult(pick,EXPORT_TASK_ZIP);}catch(ActivityNotFoundException|SecurityException e){
+                        openings.launchFailed();exporting.set(false);exportDatabaseId=null;exportName=null;
+                        send("export","",null,"请先启用系统文件管理器");
+                    }
+                });
+            }catch(Exception e){exporting.set(false);send("export","",null,message(e));}
+        });
+    }
+    private void requestCapturePhoto(long recordId,String account,String name,String assetTail,String boxAsset,String databaseId){
+        pendingPhotoRecordId=recordId;pendingPhotoAccount=account;pendingPhotoName=name;
+        pendingPhotoTail=assetTail;pendingPhotoBox=boxAsset;pendingPhotoDbId=databaseId;
+        if(checkSelfPermission(Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED){
+            requestPermissions(new String[]{Manifest.permission.CAMERA},REQ_CAMERA_PHOTO);
+            return;
+        }
+        launchCameraForPhoto();
+    }
+    private void launchCameraForPhoto(){
+        try{
+            String tmp="tmp-"+System.currentTimeMillis()+".jpg";
+            pendingPhotoTempName=tmp;
+            Uri outUri=LocalFileProvider.uriFor("photos",tmp);
+            Intent intent=new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
+            intent.putExtra(MediaStore.EXTRA_OUTPUT,outUri);
+            intent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION|Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            openings.beginTool();
+            startActivityForResult(intent,CAPTURE_PHOTO);
+        }catch(Exception e){
+            openings.launchFailed();pendingPhotoTempName=null;
+            toast("无法打开相机："+message(e));
+        }
     }
     @Override protected void onSaveInstanceState(Bundle state){
         super.onSaveInstanceState(state);
@@ -813,6 +1427,18 @@ public class MainActivity extends Activity {
             String provider=pendingProvider;pendingProvider=null;
             if(provider!=null && results.length>0 && results[0]==android.content.pm.PackageManager.PERMISSION_GRANTED)saveImage(provider);
             else{savingImage.set(false);send("saveImage","",null,"未获得保存图片权限，可截图保存收款码。");}
+        }else if(request==REQ_LOCATION){
+            boolean ok=false;
+            for(int r:results)if(r==PackageManager.PERMISSION_GRANTED)ok=true;
+            if(ok)fetchAndSaveLocation();
+            else send("boxLocationSaved",pendingLocId,null,"未授予位置权限，无法记录坐标");
+        }else if(request==REQ_CAMERA_PHOTO){
+            if(results.length>0&&results[0]==PackageManager.PERMISSION_GRANTED)launchCameraForPhoto();
+            else toast("未授予相机权限，无法拍照留证");
+        }else if(request==REQ_NEARBY_LOC){
+            boolean ok=false;
+            for(int r:results)if(r==PackageManager.PERMISSION_GRANTED)ok=true;
+            resolveNearbyBoxes(ok);
         }
     }
     private void saveImage(String provider){

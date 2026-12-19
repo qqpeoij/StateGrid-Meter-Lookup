@@ -20,6 +20,11 @@ public final class AppSettings {
     static final String KEY_CLOSEUP_ZOOM = "scan_closeup_zoom";
     static final String KEY_AUTO_CHECK_UPDATE = "auto_check_update";
     static final String KEY_SKIPPED_UPDATE_CODE = "skipped_update_code";
+    static final String KEY_DISMISSED_NOTICE_ID = "dismissed_notice_id";
+    static final String KEY_REMOTE_ALIASES = "remote_header_aliases";
+    static final String KEY_LATEST_NOTICE = "latest_remote_notice";
+    static final String KEY_AMAP_KEY = "amap_web_api_key";
+    static final String KEY_SCAN_TTS = "scan_tts_enabled";
 
     private AppSettings() {}
 
@@ -108,6 +113,42 @@ public final class AppSettings {
         prefs(context).edit().putInt(KEY_SKIPPED_UPDATE_CODE, versionCode).apply();
     }
 
+    public static String dismissedNoticeId(Context context) {
+        return prefs(context).getString(KEY_DISMISSED_NOTICE_ID, "");
+    }
+
+    public static void setDismissedNoticeId(Context context, String id) {
+        prefs(context).edit().putString(KEY_DISMISSED_NOTICE_ID, id == null ? "" : id.trim()).apply();
+    }
+
+    public static String remoteHeaderAliases(Context context) {
+        return prefs(context).getString(KEY_REMOTE_ALIASES, "");
+    }
+
+    public static void setRemoteHeaderAliases(Context context, String json) {
+        prefs(context).edit().putString(KEY_REMOTE_ALIASES, json == null ? "" : json.trim()).apply();
+    }
+
+    public static String latestRemoteNotice(Context context) {
+        return prefs(context).getString(KEY_LATEST_NOTICE, "");
+    }
+
+    public static void setLatestRemoteNotice(Context context, String json) {
+        prefs(context).edit().putString(KEY_LATEST_NOTICE, json == null ? "" : json.trim()).apply();
+    }
+
+    public static String amapWebKey(Context context) {
+        return prefs(context).getString(KEY_AMAP_KEY, "").trim();
+    }
+
+    public static void setAmapWebKey(Context context, String key) {
+        prefs(context).edit().putString(KEY_AMAP_KEY, key == null ? "" : key.trim()).apply();
+    }
+
+    public static boolean isScanTtsEnabled(Context context) {
+        return prefs(context).getBoolean(KEY_SCAN_TTS, true);
+    }
+
     public static int normalizeCooldown(int ms) {
         if (ms <= 1000) return 800;
         if (ms >= 2500) return 3000;
@@ -125,7 +166,16 @@ public final class AppSettings {
                 .put("batchCooldownMs", normalizeCooldown(p.getInt(KEY_BATCH_COOLDOWN, 1800)))
                 .put("preserveOnBackground", p.getBoolean(KEY_PRESERVE_BG, true))
                 .put("scanCloseupZoom", p.getBoolean(KEY_CLOSEUP_ZOOM, false))
-                .put("autoCheckUpdate", p.getBoolean(KEY_AUTO_CHECK_UPDATE, true));
+                .put("autoCheckUpdate", p.getBoolean(KEY_AUTO_CHECK_UPDATE, true))
+                .put("scanTtsEnabled", p.getBoolean(KEY_SCAN_TTS, true))
+                .put("amapKeySet", !p.getString(KEY_AMAP_KEY, "").trim().isEmpty())
+                .put("amapKeyMasked", maskKey(p.getString(KEY_AMAP_KEY, "")));
+    }
+
+    private static String maskKey(String raw) {
+        String t = raw == null ? "" : raw.trim();
+        if (t.length() <= 8) return t.isEmpty() ? "" : "****";
+        return t.substring(0, 4) + "****" + t.substring(t.length() - 4);
     }
 
     public static JSONObject updateFromJson(Context context, String json) throws JSONException {
@@ -151,6 +201,9 @@ public final class AppSettings {
         if (obj.has("autoCheckUpdate")) {
             editor.putBoolean(KEY_AUTO_CHECK_UPDATE, obj.optBoolean("autoCheckUpdate", true));
         }
+        if (obj.has("scanTtsEnabled")) {
+            editor.putBoolean(KEY_SCAN_TTS, obj.optBoolean("scanTtsEnabled", true));
+        }
         editor.apply();
         return toJson(context);
     }
@@ -166,6 +219,7 @@ public final class AppSettings {
                 .putBoolean(KEY_PRESERVE_BG, true)
                 .putBoolean(KEY_CLOSEUP_ZOOM, false)
                 .putBoolean(KEY_AUTO_CHECK_UPDATE, true)
+                .putBoolean(KEY_SCAN_TTS, true)
                 .putInt(KEY_SKIPPED_UPDATE_CODE, 0)
                 .apply();
         return toJson(context);

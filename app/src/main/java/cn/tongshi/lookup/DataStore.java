@@ -126,6 +126,10 @@ public final class DataStore {
             db.execSQL("CREATE TABLE IF NOT EXISTS history(id INTEGER PRIMARY KEY AUTOINCREMENT,dataset_id TEXT NOT NULL REFERENCES datasets(id),query TEXT NOT NULL,mode TEXT NOT NULL,recordId INTEGER NOT NULL,name TEXT NOT NULL,account TEXT NOT NULL,area TEXT NOT NULL,time INTEGER NOT NULL)");
             db.execSQL("CREATE INDEX IF NOT EXISTS history_dataset_time ON history(dataset_id,time DESC,id DESC)");
             db.execSQL("CREATE TABLE IF NOT EXISTS notes(dataset_id TEXT NOT NULL REFERENCES datasets(id),record_id INTEGER NOT NULL,phone TEXT NOT NULL DEFAULT '',remark TEXT NOT NULL DEFAULT '',status TEXT NOT NULL DEFAULT '',updatedAt INTEGER NOT NULL,PRIMARY KEY(dataset_id,record_id))");
+            db.execSQL("CREATE TABLE IF NOT EXISTS box_locations(boxAsset TEXT PRIMARY KEY,lat REAL NOT NULL,lng REAL NOT NULL,accuracy REAL NOT NULL DEFAULT 0,label TEXT NOT NULL DEFAULT '',updatedAt INTEGER NOT NULL)");
+            db.execSQL("CREATE TABLE IF NOT EXISTS record_photos(id INTEGER PRIMARY KEY AUTOINCREMENT,dataset_id TEXT NOT NULL REFERENCES datasets(id),record_id INTEGER NOT NULL,file_name TEXT NOT NULL,caption TEXT NOT NULL DEFAULT '',createdAt INTEGER NOT NULL)");
+            db.execSQL("CREATE INDEX IF NOT EXISTS record_photos_lookup ON record_photos(dataset_id,record_id)");
+            db.execSQL("CREATE TABLE IF NOT EXISTS task_items(dataset_id TEXT NOT NULL REFERENCES datasets(id),record_id INTEGER NOT NULL,sort_order INTEGER NOT NULL DEFAULT 0,addedAt INTEGER NOT NULL,PRIMARY KEY(dataset_id,record_id))");
             upgradeBoxAssets();
             upgradeBoxPositions();
             upgradeLocationFields();
@@ -440,13 +444,27 @@ public final class DataStore {
         throw new IllegalArgumentException("数据库不存在，请刷新列表后重试。");
     }
 
+    private File photoDir() {
+        File dbDir = context.getDatabasePath(DATABASE_NAME).getParentFile();
+        File appRoot = dbDir != null && dbDir.getParentFile() != null ? dbDir.getParentFile() : dbDir;
+        File dir = new File(new File(appRoot, "files"), "photos");
+        if (!dir.isDirectory()) dir.mkdirs();
+        return dir;
+    }
+
     public JSONObject deleteDatabase(String id) throws JSONException {
         requireReady();
         getDatabaseName(id);
+        List<String> orphanPhotos = new ArrayList<>();
+        try (Cursor c = db.rawQuery("SELECT file_name FROM record_photos WHERE dataset_id=?", new String[]{id})) {
+            while (c.moveToNext()) orphanPhotos.add(c.getString(0));
+        }
         String nextActive = activeId;
         db.beginTransaction();
         try {
             db.delete("notes", "dataset_id=?", new String[]{id});
+            db.delete("record_photos", "dataset_id=?", new String[]{id});
+            db.delete("task_items", "dataset_id=?", new String[]{id});
             db.delete("history", "dataset_id=?", new String[]{id});
             db.delete("records", "dataset_id=?", new String[]{id});
             db.delete("datasets", "id=?", new String[]{id});
@@ -460,6 +478,13 @@ public final class DataStore {
             putMeta("activeDataset", nextActive);
             db.setTransactionSuccessful();
         } finally { db.endTransaction(); }
+        File photoDir = photoDir();
+        for (String fn : orphanPhotos) {
+            if (fn != null && !fn.isEmpty() && !fn.contains("..") && !fn.contains("/")) {
+                File f = new File(photoDir, fn);
+                if (f.exists()) f.delete();
+            }
+        }
         activeId = nextActive;
         clearAdvancedCache();
         try { db.execSQL("VACUUM"); } catch (RuntimeException ignored) {}
@@ -1889,20 +1914,364 @@ public final class DataStore {
     }
 
     public void exportNoteBackup(String databaseId, OutputStream output) throws IOException, JSONException {
+        exportNoteBackup(databaseId, output, null, true);
+    }
+
+    public void exportNoteBackup(String databaseId, OutputStream output, String password, boolean includeLocations)
+            throws IOException, JSONException {
         requireReady();
         String target = (databaseId == null || databaseId.isEmpty()) ? activeId : databaseId;
         String name = getDatabaseName(target);
-        NoteBackup.exportJson(db, target, name, output);
+        NoteBackup.exportJson(db, target, name, output, password, includeLocations);
     }
 
     public JSONObject importNoteBackup(String databaseId, InputStream input, boolean overwrite) throws IOException, JSONException {
+        return importNoteBackup(databaseId, input, overwrite, null);
+    }
+
+    public JSONObject importNoteBackup(String databaseId, InputStream input, boolean overwrite, String password)
+            throws IOException, JSONException {
         requireReady();
         String target = (databaseId == null || databaseId.isEmpty()) ? activeId : databaseId;
         getDatabaseName(target);
-        JSONObject res = NoteBackup.importJson(db, target, input, overwrite);
+        JSONObject res = NoteBackup.importJson(db, target, input, overwrite, password);
         advancedCacheKey = "";
         advancedCacheIds.clear();
         return res;
+    }
+
+    // --- Box GPS coordinates ---
+    public JSONObject saveBoxLocation(String boxAsset, double lat, double lng, double accuracy, String label)
+            throws JSONException {
+        requireReady();
+        String box = boxAsset == null ? "" : boxAsset.trim();
+        if (box.isEmpty()) throw new IllegalArgumentException("表箱资产号不能为空");
+        if (Double.isNaN(lat) || Double.isNaN(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) {
+            throw new IllegalArgumentException("GPS 坐标无效");
+        }
+        long now = System.currentTimeMillis();
+        try (SQLiteStatement st = db.compileStatement(
+                "INSERT OR REPLACE INTO box_locations(boxAsset,lat,lng,accuracy,label,updatedAt) VALUES(?,?,?,?,?,?)")) {
+            st.bindString(1, box);
+            st.bindString(2, String.valueOf(lat));
+            st.bindString(3, String.valueOf(lng));
+            st.bindString(4, String.valueOf(accuracy));
+            st.bindString(5, label == null ? "" : label.trim());
+            st.bindLong(6, now);
+            st.executeInsert();
+        }
+        return getBoxLocation(box);
+    }
+
+    public JSONObject getBoxLocation(String boxAsset) throws JSONException {
+        requireReady();
+        String box = boxAsset == null ? "" : boxAsset.trim();
+        if (box.isEmpty()) return null;
+        try (Cursor c = db.rawQuery(
+                "SELECT boxAsset,lat,lng,accuracy,label,updatedAt FROM box_locations WHERE boxAsset=? COLLATE NOCASE",
+                new String[]{box})) {
+            if (!c.moveToFirst()) return null;
+            return new JSONObject()
+                    .put("boxAsset", c.getString(0))
+                    .put("lat", Double.parseDouble(c.getString(1)))
+                    .put("lng", Double.parseDouble(c.getString(2)))
+                    .put("accuracy", Double.parseDouble(c.getString(3)))
+                    .put("label", c.getString(4))
+                    .put("updatedAt", c.getLong(5));
+        }
+    }
+
+    public JSONArray listNearbyBoxes(String databaseId, double curLat, double curLng) throws JSONException {
+        requireReady();
+        String target = (databaseId == null || databaseId.isEmpty()) ? activeId : databaseId;
+        boolean hasOrigin = !Double.isNaN(curLat) && !Double.isNaN(curLng) && (Math.abs(curLat) > 0.0001 || Math.abs(curLng) > 0.0001);
+        List<JSONObject> list = new ArrayList<>();
+        try (Cursor c = db.rawQuery("SELECT boxAsset,lat,lng,accuracy,label,updatedAt FROM box_locations", null)) {
+            while (c.moveToNext()) {
+                String box = c.getString(0);
+                double lat = Double.parseDouble(c.getString(1));
+                double lng = Double.parseDouble(c.getString(2));
+                double acc = Double.parseDouble(c.getString(3));
+                String label = c.getString(4);
+                long updatedAt = c.getLong(5);
+                long meters = target.isEmpty() ? 0 : count("SELECT COUNT(*) FROM records WHERE dataset_id=? AND boxAsset=? COLLATE NOCASE", new String[]{target, box});
+                String sampleArea = "", sampleName = "";
+                if (meters > 0) {
+                    try (Cursor sc = db.rawQuery("SELECT name,area FROM records WHERE dataset_id=? AND boxAsset=? COLLATE NOCASE LIMIT 1", new String[]{target, box})) {
+                        if (sc.moveToFirst()) { sampleName = sc.getString(0); sampleArea = sc.getString(1); }
+                    }
+                }
+                double dist = hasOrigin ? CoordTransform.haversineMeters(curLat, curLng, lat, lng) : -1;
+                list.add(new JSONObject()
+                        .put("boxAsset", box).put("lat", lat).put("lng", lng).put("accuracy", acc)
+                        .put("label", label).put("updatedAt", updatedAt).put("meterCount", meters)
+                        .put("sampleName", sampleName).put("sampleArea", sampleArea)
+                        .put("distanceMeters", dist < 0 ? -1 : Math.round(dist)));
+            }
+        }
+        list.sort((a, b) -> {
+            long da = a.optLong("distanceMeters", -1), db2 = b.optLong("distanceMeters", -1);
+            if (da >= 0 && db2 >= 0) return Long.compare(da, db2);
+            return Long.compare(b.optLong("updatedAt", 0), a.optLong("updatedAt", 0));
+        });
+        JSONArray arr = new JSONArray();
+        for (JSONObject o : list) arr.put(o);
+        return arr;
+    }
+
+    public JSONObject exportTaskReportZip(String databaseId, OutputStream out) throws IOException, JSONException {
+        requireReady();
+        String target = (databaseId == null || databaseId.isEmpty()) ? activeId : databaseId;
+        File photoDir = photoDir();
+        int rowCount = 0, photoCount = 0;
+        StringBuilder csv = new StringBuilder();
+        csv.append('\uFEFF');
+        csv.append("序号,户号,户名,电表资产号,表箱资产号,箱内位置,巡检状态,备用电话,现场备注,表箱坐标/地标,照片张数\r\n");
+        try (java.util.zip.ZipOutputStream zos = new java.util.zip.ZipOutputStream(out)) {
+            try (Cursor c = db.rawQuery(
+                    "SELECT r.id,r.account,r.name,r.asset,r.boxAsset,r.boxRow,r.boxColumn,"
+                            + "COALESCE(n.status,''),COALESCE(n.phone,''),COALESCE(n.remark,'') "
+                            + "FROM task_items t JOIN records r ON r.dataset_id=t.dataset_id AND r.id=t.record_id "
+                            + "LEFT JOIN notes n ON n.dataset_id=r.dataset_id AND n.record_id=r.id "
+                            + "WHERE t.dataset_id=? ORDER BY t.sort_order ASC,t.addedAt ASC",
+                    new String[]{target})) {
+                while (c.moveToNext()) {
+                    rowCount++;
+                    long recId = c.getLong(0);
+                    String acc = c.getString(1), name = c.getString(2), asset = c.getString(3);
+                    String box = c.getString(4), row = c.getString(5), col = c.getString(6);
+                    String st = c.getString(7), nPhone = c.getString(8), nRemark = c.getString(9);
+                    String stLabel = "ok".equals(st) ? "已核实" : "issue".equals(st) ? "待消缺" : "待办";
+                    String pos = (!row.isEmpty() || !col.isEmpty()) ? (row + "行" + col + "列") : "";
+                    String locStr = "";
+                    if (!box.isEmpty()) {
+                        JSONObject loc = getBoxLocation(box);
+                        if (loc != null) {
+                            String lbl = loc.optString("label", "");
+                            locStr = String.format(Locale.ROOT, "%.5f,%.5f", loc.optDouble("lat"), loc.optDouble("lng"))
+                                    + (lbl.isEmpty() ? "" : " " + lbl);
+                        }
+                    }
+                    int recPhotos = 0;
+                    JSONArray phs = listRecordPhotos(target, recId);
+                    for (int i = 0; i < phs.length(); i++) {
+                        String fn = phs.getJSONObject(i).optString("fileName", "");
+                        File f = new File(photoDir, fn);
+                        if (!f.isFile()) continue;
+                        recPhotos++; photoCount++;
+                        String safeName = (acc + "_" + name + "_" + recPhotos + ".jpg").replaceAll("[\\\\/:*?\"<>|\\s]", "_");
+                        zos.putNextEntry(new java.util.zip.ZipEntry("photos/" + safeName));
+                        try (java.io.FileInputStream fis = new java.io.FileInputStream(f)) {
+                            byte[] buf = new byte[8192]; int n;
+                            while ((n = fis.read(buf)) != -1) zos.write(buf, 0, n);
+                        }
+                        zos.closeEntry();
+                    }
+                    csv.append(rowCount).append(',')
+                            .append(csvEsc(acc)).append(',').append(csvEsc(name)).append(',')
+                            .append(csvEsc(asset)).append(',').append(csvEsc(box)).append(',')
+                            .append(csvEsc(pos)).append(',').append(csvEsc(stLabel)).append(',')
+                            .append(csvEsc(nPhone)).append(',').append(csvEsc(nRemark)).append(',')
+                            .append(csvEsc(locStr)).append(',').append(recPhotos).append("\r\n");
+                }
+            }
+            if (rowCount == 0) throw new IOException("今日任务清单为空，请先添加任务后再导出交差包。");
+            zos.putNextEntry(new java.util.zip.ZipEntry("今日巡检汇总表.csv"));
+            zos.write(csv.toString().getBytes(StandardCharsets.UTF_8));
+            zos.closeEntry();
+            zos.finish();
+        }
+        return new JSONObject().put("rows", rowCount).put("photos", photoCount);
+    }
+
+    private static String csvEsc(String v) {
+        if (v == null) return "";
+        if (v.contains(",") || v.contains("\"") || v.contains("\n") || v.contains("\r")) {
+            return "\"" + v.replace("\"", "\"\"") + "\"";
+        }
+        return v;
+    }
+
+    public void deleteBoxLocation(String boxAsset) {
+        requireReady();
+        if (boxAsset == null || boxAsset.trim().isEmpty()) return;
+        db.delete("box_locations", "boxAsset=? COLLATE NOCASE", new String[]{boxAsset.trim()});
+    }
+
+    // --- Field evidence photos ---
+    public JSONObject addRecordPhoto(String databaseId, long recordId, String fileName, String caption)
+            throws JSONException {
+        requireReady();
+        String target = (databaseId == null || databaseId.isEmpty()) ? activeId : databaseId;
+        long now = System.currentTimeMillis();
+        long photoId;
+        try (SQLiteStatement st = db.compileStatement(
+                "INSERT INTO record_photos(dataset_id,record_id,file_name,caption,createdAt) VALUES(?,?,?,?,?)")) {
+            st.bindString(1, target);
+            st.bindLong(2, recordId);
+            st.bindString(3, fileName);
+            st.bindString(4, caption == null ? "" : caption.trim());
+            st.bindLong(5, now);
+            photoId = st.executeInsert();
+        }
+        return new JSONObject().put("id", photoId).put("fileName", fileName)
+                .put("caption", caption == null ? "" : caption.trim()).put("createdAt", now);
+    }
+
+    public JSONArray listRecordPhotos(String databaseId, long recordId) throws JSONException {
+        requireReady();
+        String target = (databaseId == null || databaseId.isEmpty()) ? activeId : databaseId;
+        JSONArray arr = new JSONArray();
+        try (Cursor c = db.rawQuery(
+                "SELECT id,file_name,caption,createdAt FROM record_photos WHERE dataset_id=? AND record_id=? ORDER BY createdAt DESC,id DESC",
+                new String[]{target, String.valueOf(recordId)})) {
+            while (c.moveToNext()) {
+                arr.put(new JSONObject()
+                        .put("id", c.getLong(0))
+                        .put("fileName", c.getString(1))
+                        .put("caption", c.getString(2))
+                        .put("createdAt", c.getLong(3)));
+            }
+        }
+        return arr;
+    }
+
+    public String deleteRecordPhoto(String databaseId, long photoId) {
+        requireReady();
+        String target = (databaseId == null || databaseId.isEmpty()) ? activeId : databaseId;
+        String fileName = "";
+        try (Cursor c = db.rawQuery(
+                "SELECT file_name FROM record_photos WHERE dataset_id=? AND id=?",
+                new String[]{target, String.valueOf(photoId)})) {
+            if (c.moveToFirst()) fileName = c.getString(0);
+        }
+        db.delete("record_photos", "dataset_id=? AND id=?", new String[]{target, String.valueOf(photoId)});
+        return fileName;
+    }
+
+    // --- Daily task checklist ---
+    public JSONObject toggleTaskItem(String databaseId, long recordId) throws JSONException {
+        requireReady();
+        String target = (databaseId == null || databaseId.isEmpty()) ? activeId : databaseId;
+        boolean exists = count("SELECT COUNT(*) FROM task_items WHERE dataset_id=? AND record_id=?",
+                new String[]{target, String.valueOf(recordId)}) > 0;
+        if (exists) {
+            db.delete("task_items", "dataset_id=? AND record_id=?", new String[]{target, String.valueOf(recordId)});
+        } else {
+            ContentValues cv = new ContentValues();
+            cv.put("dataset_id", target);
+            cv.put("record_id", recordId);
+            cv.put("sort_order", (int) count("SELECT COUNT(*) FROM task_items WHERE dataset_id=?", new String[]{target}));
+            cv.put("addedAt", System.currentTimeMillis());
+            db.insertWithOnConflict("task_items", null, cv, SQLiteDatabase.CONFLICT_REPLACE);
+        }
+        long total = count("SELECT COUNT(*) FROM task_items WHERE dataset_id=?", new String[]{target});
+        return new JSONObject().put("inTask", !exists).put("totalTasks", total);
+    }
+
+    /** Extracts account, meter asset, or 4-8 digit tail codes from clean lists OR pasted WeChat paragraphs. */
+    public static List<String> extractTaskTokens(String rawText) {
+        Set<String> seen = new LinkedHashSet<>();
+        if (rawText == null || rawText.trim().isEmpty()) return new ArrayList<>();
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("[A-Za-z0-9]{4,26}").matcher(rawText);
+        while (m.find()) {
+            String tok = m.group().trim();
+            if (!tok.isEmpty()) seen.add(tok);
+        }
+        return new ArrayList<>(seen);
+    }
+
+    public JSONObject importTaskList(String databaseId, String rawText) throws JSONException {
+        requireReady();
+        String target = (databaseId == null || databaseId.isEmpty()) ? activeId : databaseId;
+        int added = 0, alreadyIn = 0, unmatched = 0;
+        long now = System.currentTimeMillis();
+        int order = (int) count("SELECT COUNT(*) FROM task_items WHERE dataset_id=?", new String[]{target});
+        List<String> seen = extractTaskTokens(rawText);
+        db.beginTransaction();
+        try {
+            for (String tok : seen) {
+                Long recId = null;
+                try (Cursor c = db.rawQuery(
+                        "SELECT id FROM records WHERE dataset_id=? AND (account=? COLLATE NOCASE OR asset=? COLLATE NOCASE) LIMIT 1",
+                        new String[]{target, tok, tok})) {
+                    if (c.moveToFirst()) recId = c.getLong(0);
+                }
+                if (recId == null && tok.length() >= 4 && tok.length() <= 8) {
+                    try (Cursor c = db.rawQuery(
+                            "SELECT id FROM records WHERE dataset_id=? AND asset LIKE ? LIMIT 1",
+                            new String[]{target, "%" + tok})) {
+                        if (c.moveToFirst()) recId = c.getLong(0);
+                    }
+                }
+                if (recId == null) {
+                    unmatched++;
+                    continue;
+                }
+                if (count("SELECT COUNT(*) FROM task_items WHERE dataset_id=? AND record_id=?",
+                        new String[]{target, String.valueOf(recId)}) > 0) {
+                    alreadyIn++;
+                    continue;
+                }
+                ContentValues cv = new ContentValues();
+                cv.put("dataset_id", target);
+                cv.put("record_id", recId);
+                cv.put("sort_order", order++);
+                cv.put("addedAt", now);
+                db.insertWithOnConflict("task_items", null, cv, SQLiteDatabase.CONFLICT_REPLACE);
+                added++;
+            }
+            db.setTransactionSuccessful();
+        } finally {
+            db.endTransaction();
+        }
+        return new JSONObject().put("added", added).put("alreadyIn", alreadyIn).put("unmatched", unmatched)
+                .put("totalTasks", count("SELECT COUNT(*) FROM task_items WHERE dataset_id=?", new String[]{target}));
+    }
+
+    public JSONObject listTasks(String databaseId, String filter) throws JSONException {
+        requireReady();
+        String target = (databaseId == null || databaseId.isEmpty()) ? activeId : databaseId;
+        String f = filter == null ? "all" : filter.trim().toLowerCase(Locale.ROOT);
+        int total = 0, okCount = 0, issueCount = 0;
+        JSONArray items = new JSONArray();
+        try (Cursor c = db.rawQuery(
+                "SELECT r.id,r.account,r.name,r.asset,r.area,r.phone,r.boxAsset,r.boxRow,r.boxColumn,"
+                        + "COALESCE(n.remark,''),COALESCE(n.phone,''),COALESCE(n.status,'') "
+                        + "FROM task_items t JOIN records r ON r.dataset_id=t.dataset_id AND r.id=t.record_id "
+                        + "LEFT JOIN notes n ON n.dataset_id=r.dataset_id AND n.record_id=r.id "
+                        + "WHERE t.dataset_id=? ORDER BY t.sort_order ASC,t.addedAt ASC",
+                new String[]{target})) {
+            while (c.moveToNext()) {
+                total++;
+                String st = c.getString(11);
+                if ("ok".equals(st)) okCount++;
+                else if ("issue".equals(st)) issueCount++;
+                boolean keep = "all".equals(f)
+                        || ("todo".equals(f) && st.isEmpty())
+                        || ("ok".equals(f) && "ok".equals(st))
+                        || ("issue".equals(f) && "issue".equals(st));
+                if (keep) items.put(summaryWithNotes(c, target));
+            }
+        }
+        return new JSONObject()
+                .put("items", items)
+                .put("total", total)
+                .put("doneCount", okCount + issueCount)
+                .put("okCount", okCount)
+                .put("issueCount", issueCount);
+    }
+
+    public void clearTasks(String databaseId, boolean onlyDone) {
+        requireReady();
+        String target = (databaseId == null || databaseId.isEmpty()) ? activeId : databaseId;
+        if (onlyDone) {
+            db.execSQL("DELETE FROM task_items WHERE dataset_id=? AND record_id IN "
+                    + "(SELECT record_id FROM notes WHERE dataset_id=? AND COALESCE(status,'')<>'')",
+                    new String[]{target, target});
+        } else {
+            db.delete("task_items", "dataset_id=?", new String[]{target});
+        }
     }
 
     private JSONObject scanSearch(String datasetId, String query, int limit, int offset) throws JSONException {
@@ -1979,6 +2348,13 @@ public final class DataStore {
             String box = cursor.getString(6);
             result.put("boxMeterCount", box == null || box.isEmpty() ? 0 :
                     count("SELECT COUNT(*) FROM records WHERE dataset_id=? AND boxAsset=? COLLATE NOCASE", new String[]{activeId, box}));
+            if (box != null && !box.isEmpty()) {
+                JSONObject loc = getBoxLocation(box);
+                if (loc != null) result.put("boxLocation", loc);
+            }
+            result.put("inTask", count("SELECT COUNT(*) FROM task_items WHERE dataset_id=? AND record_id=?",
+                    new String[]{activeId, String.valueOf(id)}) > 0);
+            result.put("photos", listRecordPhotos(activeId, id));
             JSONArray headers;
             try (Cursor dataset = db.rawQuery("SELECT headers FROM datasets WHERE id=?", new String[]{activeId})) {
                 if (!dataset.moveToFirst()) return null;

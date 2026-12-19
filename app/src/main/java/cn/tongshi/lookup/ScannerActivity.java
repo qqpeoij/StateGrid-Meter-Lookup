@@ -751,6 +751,7 @@ public final class ScannerActivity extends Activity implements SurfaceHolder.Cal
     private void notifyDuplicateFeedback() {
         if (beepEnabled) ScanSoundPlayer.playDuplicate(this, soundLoud);
         if (vibrateEnabled) ScanSoundPlayer.vibrateDuplicate(this);
+        ScanSpeech.speak(this, "已扫过");
         if (finder != null) finder.flashScanSuccess(true);
     }
 

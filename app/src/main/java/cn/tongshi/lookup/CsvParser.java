@@ -48,10 +48,10 @@ public final class CsvParser {
         public TableMeta(List<String> headers, String encoding) throws IOException {
             this.headers = headers;
             this.encoding = encoding;
-            accountColumn = findColumn(headers, "custno", "户号", "用户编号", "客户编号", "客户号", "用户号", "电力户号");
-            nameColumn = findColumn(headers, "户名", "custname", "用户名称", "客户名称", "用户名", "客户姓名", "用户姓名");
-            assetColumn = findColumn(headers, "资产号", "资产编号", "电表资产号", "表计资产号", "电能表资产号", "assetno", "assetnumber", "资产编码");
-            areaColumn = findColumn(headers, "台区", "台区名称", "tgname", "台区名", "供电台区");
+            accountColumn = findColumn(headers, mergeAliases("account", "custno", "户号", "用户编号", "客户编号", "客户号", "用户号", "电力户号"));
+            nameColumn = findColumn(headers, mergeAliases("name", "户名", "custname", "用户名称", "客户名称", "用户名", "客户姓名", "用户姓名"));
+            assetColumn = findColumn(headers, mergeAliases("asset", "资产号", "资产编号", "电表资产号", "表计资产号", "电能表资产号", "assetno", "assetnumber", "资产编码"));
+            areaColumn = findColumn(headers, mergeAliases("area", "台区", "台区名称", "tgname", "台区名", "供电台区"));
             areaCodeColumn = findAreaCodeColumn(headers);
             standardAreaColumn = findStandardAreaColumn(headers);
             addressColumn = findAddressColumn(headers);
@@ -483,39 +483,86 @@ public final class CsvParser {
         return tab > comma && tab >= semi ? '\t' : semi > comma ? ';' : ',';
     }
 
+    private static volatile Map<String, String[]> remoteAliases = new HashMap<>();
+
+    /** Apply optional column header aliases pushed via update.json (zero APK update needed). */
+    public static void applyRemoteAliases(String jsonText) {
+        if (jsonText == null || jsonText.trim().isEmpty()) {
+            remoteAliases = new HashMap<>();
+            return;
+        }
+        try {
+            org.json.JSONObject obj = new org.json.JSONObject(jsonText);
+            Map<String, String[]> next = new HashMap<>();
+            java.util.Iterator<String> keys = obj.keys();
+            while (keys.hasNext()) {
+                String k = keys.next();
+                org.json.JSONArray arr = obj.optJSONArray(k);
+                if (arr == null || arr.length() == 0) continue;
+                List<String> list = new ArrayList<>();
+                for (int i = 0; i < arr.length(); i++) {
+                    String v = normalizeHeaderToken(arr.optString(i, ""));
+                    if (!v.isEmpty()) list.add(v);
+                }
+                if (!list.isEmpty()) next.put(k, list.toArray(new String[0]));
+            }
+            remoteAliases = next;
+        } catch (Throwable ignored) {
+            // Keep existing aliases if remote JSON is malformed
+        }
+    }
+
+    public static void clearRemoteAliases() {
+        remoteAliases = new HashMap<>();
+    }
+
+    private static String[] mergeAliases(String field, String... builtIn) {
+        String[] extra = remoteAliases.get(field);
+        if (extra == null || extra.length == 0) return builtIn;
+        String[] out = new String[builtIn.length + extra.length];
+        System.arraycopy(builtIn, 0, out, 0, builtIn.length);
+        System.arraycopy(extra, 0, out, builtIn.length, extra.length);
+        return out;
+    }
+
+    private static String normalizeHeaderToken(String raw) {
+        if (raw == null) return "";
+        return raw.replace("\uFEFF", "").replace(" ", "").replace("\u3000", "").replace("_", "").trim().toLowerCase(Locale.ROOT);
+    }
+
     static int findAreaCodeColumn(List<String> headers) {
-        return findColumn(headers, "台区编号", "台区号", "台区代码", "台区编码", "tgno", "tgid", "areacode", "areano");
+        return findColumn(headers, mergeAliases("areaCode", "台区编号", "台区号", "台区代码", "台区编码", "tgno", "tgid", "areacode", "areano"));
     }
 
     static int findStandardAreaColumn(List<String> headers) {
-        return findColumn(headers, "标准台区名称", "标准台区", "台区全称");
+        return findColumn(headers, mergeAliases("standardArea", "标准台区名称", "标准台区", "台区全称"));
     }
 
     static int findAddressColumn(List<String> headers) {
-        return findColumn(headers, "地址", "用电地址", "用户地址", "供电地址", "安装地址", "详细地址", "addr", "address", "ecaddr");
+        return findColumn(headers, mergeAliases("address", "地址", "用电地址", "用户地址", "供电地址", "安装地址", "详细地址", "addr", "address", "ecaddr"));
     }
 
     static int findPhoneColumn(List<String> headers) {
-        return findColumn(headers, "手机号码", "手机号", "联系电话", "电话号码", "手机", "电话", "联系方式", "mobile", "phone", "tel");
+        return findColumn(headers, mergeAliases("phone", "手机号码", "手机号", "联系电话", "电话号码", "手机", "电话", "联系方式", "mobile", "phone", "tel"));
     }
 
     static int findBoxAssetColumn(List<String> headers) {
-        return findColumn(headers, "表箱资产号", "表箱资产编号", "表箱编号", "表箱号", "boxasset", "boxassetno", "boxassetnumber", "meterboxassetno");
+        return findColumn(headers, mergeAliases("boxAsset", "表箱资产号", "表箱资产编号", "表箱编号", "表箱号", "boxasset", "boxassetno", "boxassetnumber", "meterboxassetno"));
     }
 
     static int findBoxRowColumn(List<String> headers) {
-        return findColumn(headers, "行", "行号", "箱内行", "箱内行号", "表箱行", "表箱行号", "boxrow", "boxrowno");
+        return findColumn(headers, mergeAliases("boxRow", "行", "行号", "箱内行", "箱内行号", "表箱行", "表箱行号", "boxrow", "boxrowno"));
     }
 
     static int findBoxColumnColumn(List<String> headers) {
-        return findColumn(headers, "列", "列号", "箱内列", "箱内列号", "表箱列", "表箱列号", "boxcolumn", "boxcolumnno");
+        return findColumn(headers, mergeAliases("boxColumn", "列", "列号", "箱内列", "箱内列号", "表箱列", "表箱列号", "boxcolumn", "boxcolumnno"));
     }
 
     static boolean isScientificIdentifier(String value) { return SCIENTIFIC.matcher(value).matches(); }
 
     static int findColumn(List<String> headers, String... aliases) {
         for (int i = 0; i < headers.size(); i++) {
-            String normalized = headers.get(i).replace("\uFEFF", "").replace(" ", "").replace("\u3000", "").replace("_", "").trim().toLowerCase(Locale.ROOT);
+            String normalized = normalizeHeaderToken(headers.get(i));
             for (String alias : aliases) if (normalized.equals(alias)) return i;
         }
         return -1;
