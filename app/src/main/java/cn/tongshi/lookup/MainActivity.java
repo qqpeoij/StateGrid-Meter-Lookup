@@ -23,7 +23,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /** The only web origin is an intercepted, bundled local page. No network permission. */
 public class MainActivity extends Activity {
     private static final String PAGE="https://tongshi.local/index.html";
-    private static final int IMPORT=41, SCAN=42, SAVE_IMAGE=43, EXPORT=44;
+    private static final int IMPORT=41, SCAN=42, SAVE_IMAGE=43, EXPORT=44, EXPORT_NOTES=45, IMPORT_NOTES=46, EXPORT_DIFF=47;
+    private static final String ACTION_QUICK_SCAN="cn.tongshi.lookup.ACTION_QUICK_SCAN";
+    private static final String ACTION_QUICK_BATCH_SCAN="cn.tongshi.lookup.ACTION_QUICK_BATCH_SCAN";
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private final AtomicBoolean importing=new AtomicBoolean(false);
     private volatile boolean destroyed;
@@ -34,12 +36,12 @@ public class MainActivity extends Activity {
     private final AtomicBoolean savingImage=new AtomicBoolean(false);
     private final AtomicBoolean exporting=new AtomicBoolean(false);
     private final AtomicBoolean launchingScan=new AtomicBoolean(false);
-    private String exportDatabaseId,exportName,exportQuery,exportMode,exportFiltersJson,exportBatchBarcodesJson;
-    private boolean exportFiltered,exportAllFields,exportBatch;
+    private String exportDatabaseId,exportName,exportQuery,exportMode,exportFiltersJson,exportBatchBarcodesJson,exportDiffOldId;
+    private boolean exportFiltered,exportAllFields,exportBatch,currentDarkTheme;
     private String pendingScan;
     private ArrayList<String> pendingBatchBarcodes;
     private AppOpenTracker openings=new AppOpenTracker(0);
-    private boolean pageFinished,homeRequested,dialReturnPending;
+    private boolean pageFinished,homeRequested,dialReturnPending,updateCheckedThisRun;
     private long openingSequence;
     private float rawSystemFontScale=1.0f;
 
@@ -85,10 +87,14 @@ public class MainActivity extends Activity {
             @Override public WebResourceResponse shouldInterceptRequest(WebView view,WebResourceRequest request){
                 String url=request.getUrl().toString();
                 String asset=PAGE.equals(url)?"index.html":
+                    ("https://tongshi.local/app.css".equals(url)?"app.css":
+                    ("https://tongshi.local/app.js".equals(url)?"app.js":
                     ("https://tongshi.local/sponsor-wechat.jpg".equals(url)?"sponsor-wechat.jpg":
-                    ("https://tongshi.local/sponsor-alipay.jpg".equals(url)?"sponsor-alipay.jpg":null));
+                    ("https://tongshi.local/sponsor-alipay.jpg".equals(url)?"sponsor-alipay.jpg":null))));
                 if(asset!=null){
-                    try {return new WebResourceResponse(asset.endsWith("jpg")?"image/jpeg":"text/html",asset.endsWith("jpg")?null:"UTF-8",getAssets().open(asset));}
+                    String mimeType=asset.endsWith(".jpg")?"image/jpeg":asset.endsWith(".css")?"text/css":asset.endsWith(".js")?"application/javascript":"text/html";
+                    String enc=asset.endsWith(".jpg")?null:"UTF-8";
+                    try {return new WebResourceResponse(mimeType,enc,getAssets().open(asset));}
                     catch(IOException e){return new WebResourceResponse("text/plain","UTF-8",new ByteArrayInputStream("Page missing".getBytes()));}
                 }
                 return new WebResourceResponse("text/plain","UTF-8",403,"Local only",null,new ByteArrayInputStream(new byte[0]));
@@ -101,14 +107,22 @@ public class MainActivity extends Activity {
         worker.execute(()->{try{store=new DataStore(getApplicationContext());store.ensureSeed();}catch(Exception|LinkageError e){seedError=message(e);}});
         web.loadUrl(PAGE);
         showNoticeDialog(false);
+        if(getPreferences(MODE_PRIVATE).getBoolean("notice_21_accepted",false)){
+            maybeAutoCheckUpdate();
+        }
         if(state==null)handleIncomingIntent(getIntent());
     }
     private void applyWindowAppearance(boolean dark){
+        currentDarkTheme=dark;
         int bg=dark?0xff0f1916:0xfff5f7f3;
         getWindow().setStatusBarColor(bg);
         getWindow().setNavigationBarColor(bg);
         getWindow().getDecorView().setSystemUiVisibility(dark?0:(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR));
         if(web!=null)web.setBackgroundColor(bg);
+    }
+    private AlertDialog.Builder dialogBuilder(){
+        int theme=currentDarkTheme?android.R.style.Theme_DeviceDefault_Dialog_Alert:android.R.style.Theme_DeviceDefault_Light_Dialog_Alert;
+        return new AlertDialog.Builder(this,theme);
     }
     private void applyAudioStreamControl(){
         setVolumeControlStream(AppSettings.isAlarmAudio(this)?AudioManager.STREAM_ALARM:AudioManager.STREAM_MUSIC);
@@ -151,6 +165,8 @@ public class MainActivity extends Activity {
         if(intent==null||destroyed)return;
         if((intent.getFlags()&Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY)!=0)return;
         String action=intent.getAction();
+        if(ACTION_QUICK_SCAN.equals(action)){launchScanner(false,null);return;}
+        if(ACTION_QUICK_BATCH_SCAN.equals(action)){launchScanner(true,null);return;}
         Uri parsed=null;
         if(Intent.ACTION_VIEW.equals(action))parsed=intent.getData();
         else if(Intent.ACTION_SEND.equals(action))parsed=intent.getParcelableExtra(Intent.EXTRA_STREAM);
@@ -169,7 +185,12 @@ public class MainActivity extends Activity {
             launchScanner(false,targetUri);
             return;
         }
-        new AlertDialog.Builder(this).setTitle("导入收到的表格")
+        boolean looksLikeJson=(mime!=null&&mime.toLowerCase(Locale.ROOT).contains("json"))||lowerName.endsWith(".json");
+        if(looksLikeJson){
+            promptImportNotesUri(targetUri,targetName);
+            return;
+        }
+        dialogBuilder().setTitle("导入收到的表格")
             .setMessage(targetName+"\n\n检测到从外部应用传入的表格文件，要立即导入为新的独立数据库吗？（已有资料和备注保留）")
             .setNegativeButton("暂不导入",null)
             .setPositiveButton("导入",(d,w)->prepareImport(targetUri,targetName)).show();
@@ -188,14 +209,84 @@ public class MainActivity extends Activity {
     private void showNoticeDialog(boolean forceShow){
         if(!forceShow&&getPreferences(MODE_PRIVATE).getBoolean("notice_21_accepted",false))return;
         String upgradeNote=getDatabasePath("tongshi-secure.db").exists()?"\n\n如旧版 2.0 中已有导入资料，请重新导入原 CSV。本版本不再读取旧版加密库，原文件保留。":"";
-        AlertDialog.Builder builder=new AlertDialog.Builder(this).setTitle("使用说明与免责声明")
-            .setMessage("本应用仅供个人使用。数据仅保存在本机，未进行加密。他人使用造成数据泄露与本人无关。开发不易，Token太贵。可截图收款码，扫码支持作者一波。有个人需求，可用收款码赞助留言。\n\n请妥善保管手机、源 CSV 和导出的文件。赞赏完全自愿，不影响任何功能。"+upgradeNote);
+        AlertDialog.Builder builder=dialogBuilder().setTitle("使用说明与模板提示")
+            .setMessage("1. 内置模板说明：当前默认加载的《数据导入模板（示例）》仅供体验与参考表头格式。请前往底部【数据】页点击“导出模板 CSV”，用 Excel / WPS 按模板列头填入自己的台账后重新导入，即可直接使用。\n\n2. 隐私与联网说明：台账、查询和扫码全程本机离线处理，绝不上传任何用户数据；联网权限仅用于启动时检查软件新版本并跳转蒲公英下载（可在设置中关闭）。\n\n3. 个人使用声明：本应用仅供个人使用，数据仅保存在本机未加密，请妥善保管手机、源表与导出文件。赞赏完全自愿，不影响任何功能。"+upgradeNote);
         if(forceShow){
             builder.setCancelable(true).setPositiveButton("关闭",null).show();
         }else{
             builder.setCancelable(false).setNegativeButton("退出",(d,w)->finish())
-                .setPositiveButton("我已了解",(d,w)->getPreferences(MODE_PRIVATE).edit().putBoolean("notice_21_accepted",true).apply()).show();
+                .setPositiveButton("我已了解",(d,w)->{
+                    getPreferences(MODE_PRIVATE).edit().putBoolean("notice_21_accepted",true).apply();
+                    maybeAutoCheckUpdate();
+                }).show();
         }
+    }
+    private int currentVersionCode(){
+        try{return getPackageManager().getPackageInfo(getPackageName(),0).versionCode;}
+        catch(Exception e){return 0;}
+    }
+    private String currentVersionName(){
+        try{String v=getPackageManager().getPackageInfo(getPackageName(),0).versionName;return v==null?"":v;}
+        catch(Exception e){return "";}
+    }
+    private void maybeAutoCheckUpdate(){
+        if(updateCheckedThisRun||!AppSettings.isAutoCheckUpdate(this))return;
+        updateCheckedThisRun=true;
+        checkForUpdates(false,null);
+    }
+    private void checkForUpdates(boolean manual,String callbackId){
+        final int curCode=currentVersionCode();
+        final String curName=currentVersionName();
+        UpdateChecker.checkAsync(curCode,new UpdateChecker.Callback(){
+            @Override public void onSuccess(UpdateChecker.UpdateInfo info){
+                runOnUiThread(()->{
+                    if(destroyed)return;
+                    if(info.hasUpdate&&(manual||info.versionCode!=AppSettings.skippedUpdateCode(MainActivity.this))){
+                        showUpdateDialog(info);
+                    }
+                    if(callbackId!=null){
+                        try{
+                            JSONObject data=new JSONObject()
+                                .put("status",info.hasUpdate?"available":"latest")
+                                .put("versionCode",info.versionCode)
+                                .put("versionName",info.versionName)
+                                .put("currentVersionName",curName)
+                                .put("downloadUrl",info.downloadUrl);
+                            send("updateChecked",callbackId,data,null);
+                        }catch(JSONException ignored){}
+                    }
+                });
+            }
+            @Override public void onError(String reason){
+                if(callbackId!=null&&!destroyed){
+                    runOnUiThread(()->{
+                        try{
+                            JSONObject data=new JSONObject().put("status","error").put("message",reason);
+                            send("updateChecked",callbackId,data,null);
+                        }catch(JSONException ignored){}
+                    });
+                }
+            }
+        });
+    }
+    private void showUpdateDialog(UpdateChecker.UpdateInfo info){
+        if(destroyed||isFinishing())return;
+        StringBuilder msg=new StringBuilder();
+        msg.append("当前版本：v").append(currentVersionName()).append("\n最新版本：v").append(info.versionName);
+        if(!info.releaseDate.isEmpty())msg.append("（").append(info.releaseDate).append("）");
+        if(!info.changelog.isEmpty())msg.append("\n\n更新内容：\n").append(info.changelog);
+        msg.append("\n\n点击“前往蒲公英下载”将在浏览器中打开国内高速下载页。");
+        dialogBuilder().setTitle("发现新版本 v"+info.versionName)
+            .setMessage(msg.toString())
+            .setPositiveButton("前往蒲公英下载",(d,w)->openExternalUrl(info.downloadUrl))
+            .setNeutralButton("忽略此版本",(d,w)->AppSettings.setSkippedUpdateCode(MainActivity.this,info.versionCode))
+            .setNegativeButton("稍后再说",null)
+            .show();
+    }
+    private void openExternalUrl(String url){
+        String safeUrl=UpdateChecker.sanitizeDownloadUrl(url);
+        try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(safeUrl)));}
+        catch(ActivityNotFoundException e){toast("未找到可用浏览器，请手动访问："+safeUrl);}
     }
     private interface Job {Object run() throws Exception;}
     private void task(String type,String id,Job job){
@@ -208,7 +299,7 @@ public class MainActivity extends Activity {
     }
     private String message(Throwable e){String s=e.getMessage();return s==null?"操作未完成，请重试":s;}
     private void requireDatabase(String expected) throws JSONException {
-        if(expected==null || expected.isEmpty() || !expected.equals(store.stats().optString("databaseId")))
+        if(expected==null || expected.isEmpty() || !expected.equals(store.activeDatabaseId()))
             throw new IllegalStateException("数据库已切换，请在当前数据库重新查询。");
     }
     private void send(String type,String id,Object data,String error){
@@ -239,6 +330,31 @@ public class MainActivity extends Activity {
         @JavascriptInterface public void getDetail(long recordId,String databaseId,String id){task("detail",id,()->{requireDatabase(databaseId);return store.detail(recordId);});}
         @JavascriptInterface public void saveRecordNote(long recordId,String phone,String remark,String databaseId,String id){
             task("noteSaved",id,()->{requireDatabase(databaseId);return store.saveRecordNote(recordId,phone,remark);});
+        }
+        @JavascriptInterface public void saveRecordNoteWithStatus(long recordId,String phone,String remark,String status,String databaseId,String id){
+            task("noteSaved",id,()->{requireDatabase(databaseId);return store.saveRecordNote(recordId,phone,remark,status);});
+        }
+        @JavascriptInterface public void searchOtherDatabases(String query,String mode,String databaseId,String id){
+            task("otherDbMatches",id,()->{requireDatabase(databaseId);return store.searchOtherDatabases(query,mode);});
+        }
+        @JavascriptInterface public void compareDatabases(String oldDbId,String newDbId,String id){
+            task("diffResult",id,()->store.compareDatabases(oldDbId,newDbId));
+        }
+        @JavascriptInterface public void exportDiffCsv(String oldDbId,String newDbId){
+            requestExportDiff(oldDbId,newDbId);
+        }
+        @JavascriptInterface public void exportNoteBackup(String databaseId){
+            requestExportNotes(databaseId);
+        }
+        @JavascriptInterface public void importNoteBackup(String databaseId){
+            runOnUiThread(()->{
+                if(destroyed)return;
+                exportDatabaseId=databaseId;
+                Intent pick=new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
+                pick.putExtra(Intent.EXTRA_MIME_TYPES,new String[]{"application/json","text/plain","application/octet-stream"});
+                openings.beginTool();
+                try{startActivityForResult(pick,IMPORT_NOTES);}catch(ActivityNotFoundException|SecurityException e){openings.launchFailed();toast("请先启用系统文件管理器");}
+            });
         }
         @JavascriptInterface public void migrateNotes(String sourceDbId,String targetDbId,String id){
             task("notesMigrated",id,()->store.migrateNotesFromDatabase(sourceDbId,targetDbId));
@@ -310,6 +426,8 @@ public class MainActivity extends Activity {
             });
         }
         @JavascriptInterface public void clearImportCache(String id){task("cacheCleared",id,()->store.clearImportCache());}
+        @JavascriptInterface public void checkUpdate(String id){checkForUpdates(true,id);}
+        @JavascriptInterface public void openPgyerPage(){runOnUiThread(()->openExternalUrl(UpdateChecker.DEFAULT_DOWNLOAD_URL));}
         @JavascriptInterface public void showNotice(){runOnUiThread(()->showNoticeDialog(true));}
         @JavascriptInterface public void consumeScan(){runOnUiThread(()->{
             if(destroyed||homeRequested)return;
@@ -355,7 +473,45 @@ public class MainActivity extends Activity {
     }
     @Override protected void onActivityResult(int request,int result,Intent data){
         super.onActivityResult(request,result,data);
-        if(request==SCAN||request==IMPORT||request==EXPORT)openings.toolReturned();
+        if(request==SCAN||request==IMPORT||request==EXPORT||request==EXPORT_NOTES||request==IMPORT_NOTES||request==EXPORT_DIFF)openings.toolReturned();
+        if(request==EXPORT_NOTES){
+            final String databaseId=exportDatabaseId,name=exportName;
+            exportDatabaseId=null;exportName=null;
+            if(result!=RESULT_OK||data==null||data.getData()==null){exporting.set(false);send("export","",null,"已取消导出");return;}
+            final Uri uri=data.getData();
+            worker.execute(()->{
+                try{
+                    try(OutputStream output=getContentResolver().openOutputStream(uri,"wt")){
+                        if(output==null)throw new IOException("无法写入所选文件");
+                        store.exportNoteBackup(databaseId,output);
+                    }
+                    send("export","",new JSONObject().put("name",name).put("message","备注备份包已导出"),null);
+                }catch(Exception e){send("export","",null,"导出未完成："+message(e));}
+                finally{exporting.set(false);}
+            });return;
+        }
+        if(request==EXPORT_DIFF){
+            final String oldId=exportDiffOldId,newId=exportDatabaseId,name=exportName;
+            exportDiffOldId=null;exportDatabaseId=null;exportName=null;
+            if(result!=RESULT_OK||data==null||data.getData()==null){exporting.set(false);send("export","",null,"已取消导出");return;}
+            final Uri uri=data.getData();
+            worker.execute(()->{
+                try{
+                    try(OutputStream output=getContentResolver().openOutputStream(uri,"wt")){
+                        if(output==null)throw new IOException("无法写入所选文件");
+                        store.exportDiffCsv(oldId,newId,output);
+                    }
+                    send("export","",new JSONObject().put("name",name).put("message","差异对比 CSV 已导出"),null);
+                }catch(Exception e){send("export","",null,"导出未完成："+message(e));}
+                finally{exporting.set(false);}
+            });return;
+        }
+        if(request==IMPORT_NOTES){
+            if(result==RESULT_OK&&data!=null&&data.getData()!=null){
+                promptImportNotesUri(data.getData(),resolveDisplayName(data.getData()));
+            }
+            return;
+        }
         if(request==EXPORT){
             final String databaseId=exportDatabaseId,name=exportName,q=exportQuery,mode=exportMode,filters=exportFiltersJson,batchJson=exportBatchBarcodesJson;
             final boolean filtered=exportFiltered,allFields=exportAllFields,batch=exportBatch;
@@ -400,7 +556,7 @@ public class MainActivity extends Activity {
         if(request==IMPORT && data.getData()!=null){
             final Uri uri=data.getData();
             final String fileName=resolveDisplayName(uri);
-            new AlertDialog.Builder(this).setTitle("新增独立数据库")
+            dialogBuilder().setTitle("新增独立数据库")
                 .setMessage(fileName+"\n\n导入成功后切换到新数据库（支持 CSV / .xlsx Excel）。之前导入的数据库、备注和查询记录会保留。")
                 .setNegativeButton("取消",null).setPositiveButton("导入",(d,w)->prepareImport(uri,fileName)).show();
         }
@@ -442,7 +598,7 @@ public class MainActivity extends Activity {
                 final String name=store.getDatabaseName(databaseId);
                 runOnUiThread(()->{
                     if(destroyed)return;
-                    new AlertDialog.Builder(this).setTitle("删除数据库？")
+                    dialogBuilder().setTitle("删除数据库？")
                         .setMessage("将删除“"+name+"”及其备注、最近查询记录。其他数据库和手机中的原文件不受影响。删除后需重新导入才能恢复。")
                         .setNegativeButton("取消",(dialog,which)->send("deleteDatabase",id,null,"已取消删除"))
                         .setPositiveButton("删除",(dialog,which)->task("deleteDatabase",id,()->store.deleteDatabase(databaseId)))
@@ -478,6 +634,75 @@ public class MainActivity extends Activity {
                     }
                 });
             }catch(Exception e){exporting.set(false);send("export","",null,message(e));}
+        });
+    }
+    private void requestExportNotes(String databaseId){
+        if(destroyed||!exporting.compareAndSet(false,true))return;
+        worker.execute(()->{
+            try{
+                if(store==null)throw new IllegalStateException("数据库尚未打开，请重试");
+                final String name=store.getDatabaseName(databaseId);
+                runOnUiThread(()->{
+                    if(destroyed){exporting.set(false);return;}
+                    exportDatabaseId=databaseId;
+                    exportName=name+"-备注备份";
+                    Intent pick=new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/json");
+                    pick.putExtra(Intent.EXTRA_TITLE,exportName.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]","_")+".json");
+                    openings.beginTool();
+                    try{startActivityForResult(pick,EXPORT_NOTES);}catch(ActivityNotFoundException|SecurityException e){
+                        openings.launchFailed();
+                        exporting.set(false);exportDatabaseId=null;exportName=null;
+                        send("export","",null,"请先启用系统文件管理器");
+                    }
+                });
+            }catch(Exception e){exporting.set(false);send("export","",null,message(e));}
+        });
+    }
+    private void requestExportDiff(String oldDbId,String newDbId){
+        if(destroyed||!exporting.compareAndSet(false,true))return;
+        worker.execute(()->{
+            try{
+                if(store==null)throw new IllegalStateException("数据库尚未打开，请重试");
+                final String oldName=store.getDatabaseName(oldDbId);
+                final String newName=store.getDatabaseName(newDbId);
+                runOnUiThread(()->{
+                    if(destroyed){exporting.set(false);return;}
+                    exportDiffOldId=oldDbId;
+                    exportDatabaseId=newDbId;
+                    exportName=oldName+"-对比-"+newName;
+                    Intent pick=new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("text/csv");
+                    pick.putExtra(Intent.EXTRA_TITLE,exportName.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]","_")+".csv");
+                    openings.beginTool();
+                    try{startActivityForResult(pick,EXPORT_DIFF);}catch(ActivityNotFoundException|SecurityException e){
+                        openings.launchFailed();
+                        exporting.set(false);exportDiffOldId=null;exportDatabaseId=null;exportName=null;
+                        send("export","",null,"请先启用系统文件管理器");
+                    }
+                });
+            }catch(Exception e){exporting.set(false);send("export","",null,message(e));}
+        });
+    }
+    private void promptImportNotesUri(Uri uri,String fileName){
+        if(destroyed||uri==null)return;
+        final String targetDbId=(exportDatabaseId!=null&&!exportDatabaseId.isEmpty())?exportDatabaseId:"";
+        exportDatabaseId=null;
+        dialogBuilder().setTitle("导入备注备份包")
+            .setMessage(fileName+"\n\n将按户号或电表资产号匹配当前数据库记录并导入备用电话、本地备注与巡检状态。")
+            .setNegativeButton("取消",null)
+            .setNeutralButton("仅补充空备注",(d,w)->runImportNotes(uri,targetDbId,false))
+            .setPositiveButton("覆盖已有备注",(d,w)->runImportNotes(uri,targetDbId,true))
+            .show();
+    }
+    private void runImportNotes(Uri uri,String targetDbId,boolean overwrite){
+        worker.execute(()->{
+            try{
+                if(store==null){store=new DataStore(getApplicationContext());store.ensureSeed();}
+                try(InputStream in=getContentResolver().openInputStream(uri)){
+                    if(in==null)throw new IOException("无法读取所选备份文件");
+                    JSONObject res=store.importNoteBackup(targetDbId,in,overwrite);
+                    send("notesBackupImported","",res,null);
+                }
+            }catch(Exception e){send("notesBackupImported","",null,"导入备注失败："+message(e));}
         });
     }
     @Override protected void onSaveInstanceState(Bundle state){
@@ -522,7 +747,7 @@ public class MainActivity extends Activity {
                             if(destroyed){deleteQuietly(sheetFile);importing.set(false);return;}
                             String[] labels=new String[choices.size()];
                             for(int i=0;i<choices.size();i++)labels[i]=(i+1)+". "+choices.get(i).name;
-                            new AlertDialog.Builder(MainActivity.this).setTitle("选择要导入的 Excel 工作表")
+                            dialogBuilder().setTitle("选择要导入的 Excel 工作表")
                                 .setItems(labels,(d,which)->finishXlsxSheetImport(sheetFile,fileName,choices.get(which).path))
                                 .setNegativeButton("取消",(d,w)->{deleteQuietly(sheetFile);importing.set(false);send("import","",new JSONObject(){{try{put("cancelled",true);}catch(JSONException ignored){}}},null);})
                                 .setOnCancelListener(d->{deleteQuietly(sheetFile);importing.set(false);send("import","",new JSONObject(){{try{put("cancelled",true);}catch(JSONException ignored){}}},null);})
@@ -600,14 +825,14 @@ public class MainActivity extends Activity {
     private void showLicenseList(){
         final String[] labels={"组件与来源","Apache 2.0","ZXing"};
         final String[] files={"THIRD-PARTY-NOTICES.txt","Apache-2.0.txt","ZXING-LICENSE.txt"};
-        new AlertDialog.Builder(this).setTitle("开源许可").setItems(labels,(d,which)->{
+        dialogBuilder().setTitle("开源许可").setItems(labels,(d,which)->{
             try(InputStream input=getAssets().open("licenses/"+files[which])){
                 ByteArrayOutputStream bytes=new ByteArrayOutputStream();byte[] buffer=new byte[8192];int n;
                 while((n=input.read(buffer))!=-1)bytes.write(buffer,0,n);
                 android.widget.TextView text=new android.widget.TextView(this);text.setText(new String(bytes.toByteArray(),java.nio.charset.StandardCharsets.UTF_8));
                 int pad=(int)(20*getResources().getDisplayMetrics().density);text.setPadding(pad,pad,pad,pad);text.setTextSize(13);text.setTextIsSelectable(true);
                 android.widget.ScrollView scroll=new android.widget.ScrollView(this);scroll.addView(text);
-                new AlertDialog.Builder(this).setTitle(labels[which]).setView(scroll).setPositiveButton("关闭",null).show();
+                dialogBuilder().setTitle(labels[which]).setView(scroll).setPositiveButton("关闭",null).show();
             }catch(IOException error){toast("许可文件暂时无法打开");}
         }).setNegativeButton("关闭",null).show();
     }

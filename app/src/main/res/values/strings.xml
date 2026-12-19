@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="shortcut_scan_short">立即扫码</string>
+    <string name="shortcut_scan_long">单次扫码查表</string>
+    <string name="shortcut_batch_short">连续扫码</string>
+    <string name="shortcut_batch_long">整箱连续核对扫码</string>
+</resources>

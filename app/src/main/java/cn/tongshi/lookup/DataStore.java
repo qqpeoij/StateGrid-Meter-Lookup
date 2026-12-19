@@ -35,6 +35,7 @@ import java.util.UUID;
 /** Local, offline database. All calls belong on the application's single data worker. */
 public final class DataStore {
     static final String DATABASE_NAME = "tongshi-local.db";
+    public static final String BUNDLED_TEMPLATE_NAME = "数据导入模板（示例）";
     private static final String BUNDLED_SEED_MARKER = "bundledSeed:testing-11-v1";
     private static final int ID_CHUNK = 400;
     private static final int MAX_ADVANCED_CONDITIONS = 20;
@@ -71,12 +72,25 @@ public final class DataStore {
             activeId = meta("activeDataset", "");
             if (!"1".equals(meta(BUNDLED_SEED_MARKER, ""))) {
                 try (InputStream input = context.getAssets().open("seed.csv")) {
-                    importCsvStream(input, "测试用户数据库11条", false, BUNDLED_SEED_MARKER, null);
+                    importCsvStream(input, BUNDLED_TEMPLATE_NAME, false, BUNDLED_SEED_MARKER, null);
                 }
-            } else if (count("SELECT COUNT(*) FROM datasets WHERE id=?", new String[]{activeId}) == 0) {
-                activeId = mostRecentDataset();
-                putMeta("activeDataset", activeId);
+                putMeta("bundledTemplateRenamed:v3", "1");
+            } else {
+                if (!"1".equals(meta("bundledTemplateRenamed:v3", ""))) {
+                    try (SQLiteStatement st = db.compileStatement(
+                            "UPDATE datasets SET name=?,source=? WHERE name='测试用户数据库11条' AND source='测试用户数据库11条'")) {
+                        st.bindString(1, BUNDLED_TEMPLATE_NAME);
+                        st.bindString(2, BUNDLED_TEMPLATE_NAME);
+                        st.executeUpdateDelete();
+                    }
+                    putMeta("bundledTemplateRenamed:v3", "1");
+                }
+                if (count("SELECT COUNT(*) FROM datasets WHERE id=?", new String[]{activeId}) == 0) {
+                    activeId = mostRecentDataset();
+                    putMeta("activeDataset", activeId);
+                }
             }
+            clearStaleImportCache(24L * 3600L * 1000L);
             ready = true;
         } catch (IOException | JSONException | RuntimeException error) {
             closeDatabase();
@@ -98,11 +112,12 @@ public final class DataStore {
         if (!directory.isDirectory() && !directory.mkdirs()) throw new IOException("无法创建应用数据库目录。");
         db = SQLiteDatabase.openDatabase(path.getPath(), null, SQLiteDatabase.CREATE_IF_NECESSARY,
                 database -> { throw new android.database.sqlite.SQLiteDatabaseCorruptException("数据库校验失败，原文件已保留。"); });
+        try (Cursor wal = db.rawQuery("PRAGMA journal_mode=WAL", null)) { wal.moveToFirst(); } catch (RuntimeException ignored) {}
         db.setForeignKeyConstraintsEnabled(true);
         db.beginTransaction();
         try {
             db.execSQL("CREATE TABLE IF NOT EXISTS datasets(id TEXT PRIMARY KEY,name TEXT NOT NULL,source TEXT NOT NULL,headers TEXT NOT NULL,encoding TEXT NOT NULL,createdAt INTEGER NOT NULL,isDemo INTEGER NOT NULL DEFAULT 0)");
-            db.execSQL("CREATE TABLE IF NOT EXISTS records(id INTEGER PRIMARY KEY AUTOINCREMENT,dataset_id TEXT NOT NULL REFERENCES datasets(id),account TEXT NOT NULL,name TEXT NOT NULL,asset TEXT NOT NULL,area TEXT NOT NULL,phone TEXT NOT NULL DEFAULT '',boxAsset TEXT NOT NULL DEFAULT '',boxRow TEXT NOT NULL DEFAULT '',boxColumn TEXT NOT NULL DEFAULT '',areaCode TEXT NOT NULL DEFAULT '',standardArea TEXT NOT NULL DEFAULT '',address TEXT NOT NULL DEFAULT '',raw TEXT NOT NULL)");
+            db.execSQL("CREATE TABLE IF NOT EXISTS records(id INTEGER PRIMARY KEY AUTOINCREMENT,dataset_id TEXT NOT NULL REFERENCES datasets(id),account TEXT NOT NULL,name TEXT NOT NULL,asset TEXT NOT NULL,area TEXT NOT NULL,phone TEXT NOT NULL DEFAULT '',boxAsset TEXT NOT NULL DEFAULT '',boxRow TEXT NOT NULL DEFAULT '',boxColumn TEXT NOT NULL DEFAULT '',areaCode TEXT NOT NULL DEFAULT '',standardArea TEXT NOT NULL DEFAULT '',address TEXT NOT NULL DEFAULT '',namePinyin TEXT NOT NULL DEFAULT '',areaPinyin TEXT NOT NULL DEFAULT '',raw TEXT NOT NULL)");
             db.execSQL("CREATE INDEX IF NOT EXISTS records_account ON records(dataset_id,account COLLATE NOCASE)");
             db.execSQL("CREATE INDEX IF NOT EXISTS records_name ON records(dataset_id,name COLLATE NOCASE)");
             db.execSQL("CREATE INDEX IF NOT EXISTS records_asset ON records(dataset_id,asset COLLATE NOCASE)");
@@ -110,10 +125,12 @@ public final class DataStore {
             db.execSQL("CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY,value TEXT NOT NULL)");
             db.execSQL("CREATE TABLE IF NOT EXISTS history(id INTEGER PRIMARY KEY AUTOINCREMENT,dataset_id TEXT NOT NULL REFERENCES datasets(id),query TEXT NOT NULL,mode TEXT NOT NULL,recordId INTEGER NOT NULL,name TEXT NOT NULL,account TEXT NOT NULL,area TEXT NOT NULL,time INTEGER NOT NULL)");
             db.execSQL("CREATE INDEX IF NOT EXISTS history_dataset_time ON history(dataset_id,time DESC,id DESC)");
-            db.execSQL("CREATE TABLE IF NOT EXISTS notes(dataset_id TEXT NOT NULL REFERENCES datasets(id),record_id INTEGER NOT NULL,phone TEXT NOT NULL DEFAULT '',remark TEXT NOT NULL DEFAULT '',updatedAt INTEGER NOT NULL,PRIMARY KEY(dataset_id,record_id))");
+            db.execSQL("CREATE TABLE IF NOT EXISTS notes(dataset_id TEXT NOT NULL REFERENCES datasets(id),record_id INTEGER NOT NULL,phone TEXT NOT NULL DEFAULT '',remark TEXT NOT NULL DEFAULT '',status TEXT NOT NULL DEFAULT '',updatedAt INTEGER NOT NULL,PRIMARY KEY(dataset_id,record_id))");
             upgradeBoxAssets();
             upgradeBoxPositions();
             upgradeLocationFields();
+            upgradePinyinFields();
+            upgradeNotesStatus();
             db.setVersion(4);
             db.setTransactionSuccessful();
         } finally { db.endTransaction(); }
@@ -269,6 +286,55 @@ public final class DataStore {
         db.execSQL("CREATE INDEX IF NOT EXISTS records_address ON records(dataset_id,address COLLATE NOCASE)");
     }
 
+    private void upgradePinyinFields() {
+        boolean hasNamePy = false, hasAreaPy = false;
+        try (Cursor columns = db.rawQuery("PRAGMA table_info(records)", null)) {
+            while (columns.moveToNext()) {
+                String col = columns.getString(1);
+                if ("namePinyin".equals(col)) hasNamePy = true;
+                if ("areaPinyin".equals(col)) hasAreaPy = true;
+            }
+        }
+        if (!hasNamePy) db.execSQL("ALTER TABLE records ADD COLUMN namePinyin TEXT NOT NULL DEFAULT ''");
+        if (!hasAreaPy) db.execSQL("ALTER TABLE records ADD COLUMN areaPinyin TEXT NOT NULL DEFAULT ''");
+        if (!hasNamePy || !hasAreaPy || !"1".equals(meta("pinyinBackfilled:v1", ""))) {
+            try (Cursor records = db.rawQuery("SELECT dataset_id,id,name,area,standardArea FROM records", null);
+                 SQLiteStatement st = db.compileStatement("UPDATE records SET namePinyin=?,areaPinyin=? WHERE dataset_id=? AND id=?")) {
+                while (records.moveToNext()) {
+                    String namePy = PinyinHelper.initials(records.getString(2));
+                    String areaText = records.getString(3).trim();
+                    if (areaText.isEmpty()) areaText = records.getString(4).trim();
+                    String areaPy = PinyinHelper.initials(areaText);
+                    if (namePy.isEmpty() && areaPy.isEmpty()) continue;
+                    st.clearBindings();
+                    st.bindString(1, namePy);
+                    st.bindString(2, areaPy);
+                    st.bindString(3, records.getString(0));
+                    st.bindLong(4, records.getLong(1));
+                    st.executeUpdateDelete();
+                }
+            }
+            putMeta("pinyinBackfilled:v1", "1");
+        }
+        db.execSQL("CREATE INDEX IF NOT EXISTS records_name_pinyin ON records(dataset_id,namePinyin)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS records_area_pinyin ON records(dataset_id,areaPinyin)");
+    }
+
+    private void upgradeNotesStatus() {
+        boolean hasStatus = false;
+        try (Cursor columns = db.rawQuery("PRAGMA table_info(notes)", null)) {
+            while (columns.moveToNext()) {
+                if ("status".equals(columns.getString(1))) hasStatus = true;
+            }
+        }
+        if (!hasStatus) db.execSQL("ALTER TABLE notes ADD COLUMN status TEXT NOT NULL DEFAULT ''");
+    }
+
+    public String activeDatabaseId() {
+        requireReady();
+        return activeId;
+    }
+
     public JSONObject stats() throws JSONException {
         requireReady();
         if (activeId.isEmpty()) return new JSONObject().put("databaseId", "").put("databaseName", "")
@@ -276,7 +342,7 @@ public final class DataStore {
                 .put("noteCount", 0).put("fields", new JSONArray());
         try (Cursor cursor = db.rawQuery("SELECT name,source,createdAt,isDemo FROM datasets WHERE id=?", new String[]{activeId})) {
             if (!cursor.moveToFirst()) throw new IllegalStateException("当前数据库不存在，请重新选择数据库。");
-            long noteCount = count("SELECT COUNT(*) FROM notes WHERE dataset_id=? AND (remark<>'' OR phone<>'')", new String[]{activeId});
+            long noteCount = count("SELECT COUNT(*) FROM notes WHERE dataset_id=? AND (remark<>'' OR phone<>'' OR COALESCE(status,'')<>'')", new String[]{activeId});
             return new JSONObject().put("databaseId", activeId).put("databaseName", cursor.getString(0))
                     .put("count", count("SELECT COUNT(*) FROM records WHERE dataset_id=?", new String[]{activeId}))
                     .put("noteCount", noteCount)
@@ -309,7 +375,7 @@ public final class DataStore {
     public JSONArray listDatabases() throws JSONException {
         requireReady();
         JSONArray result = new JSONArray();
-        try (Cursor cursor = db.rawQuery("SELECT d.id,d.name,d.source,d.createdAt,d.isDemo,(SELECT COUNT(*) FROM records r WHERE r.dataset_id=d.id),(SELECT COUNT(*) FROM notes n WHERE n.dataset_id=d.id AND (n.remark<>'' OR n.phone<>'')) FROM datasets d ORDER BY d.createdAt DESC,d.rowid DESC", null)) {
+        try (Cursor cursor = db.rawQuery("SELECT d.id,d.name,d.source,d.createdAt,d.isDemo,(SELECT COUNT(*) FROM records r WHERE r.dataset_id=d.id),(SELECT COUNT(*) FROM notes n WHERE n.dataset_id=d.id AND (n.remark<>'' OR n.phone<>'' OR COALESCE(n.status,'')<>'')) FROM datasets d ORDER BY d.createdAt DESC,d.rowid DESC", null)) {
             while (cursor.moveToNext()) result.put(new JSONObject().put("id", cursor.getString(0)).put("name", cursor.getString(1))
                     .put("source", cursor.getString(2)).put("createdAt", cursor.getLong(3)).put("isDemo", cursor.getInt(4) == 1)
                     .put("count", cursor.getLong(5)).put("noteCount", cursor.getLong(6)).put("active", activeId.equals(cursor.getString(0))));
@@ -396,6 +462,7 @@ public final class DataStore {
         } finally { db.endTransaction(); }
         activeId = nextActive;
         clearAdvancedCache();
+        try { db.execSQL("VACUUM"); } catch (RuntimeException ignored) {}
         return stats();
     }
 
@@ -412,8 +479,9 @@ public final class DataStore {
         getDatabaseName(databaseId);
         if (count("SELECT COUNT(*) FROM records WHERE dataset_id=?", new String[]{databaseId}) == 0)
             throw new IOException("这个数据库没有可导出的数据。");
-        boolean includeNotes = count("SELECT COUNT(*) FROM notes WHERE dataset_id=? AND (remark<>'' OR phone<>'')", new String[]{databaseId}) > 0;
-        exportIdsToCsv(databaseId, null, includeNotes, null, output);
+        boolean includeNotes = count("SELECT COUNT(*) FROM notes WHERE dataset_id=? AND (remark<>'' OR phone<>'' OR COALESCE(status,'')<>'')", new String[]{databaseId}) > 0;
+        boolean includeStatus = count("SELECT COUNT(*) FROM notes WHERE dataset_id=? AND COALESCE(status,'')<>''", new String[]{databaseId}) > 0;
+        exportIdsToCsv(databaseId, null, includeNotes, includeStatus, null, output);
     }
 
     public void exportFilteredCsv(String databaseId, String query, String requestedMode,
@@ -423,8 +491,9 @@ public final class DataStore {
         getDatabaseName(databaseId);
         List<Long> matched = collectAllMatchingIds(databaseId, query, requestedMode, filtersJson, allFields);
         if (matched.isEmpty()) throw new IOException("当前筛选结果为空，没有可导出的记录。");
-        boolean includeNotes = count("SELECT COUNT(*) FROM notes WHERE dataset_id=? AND (remark<>'' OR phone<>'')", new String[]{databaseId}) > 0;
-        exportIdsToCsv(databaseId, matched, includeNotes, null, output);
+        boolean includeNotes = count("SELECT COUNT(*) FROM notes WHERE dataset_id=? AND (remark<>'' OR phone<>'' OR COALESCE(status,'')<>'')", new String[]{databaseId}) > 0;
+        boolean includeStatus = count("SELECT COUNT(*) FROM notes WHERE dataset_id=? AND COALESCE(status,'')<>''", new String[]{databaseId}) > 0;
+        exportIdsToCsv(databaseId, matched, includeNotes, includeStatus, null, output);
     }
 
     public void exportBatchScanCsv(String databaseId, String barcodesJson, OutputStream output) throws IOException, JSONException {
@@ -448,11 +517,12 @@ public final class DataStore {
         for (int i = 0; i < items.length(); i++) ids.add(items.getJSONObject(i).getLong("id"));
         List<String> unmatchedList = new ArrayList<>();
         for (int i = 0; i < unmatched.length(); i++) unmatchedList.add(unmatched.getString(i));
-        boolean includeNotes = count("SELECT COUNT(*) FROM notes WHERE dataset_id=? AND (remark<>'' OR phone<>'')", new String[]{databaseId}) > 0;
-        exportIdsToCsv(databaseId, ids, includeNotes, unmatchedList, output);
+        boolean includeNotes = count("SELECT COUNT(*) FROM notes WHERE dataset_id=? AND (remark<>'' OR phone<>'' OR COALESCE(status,'')<>'')", new String[]{databaseId}) > 0;
+        boolean includeStatus = count("SELECT COUNT(*) FROM notes WHERE dataset_id=? AND COALESCE(status,'')<>''", new String[]{databaseId}) > 0;
+        exportIdsToCsv(databaseId, ids, includeNotes, includeStatus, unmatchedList, output);
     }
 
-    private void exportIdsToCsv(String databaseId, List<Long> ids, boolean includeNotes, List<String> unmatchedCodes, OutputStream output) throws IOException, JSONException {
+    private void exportIdsToCsv(String databaseId, List<Long> ids, boolean includeNotes, boolean includeStatus, List<String> unmatchedCodes, OutputStream output) throws IOException, JSONException {
         JSONArray headers;
         try (Cursor cursor = db.rawQuery("SELECT headers FROM datasets WHERE id=?", new String[]{databaseId})) {
             if (!cursor.moveToFirst()) throw new IOException("数据库不存在，请刷新后重试。");
@@ -464,24 +534,27 @@ public final class DataStore {
             outHeaders.put("本地备注");
             outHeaders.put("备用电话");
         }
+        if (includeStatus) {
+            outHeaders.put("巡检状态");
+        }
         Writer writer = new BufferedWriter(new OutputStreamWriter(output, StandardCharsets.UTF_8));
         writer.write('\uFEFF');
         writeCsvRow(writer, outHeaders);
 
         if (ids == null) {
-            String sql = includeNotes
-                    ? "SELECT r.raw, COALESCE(n.remark,''), COALESCE(n.phone,'') FROM records r LEFT JOIN notes n ON n.dataset_id=r.dataset_id AND n.record_id=r.id WHERE r.dataset_id=? ORDER BY r.id"
+            String sql = (includeNotes || includeStatus)
+                    ? "SELECT r.raw, COALESCE(n.remark,''), COALESCE(n.phone,''), COALESCE(n.status,'') FROM records r LEFT JOIN notes n ON n.dataset_id=r.dataset_id AND n.record_id=r.id WHERE r.dataset_id=? ORDER BY r.id"
                     : "SELECT raw FROM records WHERE dataset_id=? ORDER BY id";
             try (Cursor cursor = db.rawQuery(sql, new String[]{databaseId})) {
                 while (cursor.moveToNext()) {
-                    writeExportCursorRow(writer, cursor, expectedLen, includeNotes);
+                    writeExportCursorRow(writer, cursor, expectedLen, includeNotes, includeStatus);
                 }
             }
         } else if (!ids.isEmpty()) {
             for (int start = 0; start < ids.size(); start += ID_CHUNK) {
                 int end = Math.min(ids.size(), start + ID_CHUNK);
-                StringBuilder sql = new StringBuilder(includeNotes
-                        ? "SELECT r.raw, COALESCE(n.remark,''), COALESCE(n.phone,'') FROM records r LEFT JOIN notes n ON n.dataset_id=r.dataset_id AND n.record_id=r.id WHERE r.dataset_id=? AND r.id IN ("
+                StringBuilder sql = new StringBuilder((includeNotes || includeStatus)
+                        ? "SELECT r.raw, COALESCE(n.remark,''), COALESCE(n.phone,''), COALESCE(n.status,'') FROM records r LEFT JOIN notes n ON n.dataset_id=r.dataset_id AND n.record_id=r.id WHERE r.dataset_id=? AND r.id IN ("
                         : "SELECT raw FROM records WHERE dataset_id=? AND id IN (");
                 List<String> args = new ArrayList<>();
                 args.add(databaseId);
@@ -490,10 +563,10 @@ public final class DataStore {
                     sql.append('?');
                     args.add(String.valueOf(ids.get(i)));
                 }
-                sql.append(includeNotes ? ") ORDER BY r.id" : ") ORDER BY id");
+                sql.append((includeNotes || includeStatus) ? ") ORDER BY r.id" : ") ORDER BY id");
                 try (Cursor cursor = db.rawQuery(sql.toString(), array(args))) {
                     while (cursor.moveToNext()) {
-                        writeExportCursorRow(writer, cursor, expectedLen, includeNotes);
+                        writeExportCursorRow(writer, cursor, expectedLen, includeNotes, includeStatus);
                     }
                 }
             }
@@ -509,12 +582,16 @@ public final class DataStore {
         writer.flush();
     }
 
-    private static void writeExportCursorRow(Writer writer, Cursor cursor, int expectedLen, boolean includeNotes) throws IOException, JSONException {
+    private static void writeExportCursorRow(Writer writer, Cursor cursor, int expectedLen, boolean includeNotes, boolean includeStatus) throws IOException, JSONException {
         JSONArray row = new JSONArray(cursor.getString(0));
         if (row.length() != expectedLen) throw new IOException("有一条记录的列数与表头不一致，无法完整导出。");
         if (includeNotes) {
             row.put(cursor.getString(1));
             row.put(cursor.getString(2));
+        }
+        if (includeStatus) {
+            String st = NoteBackup.normalizeStatus(cursor.getString(3));
+            row.put("ok".equals(st) ? "已核实" : "issue".equals(st) ? "待消缺" : "");
         }
         writeCsvRow(writer, row);
     }
@@ -576,6 +653,20 @@ public final class DataStore {
         return new JSONObject().put("clearedFiles", files).put("freedBytes", bytes);
     }
 
+    public int clearStaleImportCache(long maxAgeMs) {
+        File dir = importCacheDir();
+        File[] children = dir.listFiles();
+        if (children == null) return 0;
+        long cutoff = System.currentTimeMillis() - Math.max(0L, maxAgeMs);
+        int removed = 0;
+        for (File child : children) {
+            if (child.isFile() && child.lastModified() < cutoff && child.delete()) {
+                removed++;
+            }
+        }
+        return removed;
+    }
+
     public JSONObject importXlsxFile(File xlsxFile, String source, String sheetPath, ImportProgress progress) throws IOException, JSONException {
         requireReady();
         String[] encodingHolder = {"XLSX"};
@@ -627,7 +718,7 @@ public final class DataStore {
                         areaColOut[0] = meta.areaColumn;
                         insertDataset(id, name, normalizedSource, new JSONArray(meta.headers).toString(),
                                 meta.encoding, System.currentTimeMillis(), demo);
-                        stmtHolder[0] = db.compileStatement("INSERT INTO records(dataset_id,account,name,asset,area,phone,boxAsset,boxRow,boxColumn,areaCode,standardArea,address,raw) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)");
+                        stmtHolder[0] = db.compileStatement("INSERT INTO records(dataset_id,account,name,asset,area,phone,boxAsset,boxRow,boxColumn,areaCode,standardArea,address,namePinyin,areaPinyin,raw) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
                     }
 
                     @Override public void onRow(List<String> row) {
@@ -636,9 +727,11 @@ public final class DataStore {
                         statement.clearBindings();
                         statement.bindString(1, id);
                         statement.bindString(2, meta.value(row, meta.accountColumn));
-                        statement.bindString(3, meta.value(row, meta.nameColumn));
+                        String custName = meta.value(row, meta.nameColumn);
+                        statement.bindString(3, custName);
                         statement.bindString(4, meta.value(row, meta.assetColumn));
-                        statement.bindString(5, meta.value(row, meta.areaColumn).trim());
+                        String areaVal = meta.value(row, meta.areaColumn).trim();
+                        statement.bindString(5, areaVal);
                         String rawPhone = meta.value(row, meta.phoneColumn);
                         String primaryPhone = PhoneNumbers.normalize(rawPhone);
                         if (primaryPhone.isEmpty()) {
@@ -650,9 +743,12 @@ public final class DataStore {
                         statement.bindString(8, meta.value(row, meta.boxRowColumn).trim());
                         statement.bindString(9, meta.value(row, meta.boxColumnColumn).trim());
                         statement.bindString(10, CsvParser.normalizeIdentifier(meta.value(row, meta.areaCodeColumn)));
-                        statement.bindString(11, meta.value(row, meta.standardAreaColumn).trim());
+                        String stdArea = meta.value(row, meta.standardAreaColumn).trim();
+                        statement.bindString(11, stdArea);
                         statement.bindString(12, meta.value(row, meta.addressColumn).trim());
-                        statement.bindString(13, new JSONArray(row).toString());
+                        statement.bindString(13, PinyinHelper.initials(custName));
+                        statement.bindString(14, PinyinHelper.initials(areaVal.isEmpty() ? stdArea : areaVal));
+                        statement.bindString(15, new JSONArray(row).toString());
                         statement.executeInsert();
                         int c = ++countHolder[0];
                         if (progress != null && c % 2000 == 0) progress.onProgress(c);
@@ -723,7 +819,7 @@ public final class DataStore {
         if (hasFilters) appendAdvancedFilters(base, baseArgs, filters);
         JSONArray items = new JSONArray();
         String fromJoin = "records r LEFT JOIN notes n ON n.dataset_id=r.dataset_id AND n.record_id=r.id";
-        String selectCols = "r.id,r.account,r.name,r.asset,r.area,r.phone,r.boxAsset,r.boxRow,r.boxColumn,COALESCE(n.remark,''),COALESCE(n.phone,'')";
+        String selectCols = "r.id,r.account,r.name,r.asset,r.area,r.phone,r.boxAsset,r.boxRow,r.boxColumn,COALESCE(n.remark,''),COALESCE(n.phone,''),COALESCE(n.status,'')";
 
         if (q.isEmpty()) {
             List<String> args = new ArrayList<>(baseArgs);
@@ -770,6 +866,15 @@ public final class DataStore {
                 contains.append(tokenCols[c]).append(" LIKE ? ESCAPE '\\'");
                 containsArgs.add(pattern);
             }
+            if (("all".equals(mode) || "name".equals(mode)) && PinyinHelper.isAsciiLetters(tokens[t])) {
+                String pyPattern = likePattern(tokens[t].toLowerCase(Locale.ROOT));
+                contains.append(" OR r.namePinyin LIKE ? ESCAPE '\\'");
+                containsArgs.add(pyPattern);
+                if ("all".equals(mode)) {
+                    contains.append(" OR r.areaPinyin LIKE ? ESCAPE '\\'");
+                    containsArgs.add(pyPattern);
+                }
+            }
             contains.append(')');
         }
         contains.append(')');
@@ -783,19 +888,20 @@ public final class DataStore {
 
         long[] exactHitCounter = {0};
         boolean[] hadExtraRow = {false};
-        String sql = "SELECT " + selectCols + ",r.address,(CASE WHEN " + exact + " THEN 1 ELSE 0 END) AS isExact"
+        String sql = "SELECT " + selectCols + ",r.address,r.namePinyin,r.areaPinyin,(CASE WHEN " + exact + " THEN 1 ELSE 0 END) AS isExact"
                 + " FROM " + fromJoin + " WHERE " + base + " AND " + contains
                 + " ORDER BY isExact DESC, r.id LIMIT ? OFFSET ?";
         try (Cursor cursor = db.rawQuery(sql, array(selectArgs))) {
             while (cursor.moveToNext()) {
                 if (items.length() < limit) {
                     JSONObject item = summaryWithNotes(cursor, datasetId);
-                    if (cursor.getInt(12) == 1) exactHitCounter[0]++;
+                    if (cursor.getInt(15) == 1) exactHitCounter[0]++;
                     if (multiToken && "all".equals(mode)) {
                         attachMatchedHintForSummary(item, tokens, cursor);
                     } else if (!cursor.getString(9).isEmpty() || !cursor.getString(10).isEmpty()) {
                         attachMatchedNoteHint(item, tokens, cursor.getString(9), cursor.getString(10));
                     }
+                    attachPinyinHintIfNeeded(item, tokens, mode, cursor.getString(13), cursor.getString(14));
                     items.put(item);
                 } else {
                     hadExtraRow[0] = true;
@@ -833,7 +939,7 @@ public final class DataStore {
     private static void attachMatchedHintForSummary(JSONObject item, String[] tokens, Cursor cursor) throws JSONException {
         String remark = cursor.getString(9);
         String notePhone = cursor.getString(10);
-        String address = cursor.getColumnCount() > 11 ? cursor.getString(11) : "";
+        String address = cursor.getColumnCount() > 12 ? cursor.getString(12) : "";
         JSONArray hints = new JSONArray();
         for (String tok : tokens) {
             String low = tok.toLowerCase(Locale.ROOT);
@@ -844,6 +950,28 @@ public final class DataStore {
             } else if (!address.isEmpty() && address.toLowerCase(Locale.ROOT).contains(low)
                     && !item.optString("area").toLowerCase(Locale.ROOT).contains(low)) {
                 addUniqueHint(hints, "地址", address);
+            }
+        }
+        if (hints.length() > 0) item.put("matchedFields", hints);
+    }
+
+    private static void attachPinyinHintIfNeeded(JSONObject item, String[] tokens, String mode, String namePy, String areaPy) throws JSONException {
+        if (!"all".equals(mode) && !"name".equals(mode)) return;
+        JSONArray hints = item.optJSONArray("matchedFields");
+        if (hints == null) hints = new JSONArray();
+        for (String tok : tokens) {
+            if (!PinyinHelper.isAsciiLetters(tok)) continue;
+            String low = tok.toLowerCase(Locale.ROOT);
+            boolean direct = item.optString("account").toLowerCase(Locale.ROOT).contains(low)
+                    || item.optString("name").toLowerCase(Locale.ROOT).contains(low)
+                    || item.optString("asset").toLowerCase(Locale.ROOT).contains(low)
+                    || item.optString("boxAsset").toLowerCase(Locale.ROOT).contains(low)
+                    || item.optString("area").toLowerCase(Locale.ROOT).contains(low);
+            if (direct) continue;
+            if (!namePy.isEmpty() && namePy.contains(low)) {
+                addUniqueHint(hints, "拼音匹配", item.optString("name"));
+            } else if ("all".equals(mode) && !areaPy.isEmpty() && areaPy.contains(low)) {
+                addUniqueHint(hints, "台区拼音", item.optString("area"));
             }
         }
         if (hints.length() > 0) item.put("matchedFields", hints);
@@ -1006,6 +1134,14 @@ public final class DataStore {
                     result.add(new AdvancedCondition(-4, "missingBoxPos", Collections.emptyList()));
                     continue;
                 }
+                if (index == -5 && "statusOk".equals(op)) {
+                    result.add(new AdvancedCondition(-5, "statusOk", Collections.emptyList()));
+                    continue;
+                }
+                if (index == -6 && "statusIssue".equals(op)) {
+                    result.add(new AdvancedCondition(-6, "statusIssue", Collections.emptyList()));
+                    continue;
+                }
                 if (index < 0) continue;
                 if (!"contains".equals(op) && !"equals".equals(op)
                         && !"notContains".equals(op) && !"notEquals".equals(op)
@@ -1040,7 +1176,7 @@ public final class DataStore {
         List<AdvancedCondition> remaining = new ArrayList<>();
         for (AdvancedCondition cond : filters) {
             if (cond.index == -2) {
-                sql.append(" AND EXISTS (SELECT 1 FROM notes n2 WHERE n2.dataset_id=records.dataset_id AND n2.record_id=records.id AND (n2.remark<>'' OR n2.phone<>''))");
+                sql.append(" AND EXISTS (SELECT 1 FROM notes n2 WHERE n2.dataset_id=records.dataset_id AND n2.record_id=records.id AND (n2.remark<>'' OR n2.phone<>'' OR COALESCE(n2.status,'')<>''))");
                 continue;
             }
             if (cond.index == -3) {
@@ -1049,6 +1185,14 @@ public final class DataStore {
             }
             if (cond.index == -4) {
                 sql.append(" AND TRIM(boxAsset)<>'' AND (TRIM(boxRow)='' OR TRIM(boxColumn)='')");
+                continue;
+            }
+            if (cond.index == -5) {
+                sql.append(" AND EXISTS (SELECT 1 FROM notes n2 WHERE n2.dataset_id=records.dataset_id AND n2.record_id=records.id AND n2.status='ok')");
+                continue;
+            }
+            if (cond.index == -6) {
+                sql.append(" AND EXISTS (SELECT 1 FROM notes n2 WHERE n2.dataset_id=records.dataset_id AND n2.record_id=records.id AND n2.status='issue')");
                 continue;
             }
             String col = indexToSqlCol.get(cond.index);
@@ -1148,7 +1292,7 @@ public final class DataStore {
             List<Long> chunk = ids.subList(start, end);
             StringBuilder sql = new StringBuilder(allFields
                     ? "SELECT r.id,r.raw,COALESCE(n.remark,''),COALESCE(n.phone,'') FROM records r LEFT JOIN notes n ON n.dataset_id=r.dataset_id AND n.record_id=r.id WHERE r.dataset_id=? AND r.id IN ("
-                    : "SELECT r.id,r.account,r.name,r.asset,r.boxAsset,r.area,r.address,COALESCE(n.remark,''),COALESCE(n.phone,'') FROM records r LEFT JOIN notes n ON n.dataset_id=r.dataset_id AND n.record_id=r.id WHERE r.dataset_id=? AND r.id IN (");
+                    : "SELECT r.id,r.account,r.name,r.asset,r.boxAsset,r.area,r.address,COALESCE(n.remark,''),COALESCE(n.phone,''),r.namePinyin,r.areaPinyin FROM records r LEFT JOIN notes n ON n.dataset_id=r.dataset_id AND n.record_id=r.id WHERE r.dataset_id=? AND r.id IN (");
             List<String> args = new ArrayList<>();
             args.add(activeId);
             for (int i = 0; i < chunk.size(); i++) {
@@ -1214,10 +1358,14 @@ public final class DataStore {
                     if (cursor.getString(7).toLowerCase(Locale.ROOT).contains(needle)
                             || cursor.getString(8).toLowerCase(Locale.ROOT).contains(needle)) hit = true;
                 }
+                if (!hit && PinyinHelper.isAsciiLetters(needle)) {
+                    if (cursor.getString(9).contains(needle) || cursor.getString(10).contains(needle)) hit = true;
+                }
             } else {
                 int column = "name".equals(mode) ? 2 : "asset".equals(mode) ? 3 : "box".equals(mode) ? 4 : 1;
                 hit = cursor.getString(column).toLowerCase(Locale.ROOT).contains(needle)
-                        || ("name".equals(mode) && cursor.getString(7).toLowerCase(Locale.ROOT).contains(needle));
+                        || ("name".equals(mode) && cursor.getString(7).toLowerCase(Locale.ROOT).contains(needle))
+                        || ("name".equals(mode) && PinyinHelper.isAsciiLetters(needle) && cursor.getString(9).contains(needle));
             }
             if (!hit) return false;
         }
@@ -1281,7 +1429,7 @@ public final class DataStore {
     private void appendItemsForIds(JSONArray items, List<Long> ids) throws JSONException {
         for (int start = 0; start < ids.size(); start += ID_CHUNK) {
             int end = Math.min(ids.size(), start + ID_CHUNK);
-            StringBuilder sql = new StringBuilder("SELECT r.id,r.account,r.name,r.asset,r.area,r.phone,r.boxAsset,r.boxRow,r.boxColumn,COALESCE(n.remark,''),COALESCE(n.phone,'') FROM records r LEFT JOIN notes n ON n.dataset_id=r.dataset_id AND n.record_id=r.id WHERE r.dataset_id=? AND r.id IN (");
+            StringBuilder sql = new StringBuilder("SELECT r.id,r.account,r.name,r.asset,r.area,r.phone,r.boxAsset,r.boxRow,r.boxColumn,COALESCE(n.remark,''),COALESCE(n.phone,''),COALESCE(n.status,'') FROM records r LEFT JOIN notes n ON n.dataset_id=r.dataset_id AND n.record_id=r.id WHERE r.dataset_id=? AND r.id IN (");
             List<String> args = new ArrayList<>();
             args.add(activeId);
             for (int i = start; i < end; i++) {
@@ -1539,7 +1687,7 @@ public final class DataStore {
         }
     }
 
-    /** Resolves an array of scanned barcodes into unique matched boxes/meters and unmatched codes. */
+    /** Resolves an array of scanned barcodes into unique matched boxes/meters, box audit radars, and unmatched codes. */
     public JSONObject batchScanSearch(String barcodesJson) throws JSONException {
         requireReady();
         JSONArray codes;
@@ -1548,8 +1696,9 @@ public final class DataStore {
 
         Map<Long, JSONObject> matchedById = new LinkedHashMap<>();
         JSONArray unmatched = new JSONArray();
-        JSONArray matchedBoxes = new JSONArray();
+        Map<String, Integer> matchedBoxCounts = new LinkedHashMap<>();
         Set<String> seenCodes = new LinkedHashSet<>();
+        Set<String> directMeterBoxes = new LinkedHashSet<>();
 
         for (int i = 0; i < codes.length(); i++) {
             String code = codes.optString(i, "").trim();
@@ -1557,7 +1706,7 @@ public final class DataStore {
             JSONObject boxRes = exactBoxSearch(activeId, code, 200, 0);
             JSONArray boxItems = boxRes.getJSONArray("items");
             if (boxItems.length() > 0) {
-                matchedBoxes.put(new JSONObject().put("boxAsset", code).put("count", boxRes.getLong("total")));
+                matchedBoxCounts.put(code, (int) boxRes.getLong("total"));
                 for (int j = 0; j < boxItems.length(); j++) {
                     JSONObject item = boxItems.getJSONObject(j);
                     matchedById.put(item.getLong("id"), item);
@@ -1570,17 +1719,190 @@ public final class DataStore {
                 for (int j = 0; j < meterItems.length(); j++) {
                     JSONObject item = meterItems.getJSONObject(j);
                     matchedById.put(item.getLong("id"), item);
+                    String ba = item.optString("boxAsset", "").trim();
+                    if (!ba.isEmpty()) directMeterBoxes.add(ba);
                 }
-            } else {
-                unmatched.put(code);
+                continue;
             }
+            // Tail fallback for manual 4-8 digit tail entry when full barcode is scratched
+            if (code.length() >= 4 && code.length() <= 8 && ScanRules.isAsciiDigits(code)) {
+                JSONArray tailItems = new JSONArray();
+                appendItems(tailItems, activeId,
+                        "SELECT r.id,r.account,r.name,r.asset,r.area,r.phone,r.boxAsset,r.boxRow,r.boxColumn,COALESCE(n.remark,''),COALESCE(n.phone,''),COALESCE(n.status,'') FROM records r LEFT JOIN notes n ON n.dataset_id=r.dataset_id AND n.record_id=r.id WHERE r.dataset_id=? AND r.asset LIKE ? ORDER BY r.id LIMIT 50",
+                        new String[]{activeId, "%" + code}, 50);
+                if (tailItems.length() > 0) {
+                    for (int j = 0; j < tailItems.length(); j++) {
+                        JSONObject item = tailItems.getJSONObject(j);
+                        matchedById.put(item.getLong("id"), item);
+                        String ba = item.optString("boxAsset", "").trim();
+                        if (!ba.isEmpty()) directMeterBoxes.add(ba);
+                    }
+                    continue;
+                }
+            }
+            unmatched.put(code);
         }
+
+        JSONArray matchedBoxes = new JSONArray();
+        for (Map.Entry<String, Integer> en : matchedBoxCounts.entrySet()) {
+            matchedBoxes.put(new JSONObject().put("boxAsset", en.getKey()).put("count", en.getValue()));
+        }
+        Set<String> allAuditBoxes = new LinkedHashSet<>(matchedBoxCounts.keySet());
+        allAuditBoxes.addAll(directMeterBoxes);
+        JSONArray boxAudits = buildBoxAudits(allAuditBoxes, matchedById.keySet());
+
         JSONArray items = new JSONArray();
         for (JSONObject obj : matchedById.values()) items.put(obj);
         return new JSONObject().put("databaseId", activeId).put("items", items)
                 .put("total", items.length()).put("hasMore", false).put("exactCount", items.length())
                 .put("matchType", "batch").put("totalScanned", seenCodes.size())
-                .put("matchedBoxes", matchedBoxes).put("unmatched", unmatched);
+                .put("matchedBoxes", matchedBoxes).put("boxAudits", boxAudits).put("unmatched", unmatched);
+    }
+
+    private JSONArray buildBoxAudits(Set<String> boxes, Set<Long> scannedIds) throws JSONException {
+        JSONArray audits = new JSONArray();
+        for (String boxAsset : boxes) {
+            if (boxAsset == null || boxAsset.isEmpty()) continue;
+            int totalInBox = 0, scannedCount = 0;
+            JSONArray scannedInBox = new JSONArray();
+            JSONArray missingMeters = new JSONArray();
+            try (Cursor c = db.rawQuery(
+                    "SELECT id,account,name,asset,boxRow,boxColumn FROM records WHERE dataset_id=? AND boxAsset=? COLLATE NOCASE ORDER BY id",
+                    new String[]{activeId, boxAsset})) {
+                while (c.moveToNext()) {
+                    totalInBox++;
+                    long id = c.getLong(0);
+                    if (scannedIds.contains(id)) {
+                        scannedCount++;
+                        scannedInBox.put(id);
+                    } else {
+                        String asset = c.getString(3);
+                        String tail = asset.length() > 5 ? asset.substring(asset.length() - 5) : asset;
+                        missingMeters.put(new JSONObject()
+                                .put("id", id)
+                                .put("account", c.getString(1))
+                                .put("name", c.getString(2))
+                                .put("boxRow", c.getString(4))
+                                .put("boxColumn", c.getString(5))
+                                .put("assetTail", tail));
+                    }
+                }
+            }
+            if (totalInBox > 0) {
+                audits.put(new JSONObject()
+                        .put("boxAsset", boxAsset)
+                        .put("totalInBox", totalInBox)
+                        .put("scannedCount", scannedCount)
+                        .put("missingCount", Math.max(0, totalInBox - scannedCount))
+                        .put("scannedIds", scannedInBox)
+                        .put("missingMeters", missingMeters));
+            }
+        }
+        return audits;
+    }
+
+    /** Searches non-active local databases when current library yields zero results. */
+    public JSONArray searchOtherDatabases(String query, String requestedMode) throws JSONException {
+        requireReady();
+        JSONArray out = new JSONArray();
+        String q = query == null ? "" : query.trim();
+        if (q.isEmpty() || activeId.isEmpty()) return out;
+        String mode = normalizeMode(requestedMode);
+        List<String[]> others = new ArrayList<>();
+        try (Cursor c = db.rawQuery(
+                "SELECT id,name FROM datasets WHERE id<>? ORDER BY createdAt DESC,rowid DESC LIMIT 8",
+                new String[]{activeId})) {
+            while (c.moveToNext()) others.add(new String[]{c.getString(0), c.getString(1)});
+        }
+        String pattern = likePattern(q);
+        String pyPattern = PinyinHelper.isAsciiLetters(q) ? likePattern(q.toLowerCase(Locale.ROOT)) : "";
+        for (String[] ds : others) {
+            String dbId = ds[0], dbName = ds[1];
+            String where;
+            List<String> args = new ArrayList<>();
+            args.add(dbId);
+            if ("scan".equals(mode)) {
+                where = "(asset=? COLLATE NOCASE OR boxAsset=? COLLATE NOCASE)";
+                args.add(q); args.add(q);
+            } else if ("box".equals(mode) || "boxExact".equals(mode)) {
+                where = "boxAsset LIKE ? ESCAPE '\\'";
+                args.add(pattern);
+            } else if ("account".equals(mode)) {
+                where = "account LIKE ? ESCAPE '\\'";
+                args.add(pattern);
+            } else if ("asset".equals(mode)) {
+                where = "asset LIKE ? ESCAPE '\\'";
+                args.add(pattern);
+            } else if ("name".equals(mode)) {
+                if (pyPattern.isEmpty()) {
+                    where = "name LIKE ? ESCAPE '\\'";
+                    args.add(pattern);
+                } else {
+                    where = "(name LIKE ? ESCAPE '\\' OR namePinyin LIKE ? ESCAPE '\\')";
+                    args.add(pattern); args.add(pyPattern);
+                }
+            } else {
+                StringBuilder sb = new StringBuilder("(account LIKE ? ESCAPE '\\' OR name LIKE ? ESCAPE '\\' OR asset LIKE ? ESCAPE '\\' OR boxAsset LIKE ? ESCAPE '\\'");
+                args.add(pattern); args.add(pattern); args.add(pattern); args.add(pattern);
+                if (!pyPattern.isEmpty()) {
+                    sb.append(" OR namePinyin LIKE ? ESCAPE '\\' OR areaPinyin LIKE ? ESCAPE '\\'");
+                    args.add(pyPattern); args.add(pyPattern);
+                }
+                sb.append(')');
+                where = sb.toString();
+            }
+            long total = count("SELECT COUNT(*) FROM records WHERE dataset_id=? AND " + where, array(args));
+            if (total > 0) {
+                String sample = "";
+                try (Cursor s = db.rawQuery("SELECT name FROM records WHERE dataset_id=? AND " + where + " ORDER BY id LIMIT 1", array(args))) {
+                    if (s.moveToFirst()) sample = s.getString(0);
+                }
+                out.put(new JSONObject().put("databaseId", dbId).put("databaseName", dbName)
+                        .put("count", total).put("sampleName", sample));
+            }
+        }
+        return out;
+    }
+
+    public JSONObject compareDatabases(String oldDbId, String newDbId) throws JSONException {
+        requireReady();
+        String oldId = oldDbId == null ? "" : oldDbId.trim();
+        String newId = (newDbId == null || newDbId.trim().isEmpty()) ? activeId : newDbId.trim();
+        if (oldId.isEmpty() || newId.isEmpty() || oldId.equals(newId)) {
+            throw new IllegalArgumentException("请选择不同于当前库的其他数据库进行对比。");
+        }
+        getDatabaseName(oldId);
+        getDatabaseName(newId);
+        return DatasetDiff.compare(db, oldId, newId);
+    }
+
+    public void exportDiffCsv(String oldDbId, String newDbId, OutputStream output) throws IOException {
+        requireReady();
+        String oldId = oldDbId == null ? "" : oldDbId.trim();
+        String newId = (newDbId == null || newDbId.trim().isEmpty()) ? activeId : newDbId.trim();
+        if (oldId.isEmpty() || newId.isEmpty() || oldId.equals(newId)) {
+            throw new IllegalArgumentException("请选择不同于当前库的其他数据库进行对比。");
+        }
+        getDatabaseName(oldId);
+        getDatabaseName(newId);
+        DatasetDiff.exportDiffCsv(db, oldId, newId, output);
+    }
+
+    public void exportNoteBackup(String databaseId, OutputStream output) throws IOException, JSONException {
+        requireReady();
+        String target = (databaseId == null || databaseId.isEmpty()) ? activeId : databaseId;
+        String name = getDatabaseName(target);
+        NoteBackup.exportJson(db, target, name, output);
+    }
+
+    public JSONObject importNoteBackup(String databaseId, InputStream input, boolean overwrite) throws IOException, JSONException {
+        requireReady();
+        String target = (databaseId == null || databaseId.isEmpty()) ? activeId : databaseId;
+        getDatabaseName(target);
+        JSONObject res = NoteBackup.importJson(db, target, input, overwrite);
+        advancedCacheKey = "";
+        advancedCacheIds.clear();
+        return res;
     }
 
     private JSONObject scanSearch(String datasetId, String query, int limit, int offset) throws JSONException {
@@ -1590,7 +1912,7 @@ public final class DataStore {
         boolean box = total > 0;
         String column = box ? "r.boxAsset" : "r.asset";
         if (!box) total = count("SELECT COUNT(*) FROM records WHERE dataset_id=? AND asset=? COLLATE NOCASE", new String[]{datasetId, query});
-        appendItems(items, datasetId, "SELECT r.id,r.account,r.name,r.asset,r.area,r.phone,r.boxAsset,r.boxRow,r.boxColumn,COALESCE(n.remark,''),COALESCE(n.phone,'') FROM records r LEFT JOIN notes n ON n.dataset_id=r.dataset_id AND n.record_id=r.id WHERE r.dataset_id=? AND " + column + "=? COLLATE NOCASE ORDER BY r.id LIMIT ? OFFSET ?",
+        appendItems(items, datasetId, "SELECT r.id,r.account,r.name,r.asset,r.area,r.phone,r.boxAsset,r.boxRow,r.boxColumn,COALESCE(n.remark,''),COALESCE(n.phone,''),COALESCE(n.status,'') FROM records r LEFT JOIN notes n ON n.dataset_id=r.dataset_id AND n.record_id=r.id WHERE r.dataset_id=? AND " + column + "=? COLLATE NOCASE ORDER BY r.id LIMIT ? OFFSET ?",
                 new String[]{datasetId, query, String.valueOf(limit), String.valueOf(offset)}, limit);
         return result(datasetId, items, total, offset, total).put("matchType", box ? "box" : "asset").put("boxAsset", box ? query : "");
     }
@@ -1599,7 +1921,7 @@ public final class DataStore {
         JSONArray items = new JSONArray();
         long total = query.isEmpty() ? 0 : count("SELECT COUNT(*) FROM records WHERE dataset_id=? AND boxAsset=? COLLATE NOCASE", new String[]{datasetId, query});
         if (total > 0) appendItems(items, datasetId,
-                "SELECT r.id,r.account,r.name,r.asset,r.area,r.phone,r.boxAsset,r.boxRow,r.boxColumn,COALESCE(n.remark,''),COALESCE(n.phone,'') FROM records r LEFT JOIN notes n ON n.dataset_id=r.dataset_id AND n.record_id=r.id WHERE r.dataset_id=? AND r.boxAsset=? COLLATE NOCASE ORDER BY r.id LIMIT ? OFFSET ?",
+                "SELECT r.id,r.account,r.name,r.asset,r.area,r.phone,r.boxAsset,r.boxRow,r.boxColumn,COALESCE(n.remark,''),COALESCE(n.phone,''),COALESCE(n.status,'') FROM records r LEFT JOIN notes n ON n.dataset_id=r.dataset_id AND n.record_id=r.id WHERE r.dataset_id=? AND r.boxAsset=? COLLATE NOCASE ORDER BY r.id LIMIT ? OFFSET ?",
                 new String[]{datasetId, query, String.valueOf(limit), String.valueOf(offset)}, limit);
         return result(datasetId, items, total, offset, total).put("matchType", "box").put("boxAsset", query);
     }
@@ -1640,13 +1962,17 @@ public final class DataStore {
             if (remark != null && !remark.isEmpty()) obj.put("noteRemark", remark);
             if (notePhone != null && !notePhone.isEmpty()) obj.put("notePhone", notePhone);
         }
+        if (cursor.getColumnCount() >= 12) {
+            String st = NoteBackup.normalizeStatus(cursor.getString(11));
+            if (!st.isEmpty()) obj.put("noteStatus", st);
+        }
         return obj;
     }
 
     /** A record from another database is never returned, even if its globally unique ID is known. */
     public JSONObject detail(long id) throws JSONException {
         requireReady();
-        try (Cursor cursor = db.rawQuery("SELECT r.id,r.account,r.name,r.asset,r.area,r.phone,r.boxAsset,r.boxRow,r.boxColumn,COALESCE(n.remark,''),COALESCE(n.phone,''),r.raw FROM records r LEFT JOIN notes n ON n.dataset_id=r.dataset_id AND n.record_id=r.id WHERE r.dataset_id=? AND r.id=?",
+        try (Cursor cursor = db.rawQuery("SELECT r.id,r.account,r.name,r.asset,r.area,r.phone,r.boxAsset,r.boxRow,r.boxColumn,COALESCE(n.remark,''),COALESCE(n.phone,''),COALESCE(n.status,''),r.raw FROM records r LEFT JOIN notes n ON n.dataset_id=r.dataset_id AND n.record_id=r.id WHERE r.dataset_id=? AND r.id=?",
                 new String[]{activeId, String.valueOf(id)})) {
             if (!cursor.moveToFirst()) return null;
             JSONObject result = summaryWithNotes(cursor, activeId);
@@ -1658,7 +1984,7 @@ public final class DataStore {
                 if (!dataset.moveToFirst()) return null;
                 headers = new JSONArray(dataset.getString(0));
             }
-            JSONArray values = new JSONArray(cursor.getString(11)), fields = new JSONArray();
+            JSONArray values = new JSONArray(cursor.getString(12)), fields = new JSONArray();
             List<String> used = new ArrayList<>();
             Set<String> allPhones = new LinkedHashSet<>();
             String primaryPhone = cursor.getString(5);
@@ -1690,6 +2016,16 @@ public final class DataStore {
 
     public JSONObject saveRecordNote(long recordId, String phone, String remark) throws JSONException {
         requireReady();
+        String currentStatus = "";
+        try (Cursor c = db.rawQuery("SELECT COALESCE(status,'') FROM notes WHERE dataset_id=? AND record_id=?",
+                new String[]{activeId, String.valueOf(recordId)})) {
+            if (c.moveToFirst()) currentStatus = NoteBackup.normalizeStatus(c.getString(0));
+        }
+        return saveRecordNote(recordId, phone, remark, currentStatus);
+    }
+
+    public JSONObject saveRecordNote(long recordId, String phone, String remark, String status) throws JSONException {
+        requireReady();
         if (count("SELECT COUNT(*) FROM records WHERE dataset_id=? AND id=?", new String[]{activeId, String.valueOf(recordId)}) != 1) {
             throw new IllegalArgumentException("当前数据库中未找到该用户记录。");
         }
@@ -1697,7 +2033,8 @@ public final class DataStore {
         if (cleanPhone.length() > 40) cleanPhone = cleanPhone.substring(0, 40);
         String cleanRemark = remark == null ? "" : remark.trim();
         if (cleanRemark.length() > 500) cleanRemark = cleanRemark.substring(0, 500);
-        if (cleanPhone.isEmpty() && cleanRemark.isEmpty()) {
+        String cleanStatus = NoteBackup.normalizeStatus(status);
+        if (cleanPhone.isEmpty() && cleanRemark.isEmpty() && cleanStatus.isEmpty()) {
             db.delete("notes", "dataset_id=? AND record_id=?", new String[]{activeId, String.valueOf(recordId)});
         } else {
             ContentValues cv = new ContentValues();
@@ -1705,6 +2042,7 @@ public final class DataStore {
             cv.put("record_id", recordId);
             cv.put("phone", cleanPhone);
             cv.put("remark", cleanRemark);
+            cv.put("status", cleanStatus);
             cv.put("updatedAt", System.currentTimeMillis());
             db.insertWithOnConflict("notes", null, cv, SQLiteDatabase.CONFLICT_REPLACE);
         }
@@ -1736,7 +2074,7 @@ public final class DataStore {
             }
         }
         Set<Long> existingDstNotes = new HashSet<>();
-        try (Cursor c = db.rawQuery("SELECT record_id FROM notes WHERE dataset_id=? AND (remark<>'' OR phone<>'')", new String[]{dst})) {
+        try (Cursor c = db.rawQuery("SELECT record_id FROM notes WHERE dataset_id=? AND (remark<>'' OR phone<>'' OR COALESCE(status,'')<>'')", new String[]{dst})) {
             while (c.moveToNext()) existingDstNotes.add(c.getLong(0));
         }
 
@@ -1744,8 +2082,8 @@ public final class DataStore {
         long now = System.currentTimeMillis();
         db.beginTransaction();
         try {
-            try (Cursor c = db.rawQuery("SELECT r.account,r.asset,n.phone,n.remark FROM notes n JOIN records r ON r.dataset_id=n.dataset_id AND r.id=n.record_id WHERE n.dataset_id=? AND (n.remark<>'' OR n.phone<>'')", new String[]{src});
-                 SQLiteStatement insert = db.compileStatement("INSERT OR REPLACE INTO notes(dataset_id,record_id,phone,remark,updatedAt) VALUES(?,?,?,?,?)")) {
+            try (Cursor c = db.rawQuery("SELECT r.account,r.asset,n.phone,n.remark,COALESCE(n.status,'') FROM notes n JOIN records r ON r.dataset_id=n.dataset_id AND r.id=n.record_id WHERE n.dataset_id=? AND (n.remark<>'' OR n.phone<>'' OR COALESCE(n.status,'')<>'')", new String[]{src});
+                 SQLiteStatement insert = db.compileStatement("INSERT OR REPLACE INTO notes(dataset_id,record_id,phone,remark,status,updatedAt) VALUES(?,?,?,?,?,?)")) {
                 while (c.moveToNext()) {
                     String acc = c.getString(0).trim().toLowerCase(Locale.ROOT);
                     String ass = c.getString(1).trim().toLowerCase(Locale.ROOT);
@@ -1759,7 +2097,8 @@ public final class DataStore {
                     insert.bindLong(2, targetId);
                     insert.bindString(3, c.getString(2));
                     insert.bindString(4, c.getString(3));
-                    insert.bindLong(5, now);
+                    insert.bindString(5, NoteBackup.normalizeStatus(c.getString(4)));
+                    insert.bindLong(6, now);
                     insert.executeInsert();
                     migrated++;
                 }
@@ -1771,7 +2110,7 @@ public final class DataStore {
         advancedCacheKey = "";
         advancedCacheIds.clear();
         return new JSONObject().put("migrated", migrated).put("skipped", skipped).put("unmatched", unmatched)
-                .put("noteCount", count("SELECT COUNT(*) FROM notes WHERE dataset_id=? AND (remark<>'' OR phone<>'')", new String[]{dst}));
+                .put("noteCount", count("SELECT COUNT(*) FROM notes WHERE dataset_id=? AND (remark<>'' OR phone<>'' OR COALESCE(status,'')<>'')", new String[]{dst}));
     }
 
     /** Returns fast per-database health check & top area distribution metrics for Data Tab dashboard. */
@@ -1784,7 +2123,9 @@ public final class DataStore {
         long distinctBoxes = count("SELECT COUNT(DISTINCT boxAsset) FROM records WHERE dataset_id=? AND TRIM(boxAsset)<>''", new String[]{target});
         long missingPhone = count("SELECT COUNT(*) FROM records WHERE dataset_id=? AND TRIM(phone)=''", new String[]{target});
         long missingBoxPos = count("SELECT COUNT(*) FROM records WHERE dataset_id=? AND TRIM(boxAsset)<>'' AND (TRIM(boxRow)='' OR TRIM(boxColumn)='')", new String[]{target});
-        long noteCount = count("SELECT COUNT(*) FROM notes WHERE dataset_id=? AND (remark<>'' OR phone<>'')", new String[]{target});
+        long noteCount = count("SELECT COUNT(*) FROM notes WHERE dataset_id=? AND (remark<>'' OR phone<>'' OR COALESCE(status,'')<>'')", new String[]{target});
+        long statusOkCount = count("SELECT COUNT(*) FROM notes WHERE dataset_id=? AND status='ok'", new String[]{target});
+        long statusIssueCount = count("SELECT COUNT(*) FROM notes WHERE dataset_id=? AND status='issue'", new String[]{target});
 
         JSONArray topAreas = new JSONArray();
         try (Cursor c = db.rawQuery("SELECT CASE WHEN TRIM(area)<>'' THEN TRIM(area) ELSE TRIM(standardArea) END AS aName, COUNT(*) AS cnt FROM records WHERE dataset_id=? AND (TRIM(area)<>'' OR TRIM(standardArea)<>'') GROUP BY aName ORDER BY cnt DESC, aName ASC LIMIT 15", new String[]{target})) {
@@ -1817,6 +2158,7 @@ public final class DataStore {
         return new JSONObject().put("databaseId", target).put("totalRecords", total)
                 .put("distinctBoxes", distinctBoxes).put("missingPhoneCount", missingPhone)
                 .put("missingBoxPosCount", missingBoxPos).put("noteCount", noteCount)
+                .put("statusOkCount", statusOkCount).put("statusIssueCount", statusIssueCount)
                 .put("topAreas", topAreas).put("duplicatePosBoxes", duplicatePosBoxes);
     }
 
@@ -1939,22 +2281,27 @@ public final class DataStore {
                 try {
                     insertDataset(id, availableName(source.replaceFirst("(?i)\\.csv$", "")), source, headersJson, oldMeta(old, "encoding", ""), updatedAt, false);
                     try (Cursor cursor = old.rawQuery("SELECT id,account,name,asset,area," + (hasPhone ? "phone" : "''") + ",raw FROM records ORDER BY id", null);
-                         SQLiteStatement statement = db.compileStatement("INSERT INTO records(id,dataset_id,account,name,asset,area,phone,boxAsset,boxRow,boxColumn,areaCode,standardArea,address,raw) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)")) {
+                         SQLiteStatement statement = db.compileStatement("INSERT INTO records(id,dataset_id,account,name,asset,area,phone,boxAsset,boxRow,boxColumn,areaCode,standardArea,address,namePinyin,areaPinyin,raw) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")) {
                         while (cursor.moveToNext()) {
                             String phone = cursor.getString(5);
                             if (!hasPhone && phoneColumn >= 0) {
                                 try { phone = PhoneNumbers.normalize(new JSONArray(cursor.getString(6)).optString(phoneColumn, "")); }
                                 catch (JSONException badRow) { phone = ""; }
                             }
+                            String recName = cursor.getString(2);
+                            String recArea = cursor.getString(4);
+                            String recStdArea = recoverLocation(cursor.getString(6), standardAreaColumn, false);
                             statement.clearBindings(); statement.bindLong(1, cursor.getLong(0) + idOffset); statement.bindString(2, id);
                             for (int i = 1; i <= 4; i++) statement.bindString(i + 2, cursor.getString(i));
                             statement.bindString(7, phone == null ? "" : phone); statement.bindString(8, recoverBoxAsset(cursor.getString(6), boxAssetColumn));
                             statement.bindString(9, recoverPosition(cursor.getString(6), boxRowColumn));
                             statement.bindString(10, recoverPosition(cursor.getString(6), boxColumnColumn));
                             statement.bindString(11, recoverLocation(cursor.getString(6), areaCodeColumn, true));
-                            statement.bindString(12, recoverLocation(cursor.getString(6), standardAreaColumn, false));
+                            statement.bindString(12, recStdArea);
                             statement.bindString(13, recoverLocation(cursor.getString(6), addressColumn, false));
-                            statement.bindString(14, cursor.getString(6)); statement.executeInsert();
+                            statement.bindString(14, PinyinHelper.initials(recName));
+                            statement.bindString(15, PinyinHelper.initials(recArea.trim().isEmpty() ? recStdArea : recArea));
+                            statement.bindString(16, cursor.getString(6)); statement.executeInsert();
                         }
                     }
                     try (Cursor cursor = old.rawQuery("SELECT query,mode,recordId,name,account,area,time FROM history ORDER BY time,id", null)) {

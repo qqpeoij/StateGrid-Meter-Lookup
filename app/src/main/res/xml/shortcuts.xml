@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="quick_scan"
+        android:enabled="true"
+        android:icon="@drawable/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_scan_short"
+        android:shortcutLongLabel="@string/shortcut_scan_long">
+        <intent
+            android:action="cn.tongshi.lookup.ACTION_QUICK_SCAN"
+            android:targetPackage="cn.tongshi.lookup"
+            android:targetClass="cn.tongshi.lookup.MainActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="quick_batch_scan"
+        android:enabled="true"
+        android:icon="@drawable/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_batch_short"
+        android:shortcutLongLabel="@string/shortcut_batch_long">
+        <intent
+            android:action="cn.tongshi.lookup.ACTION_QUICK_BATCH_SCAN"
+            android:targetPackage="cn.tongshi.lookup"
+            android:targetClass="cn.tongshi.lookup.MainActivity" />
+    </shortcut>
+</shortcuts>

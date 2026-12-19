@@ -19,6 +19,8 @@ import com.google.zxing.common.HybridBinarizer;
 import com.google.zxing.multi.GenericMultipleBarcodeReader;
 import com.google.zxing.multi.qrcode.QRCodeMultiReader;
 
+import java.io.File;
+import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
@@ -56,7 +58,7 @@ final class PhotoBarcodeDecoder {
 
     static List<String> decode(ContentResolver resolver, Uri uri, ScanRules rules, BooleanSupplier cancelled)
             throws IOException {
-        if (uri == null || !"content".equalsIgnoreCase(uri.getScheme()))
+        if (uri == null || (!"content".equalsIgnoreCase(uri.getScheme()) && !"file".equalsIgnoreCase(uri.getScheme())))
             throw new IOException("请选择本地图片文件");
         checkCancelled(cancelled);
         BitmapFactory.Options bounds = new BitmapFactory.Options();
@@ -112,6 +114,13 @@ final class PhotoBarcodeDecoder {
     }
 
     private static InputStream open(ContentResolver resolver, Uri uri) throws IOException {
+        if ("file".equalsIgnoreCase(uri.getScheme())) {
+            String path = uri.getPath();
+            if (path == null || path.trim().isEmpty()) throw new IOException("无法读取所选图片");
+            File file = new File(path);
+            if (!file.isFile() || !file.canRead()) throw new IOException("无法读取所选图片");
+            return new FileInputStream(file);
+        }
         InputStream stream = resolver.openInputStream(uri);
         if (stream == null) throw new IOException("无法读取所选图片");
         return stream;

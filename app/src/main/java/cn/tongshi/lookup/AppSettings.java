@@ -17,6 +17,9 @@ public final class AppSettings {
     static final String KEY_DEFAULT_TORCH = "scan_default_torch";
     static final String KEY_BATCH_COOLDOWN = "scan_batch_cooldown_ms";
     static final String KEY_PRESERVE_BG = "preserve_on_background";
+    static final String KEY_CLOSEUP_ZOOM = "scan_closeup_zoom";
+    static final String KEY_AUTO_CHECK_UPDATE = "auto_check_update";
+    static final String KEY_SKIPPED_UPDATE_CODE = "skipped_update_code";
 
     private AppSettings() {}
 
@@ -89,6 +92,22 @@ public final class AppSettings {
         return prefs(context).getBoolean(KEY_PRESERVE_BG, true);
     }
 
+    public static boolean isCloseupZoom(Context context) {
+        return prefs(context).getBoolean(KEY_CLOSEUP_ZOOM, false);
+    }
+
+    public static boolean isAutoCheckUpdate(Context context) {
+        return prefs(context).getBoolean(KEY_AUTO_CHECK_UPDATE, true);
+    }
+
+    public static int skippedUpdateCode(Context context) {
+        return prefs(context).getInt(KEY_SKIPPED_UPDATE_CODE, 0);
+    }
+
+    public static void setSkippedUpdateCode(Context context, int versionCode) {
+        prefs(context).edit().putInt(KEY_SKIPPED_UPDATE_CODE, versionCode).apply();
+    }
+
     public static int normalizeCooldown(int ms) {
         if (ms <= 1000) return 800;
         if (ms >= 2500) return 3000;
@@ -104,7 +123,9 @@ public final class AppSettings {
                 .put("scanVibrateEnabled", p.getBoolean(KEY_VIBRATE, true))
                 .put("scanDefaultTorch", p.getBoolean(KEY_DEFAULT_TORCH, false))
                 .put("batchCooldownMs", normalizeCooldown(p.getInt(KEY_BATCH_COOLDOWN, 1800)))
-                .put("preserveOnBackground", p.getBoolean(KEY_PRESERVE_BG, true));
+                .put("preserveOnBackground", p.getBoolean(KEY_PRESERVE_BG, true))
+                .put("scanCloseupZoom", p.getBoolean(KEY_CLOSEUP_ZOOM, false))
+                .put("autoCheckUpdate", p.getBoolean(KEY_AUTO_CHECK_UPDATE, true));
     }
 
     public static JSONObject updateFromJson(Context context, String json) throws JSONException {
@@ -124,6 +145,12 @@ public final class AppSettings {
         if (obj.has("preserveOnBackground")) {
             editor.putBoolean(KEY_PRESERVE_BG, obj.optBoolean("preserveOnBackground", true));
         }
+        if (obj.has("scanCloseupZoom")) {
+            editor.putBoolean(KEY_CLOSEUP_ZOOM, obj.optBoolean("scanCloseupZoom", false));
+        }
+        if (obj.has("autoCheckUpdate")) {
+            editor.putBoolean(KEY_AUTO_CHECK_UPDATE, obj.optBoolean("autoCheckUpdate", true));
+        }
         editor.apply();
         return toJson(context);
     }
@@ -137,6 +164,9 @@ public final class AppSettings {
                 .putBoolean(KEY_DEFAULT_TORCH, false)
                 .putInt(KEY_BATCH_COOLDOWN, 1800)
                 .putBoolean(KEY_PRESERVE_BG, true)
+                .putBoolean(KEY_CLOSEUP_ZOOM, false)
+                .putBoolean(KEY_AUTO_CHECK_UPDATE, true)
+                .putInt(KEY_SKIPPED_UPDATE_CODE, 0)
                 .apply();
         return toJson(context);
     }

@@ -19,6 +19,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.hardware.Camera;
 import android.media.AudioManager;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.HandlerThread;
@@ -34,7 +35,9 @@ import android.view.ScaleGestureDetector;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.text.InputType;
 import android.widget.LinearLayout;
 import android.widget.SeekBar;
 import android.widget.TextView;
@@ -111,6 +114,9 @@ public final class ScannerActivity extends Activity implements SurfaceHolder.Cal
     private TextView batchStatus;
     private Button batchUndoButton;
     private Button batchDoneButton;
+    private Button switchLensButton;
+    private final List<Integer> backCameraIds = new ArrayList<>();
+    private int backCameraCursor;
     private final Runnable autoRefocusTask = this::periodicFocusFallback;
     // Changed only on the UI thread; volatile also cancels background work after pause.
     private volatile int session;
@@ -165,6 +171,8 @@ public final class ScannerActivity extends Activity implements SurfaceHolder.Cal
             if (extPhoto != null && !extPhoto.trim().isEmpty()) pendingPhoto = Uri.parse(extPhoto.trim());
         }
         if (state != null) requestedZoomRatio = state.getDouble("zoomRatio", 1);
+        else if (AppSettings.isCloseupZoom(this)) requestedZoomRatio = 2.0;
+        detectBackCameras();
         decodeThread = new HandlerThread("BarcodeDecode");
         decodeThread.start();
         decoder = new Handler(decodeThread.getLooper());
@@ -257,11 +265,19 @@ public final class ScannerActivity extends Activity implements SurfaceHolder.Cal
             }
         });
         zoomRow.addView(zoomSlider, new LinearLayout.LayoutParams(0, dp(36), 1));
+        switchLensButton = action("切镜头", false);
+        switchLensButton.setTextSize(11);
+        switchLensButton.setPadding(dp(8), 0, dp(8), 0);
+        switchLensButton.setVisibility(backCameraIds.size() > 1 ? View.VISIBLE : View.GONE);
+        switchLensButton.setOnClickListener(v -> cycleBackCamera());
+        LinearLayout.LayoutParams lensParams = new LinearLayout.LayoutParams(-2, dp(30));
+        lensParams.setMargins(dp(6), 0, 0, 0);
+        zoomRow.addView(switchLensButton, lensParams);
         zoomPanel.addView(zoomRow);
         zoomShortcuts = new LinearLayout(this);
         zoomShortcuts.setGravity(Gravity.CENTER);
         zoomPanel.addView(zoomShortcuts, new LinearLayout.LayoutParams(-1, dp(30)));
-        FrameLayout.LayoutParams zoomParams = new FrameLayout.LayoutParams(-1, -2, Gravity.TOP);
+        final FrameLayout.LayoutParams zoomParams = new FrameLayout.LayoutParams(-1, -2, Gravity.TOP);
         zoomParams.setMargins(dp(20), dp(80), dp(20), 0);
         root.addView(zoomPanel, zoomParams);
 
@@ -278,12 +294,19 @@ public final class ScannerActivity extends Activity implements SurfaceHolder.Cal
         batchStatus = text("连续扫码：已扫 0 个", 12, Color.rgb(218, 240, 236));
         batchStatus.setOnClickListener(v -> showBatchManagerDialog());
         batchBar.addView(batchStatus, new LinearLayout.LayoutParams(0, -2, 1));
+        Button batchManualButton = action("手输", false);
+        batchManualButton.setTextSize(12);
+        batchManualButton.setPadding(dp(8), 0, dp(8), 0);
+        batchManualButton.setOnClickListener(v -> promptManualBatchEntry());
+        LinearLayout.LayoutParams manualBtnParams = new LinearLayout.LayoutParams(-2, dp(36));
+        manualBtnParams.setMargins(dp(4), 0, dp(4), 0);
+        batchBar.addView(batchManualButton, manualBtnParams);
         batchUndoButton = action("撤销", false);
         batchUndoButton.setTextSize(12);
         batchUndoButton.setPadding(dp(9), 0, dp(9), 0);
         batchUndoButton.setOnClickListener(v -> undoLastBatchCode());
         LinearLayout.LayoutParams undoParams = new LinearLayout.LayoutParams(-2, dp(36));
-        undoParams.setMargins(dp(4), 0, dp(4), 0);
+        undoParams.setMargins(0, 0, dp(4), 0);
         batchBar.addView(batchUndoButton, undoParams);
         Button batchClear = action("清空", false);
         batchClear.setTextSize(12);
@@ -355,7 +378,74 @@ public final class ScannerActivity extends Activity implements SurfaceHolder.Cal
         root.addView(notice, noticeParams);
         notice.setVisibility(View.GONE);
         setContentView(root);
+        root.setOnApplyWindowInsetsListener((v, insets) -> {
+            int topInset = insets.getSystemWindowInsetTop();
+            int bottomInset = insets.getSystemWindowInsetBottom();
+            if (Build.VERSION.SDK_INT >= 28 && insets.getDisplayCutout() != null) {
+                topInset = Math.max(topInset, insets.getDisplayCutout().getSafeInsetTop());
+            }
+            header.setPadding(dp(12), dp(10) + topInset, dp(16), dp(10));
+            header.setLayoutParams(new FrameLayout.LayoutParams(-1, dp(72) + topInset, Gravity.TOP));
+            zoomParams.setMargins(dp(20), dp(80) + topInset, dp(20), 0);
+            zoomPanel.setLayoutParams(zoomParams);
+            footer.setPadding(dp(24), dp(16), dp(24), dp(20) + bottomInset);
+            return insets;
+        });
+        root.requestApplyInsets();
         updateBatchUi(null);
+    }
+
+    private void detectBackCameras() {
+        backCameraIds.clear();
+        try {
+            int count = Camera.getNumberOfCameras();
+            Camera.CameraInfo info = new Camera.CameraInfo();
+            for (int i = 0; i < count; i++) {
+                Camera.getCameraInfo(i, info);
+                if (info.facing == Camera.CameraInfo.CAMERA_FACING_BACK) backCameraIds.add(i);
+            }
+        } catch (RuntimeException ignored) { }
+    }
+
+    private void cycleBackCamera() {
+        if (backCameraIds.size() < 2 || !resumed || finished) return;
+        backCameraCursor = (backCameraCursor + 1) % backCameraIds.size();
+        closeCamera();
+        openCameraIfReady();
+        Toast.makeText(this, "已切换后置镜头 #" + (backCameraCursor + 1), Toast.LENGTH_SHORT).show();
+    }
+
+    private void promptManualBatchEntry() {
+        if (!resumed || finished) return;
+        closeCamera();
+        photoChoiceVisible = true;
+        final EditText input = new EditText(this);
+        input.setHint("输入完整资产号或电表后4~8位尾号");
+        input.setInputType(InputType.TYPE_CLASS_NUMBER);
+        input.setSingleLine(true);
+        int pad = dp(18);
+        FrameLayout box = new FrameLayout(this);
+        box.setPadding(pad, dp(8), pad, 0);
+        box.addView(input);
+        new AlertDialog.Builder(this).setTitle("手输补录电表号")
+                .setView(box)
+                .setPositiveButton("加入清单", (d, w) -> {
+                    String val = input.getText() == null ? "" : input.getText().toString().trim();
+                    photoChoiceVisible = false;
+                    if (!val.isEmpty()) {
+                        boolean added = batchCodes.add(val);
+                        lastBatchCode = val;
+                        lastBatchAt = android.os.SystemClock.uptimeMillis();
+                        if (added) notifySuccessFeedback();
+                        else notifyDuplicateFeedback();
+                        String tail = val.length() > 8 ? "…" + val.substring(val.length() - 8) : val;
+                        updateBatchUi(added ? ("已手输补录：" + tail) : ("清单中已有：" + tail));
+                    }
+                    resumeCamera();
+                })
+                .setNegativeButton("取消", (d, w) -> continueAfterPhoto())
+                .setOnCancelListener(d -> continueAfterPhoto())
+                .show();
     }
 
     @Override protected void onResume() {
@@ -476,11 +566,17 @@ public final class ScannerActivity extends Activity implements SurfaceHolder.Cal
             int count = Camera.getNumberOfCameras();
             if (count == 0) throw new IllegalStateException("No camera");
             int selected = 0;
-            Camera.CameraInfo info = new Camera.CameraInfo();
-            for (int i = 0; i < count; i++) {
-                Camera.getCameraInfo(i, info);
-                if (info.facing == Camera.CameraInfo.CAMERA_FACING_BACK) { selected = i; break; }
+            if (!backCameraIds.isEmpty()) {
+                if (backCameraCursor < 0 || backCameraCursor >= backCameraIds.size()) backCameraCursor = 0;
+                selected = backCameraIds.get(backCameraCursor);
+            } else {
+                Camera.CameraInfo scanInfo = new Camera.CameraInfo();
+                for (int i = 0; i < count; i++) {
+                    Camera.getCameraInfo(i, scanInfo);
+                    if (scanInfo.facing == Camera.CameraInfo.CAMERA_FACING_BACK) { selected = i; break; }
+                }
             }
+            Camera.CameraInfo info = new Camera.CameraInfo();
             Camera.getCameraInfo(selected, info);
             opened = Camera.open(selected);
             configureCamera(opened);
@@ -942,6 +1038,19 @@ public final class ScannerActivity extends Activity implements SurfaceHolder.Cal
                             try { active.cancelAutoFocus(); } catch (RuntimeException ignored) { }
                         }
                     }, 500);
+                    main.postDelayed(() -> {
+                        if (camera == active && resumed) {
+                            try {
+                                Camera.Parameters p = active.getParameters();
+                                List<String> fm = p.getSupportedFocusModes();
+                                if (fm != null && fm.contains(Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE)
+                                        && !Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE.equals(p.getFocusMode())) {
+                                    p.setFocusMode(Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE);
+                                    active.setParameters(p);
+                                }
+                            } catch (RuntimeException ignored) { }
+                        }
+                    }, 2500);
                 });
             }
         } catch (RuntimeException ignored) { }
@@ -1075,7 +1184,7 @@ public final class ScannerActivity extends Activity implements SurfaceHolder.Cal
             return;
         }
         Uri selected = data.getData();
-        if (!"content".equalsIgnoreCase(selected.getScheme())) {
+        if (!"content".equalsIgnoreCase(selected.getScheme()) && !"file".equalsIgnoreCase(selected.getScheme())) {
             Toast.makeText(this, "请选择系统图片选择器中的图片", Toast.LENGTH_LONG).show();
             resumeCamera();
             return;
@@ -1142,11 +1251,23 @@ public final class ScannerActivity extends Activity implements SurfaceHolder.Cal
         String first = values.get(0).replace('\n', ' ').replace('\r', ' ');
         String preview = first.length() > 32 ? first.substring(0, 32) + "…" : first;
         String msg = (scanRules.enabled() ? ruleDescription() + "。\n" : "")
-                + "图片中检测到以下通用条码（共 " + first.length() + " 位）：\n" + preview + "\n\n是否仍直接用此条码搜索当前数据库？";
+                + "图片中检测到以下通用条码（共 " + first.length() + " 位）：\n" + preview
+                + (batchMode ? "\n\n是否直接加入当前连扫清单？" : "\n\n是否仍直接用此条码搜索当前数据库？");
         new AlertDialog.Builder(this).setTitle("条码位数与当前库不符")
                 .setMessage(msg)
-                .setPositiveButton("直接按此码搜索", (d, w) -> {
+                .setPositiveButton(batchMode ? "加入连扫清单" : "直接按此码搜索", (d, w) -> {
                     photoChoiceVisible = false;
+                    if (batchMode) {
+                        boolean added = batchCodes.add(first);
+                        lastBatchCode = first;
+                        lastBatchAt = android.os.SystemClock.uptimeMillis();
+                        if (added) notifySuccessFeedback();
+                        else notifyDuplicateFeedback();
+                        String tail = first.length() > 8 ? "…" + first.substring(first.length() - 8) : first;
+                        updateBatchUi(added ? ("已加入清单：" + tail) : ("清单中已有：" + tail));
+                        continueAfterPhoto();
+                        return;
+                    }
                     notifySuccessFeedback();
                     finished = true;
                     photoSession++;
