@@ -214,7 +214,7 @@ public final class WebDavSync {
                 .put("csvGzipB64", csvGzipB64);
         if (nativeSettings != null) {
             JSONObject cleanNative = new JSONObject(nativeSettings.toString());
-            String[] stripKeys = {"webDavUrl", "webDavUser", "webDavPassMasked", "webDavDeviceId", "webDavLastSyncAt", "amapKey", "amapKeyMasked", "amapKeySet"};
+            String[] stripKeys = {"webDavUrl", "webDavUser", "webDavPassMasked", "webDavDeviceId", "webDavLastSyncAt", "webDavAuthor", "webDavPendingUpload", "amapKey", "amapKeyMasked", "amapKeySet"};
             for (String k : stripKeys) cleanNative.remove(k);
             root.put("nativeSettings", cleanNative);
         }
@@ -335,7 +335,7 @@ public final class WebDavSync {
             throws IOException, JSONException {
         JSONArray locs = new JSONArray();
         try (Cursor c = db.rawQuery(
-                "SELECT boxAsset,lat,lng,accuracy,label,updatedAt FROM box_locations ORDER BY updatedAt DESC", null)) {
+                "SELECT boxAsset,lat,lng,accuracy,label,updatedAt,COALESCE(author,'') FROM box_locations ORDER BY updatedAt DESC", null)) {
             while (c.moveToNext()) {
                 locs.put(new JSONObject()
                         .put("boxAsset", c.getString(0))
@@ -343,13 +343,25 @@ public final class WebDavSync {
                         .put("lng", Double.parseDouble(c.getString(2)))
                         .put("accuracy", Double.parseDouble(c.getString(3)))
                         .put("label", c.getString(4))
-                        .put("updatedAt", c.getLong(5)));
+                        .put("updatedAt", c.getLong(5))
+                        .put("author", c.getString(6)));
             }
         }
+        JSONArray deletedLocs = new JSONArray();
+        long cutoff = System.currentTimeMillis() - 90L * 24L * 3600L * 1000L;
+        try (Cursor c = db.rawQuery(
+                "SELECT boxAsset,deletedAt FROM location_deletions WHERE deletedAt >= ? ORDER BY deletedAt DESC",
+                new String[]{String.valueOf(cutoff)})) {
+            while (c.moveToNext()) {
+                deletedLocs.put(new JSONObject()
+                        .put("boxAsset", c.getString(0))
+                        .put("deletedAt", c.getLong(1)));
+            }
+        } catch (RuntimeException ignored) {}
         JSONArray notes = new JSONArray();
         if (datasetId != null && !datasetId.isEmpty()) {
             try (Cursor c = db.rawQuery(
-                    "SELECT r.account,r.asset,n.phone,n.remark,COALESCE(n.status,''),n.updatedAt "
+                    "SELECT r.account,r.asset,n.phone,n.remark,COALESCE(n.status,''),n.updatedAt,COALESCE(n.author,'') "
                             + "FROM notes n JOIN records r ON r.dataset_id=n.dataset_id AND r.id=n.record_id "
                             + "WHERE n.dataset_id=? AND (n.remark<>'' OR n.phone<>'' OR COALESCE(n.status,'')<>'')",
                     new String[]{datasetId})) {
@@ -360,7 +372,8 @@ public final class WebDavSync {
                             .put("phone", c.getString(2))
                             .put("remark", c.getString(3))
                             .put("status", NoteBackup.normalizeStatus(c.getString(4)))
-                            .put("updatedAt", c.getLong(5)));
+                            .put("updatedAt", c.getLong(5))
+                            .put("author", c.getString(6)));
                 }
             }
         }
@@ -369,16 +382,17 @@ public final class WebDavSync {
                 .put("deviceId", deviceId == null ? "" : deviceId)
                 .put("exportedAt", System.currentTimeMillis())
                 .put("boxLocations", locs)
+                .put("deletedLocations", deletedLocs)
                 .put("notes", notes);
         byte[] plain = root.toString().getBytes(StandardCharsets.UTF_8);
         return NoteBackup.encryptEnvelope(plain, envPassword).getBytes(StandardCharsets.UTF_8);
     }
 
-    /** Decrypts and merges peer sync payload using Last-Write-Wins timestamps. */
+    /** Decrypts and merges peer sync payload using Last-Write-Wins timestamps + location deletion tombstones. */
     public static JSONObject mergeSyncPayload(SQLiteDatabase db, String datasetId, byte[] rawBytes, String envPassword)
             throws IOException, JSONException {
         if (rawBytes == null || rawBytes.length == 0) {
-            return new JSONObject().put("locationsMerged", 0).put("notesMerged", 0);
+            return new JSONObject().put("locationsMerged", 0).put("notesMerged", 0).put("locationsDeleted", 0);
         }
         String text = new String(rawBytes, StandardCharsets.UTF_8).trim();
         JSONObject env = new JSONObject(text);
@@ -391,18 +405,53 @@ public final class WebDavSync {
             throw new IOException("无效的同步包格式");
         }
 
-        int locMerged = 0, notesMerged = 0;
+        int locMerged = 0, notesMerged = 0, locDeleted = 0;
         Map<String, Long> localLocTs = new HashMap<>();
         try (Cursor c = db.rawQuery("SELECT boxAsset,updatedAt FROM box_locations", null)) {
             while (c.moveToNext()) localLocTs.put(c.getString(0).trim().toLowerCase(Locale.ROOT), c.getLong(1));
         }
+        Map<String, Long> localDelTs = new HashMap<>();
+        try (Cursor c = db.rawQuery("SELECT boxAsset,deletedAt FROM location_deletions", null)) {
+            while (c.moveToNext()) localDelTs.put(c.getString(0).trim().toLowerCase(Locale.ROOT), c.getLong(1));
+        } catch (RuntimeException ignored) {}
 
         db.beginTransaction();
         try {
+            // 1. Apply remote location deletions first (prevents zombie resurrection)
+            JSONArray dels = root.optJSONArray("deletedLocations");
+            if (dels != null && dels.length() > 0) {
+                try (SQLiteStatement tombSt = db.compileStatement(
+                        "INSERT OR REPLACE INTO location_deletions(boxAsset,deletedAt) VALUES(?,?)")) {
+                    for (int i = 0; i < dels.length(); i++) {
+                        JSONObject dl = dels.optJSONObject(i);
+                        if (dl == null) continue;
+                        String box = dl.optString("boxAsset", "").trim();
+                        long delTs = dl.optLong("deletedAt", 0L);
+                        if (box.isEmpty() || delTs <= 0L) continue;
+                        String key = box.toLowerCase(Locale.ROOT);
+                        Long curDel = localDelTs.get(key);
+                        if (curDel == null || delTs > curDel) {
+                            tombSt.clearBindings();
+                            tombSt.bindString(1, box);
+                            tombSt.bindLong(2, delTs);
+                            tombSt.executeInsert();
+                            localDelTs.put(key, delTs);
+                        }
+                        Long curLoc = localLocTs.get(key);
+                        if (curLoc != null && delTs > curLoc) {
+                            db.delete("box_locations", "boxAsset=? COLLATE NOCASE", new String[]{box});
+                            localLocTs.remove(key);
+                            locDeleted++;
+                        }
+                    }
+                }
+            }
+
+            // 2. Merge remote box/meter locations (skip if tombstoned newer than updatedAt)
             JSONArray locs = root.optJSONArray("boxLocations");
             if (locs != null && locs.length() > 0) {
                 try (SQLiteStatement st = db.compileStatement(
-                        "INSERT OR REPLACE INTO box_locations(boxAsset,lat,lng,accuracy,label,updatedAt) VALUES(?,?,?,?,?,?)")) {
+                        "INSERT OR REPLACE INTO box_locations(boxAsset,lat,lng,accuracy,label,updatedAt,author) VALUES(?,?,?,?,?,?,?)")) {
                     for (int i = 0; i < locs.length(); i++) {
                         JSONObject lo = locs.optJSONObject(i);
                         if (lo == null) continue;
@@ -413,6 +462,8 @@ public final class WebDavSync {
                         if (box.isEmpty() || Double.isNaN(lat) || Double.isNaN(lng)) continue;
                         if (Math.abs(lat) > 90 || Math.abs(lng) > 180) continue;
                         String key = box.toLowerCase(Locale.ROOT);
+                        Long delTs = localDelTs.get(key);
+                        if (delTs != null && delTs >= remoteTs) continue;
                         Long curTs = localLocTs.get(key);
                         if (curTs != null && curTs >= remoteTs) continue;
                         st.clearBindings();
@@ -422,6 +473,7 @@ public final class WebDavSync {
                         st.bindString(4, String.valueOf(lo.optDouble("accuracy", 0)));
                         st.bindString(5, trimMax(lo.optString("label", ""), 120));
                         st.bindLong(6, remoteTs);
+                        st.bindString(7, trimMax(lo.optString("author", ""), 24));
                         st.executeInsert();
                         localLocTs.put(key, remoteTs);
                         locMerged++;
@@ -429,6 +481,7 @@ public final class WebDavSync {
                 }
             }
 
+            // 3. Merge remote notes with author attribution
             JSONArray notes = root.optJSONArray("notes");
             if (notes != null && notes.length() > 0 && datasetId != null && !datasetId.isEmpty()) {
                 Map<String, Long> byAccount = new HashMap<>();
@@ -449,7 +502,7 @@ public final class WebDavSync {
                     while (c.moveToNext()) localNoteTs.put(c.getLong(0), c.getLong(1));
                 }
                 try (SQLiteStatement st = db.compileStatement(
-                        "INSERT OR REPLACE INTO notes(dataset_id,record_id,phone,remark,status,updatedAt) VALUES(?,?,?,?,?,?)")) {
+                        "INSERT OR REPLACE INTO notes(dataset_id,record_id,phone,remark,status,updatedAt,author) VALUES(?,?,?,?,?,?,?)")) {
                     for (int i = 0; i < notes.length(); i++) {
                         JSONObject no = notes.optJSONObject(i);
                         if (no == null) continue;
@@ -468,6 +521,7 @@ public final class WebDavSync {
                         st.bindString(4, trimMax(no.optString("remark", ""), 500));
                         st.bindString(5, NoteBackup.normalizeStatus(no.optString("status", "")));
                         st.bindLong(6, remoteTs);
+                        st.bindString(7, trimMax(no.optString("author", ""), 24));
                         st.executeInsert();
                         localNoteTs.put(targetId, remoteTs);
                         notesMerged++;
@@ -478,7 +532,10 @@ public final class WebDavSync {
         } finally {
             db.endTransaction();
         }
-        return new JSONObject().put("locationsMerged", locMerged).put("notesMerged", notesMerged);
+        return new JSONObject()
+                .put("locationsMerged", locMerged)
+                .put("notesMerged", notesMerged)
+                .put("locationsDeleted", locDeleted);
     }
 
     public static JSONObject testConnection(String rawUrl, String user, String pass) throws IOException, JSONException {
@@ -559,7 +616,7 @@ public final class WebDavSync {
             throw new IOException("读取同步目录失败（HTTP " + pf.status + "）");
         }
         List<String> files = parsePropfindTsyncFiles(new String(pf.body, StandardCharsets.UTF_8));
-        int peersDownloaded = 0, locMerged = 0, notesMerged = 0, decryptErrors = 0;
+        int peersDownloaded = 0, locMerged = 0, notesMerged = 0, locDeleted = 0, decryptErrors = 0;
         for (String name : files) {
             if (ownFile.equalsIgnoreCase(name)) continue;
             HttpResponse getResp = request("GET", url + name, u, p, Collections.emptyMap(), null);
@@ -568,6 +625,7 @@ public final class WebDavSync {
                     JSONObject merged = store.mergeSyncBytes(datasetId, getResp.body, envPwd);
                     locMerged += merged.optInt("locationsMerged", 0);
                     notesMerged += merged.optInt("notesMerged", 0);
+                    locDeleted += merged.optInt("locationsDeleted", 0);
                     peersDownloaded++;
                 } catch (IOException ignored) {
                     decryptErrors++;
@@ -581,6 +639,7 @@ public final class WebDavSync {
                 .put("peerFiles", peersDownloaded)
                 .put("locationsMerged", locMerged)
                 .put("notesMerged", notesMerged)
+                .put("locationsDeleted", locDeleted)
                 .put("decryptErrors", decryptErrors)
                 .put("syncedAt", now);
     }

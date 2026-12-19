@@ -35,6 +35,8 @@ public final class AppSettings {
     static final String KEY_WEBDAV_AUTO = "webdav_auto_sync";
     static final String KEY_WEBDAV_DEVICE_ID = "webdav_device_id";
     static final String KEY_WEBDAV_LAST_SYNC = "webdav_last_sync_at";
+    static final String KEY_WEBDAV_AUTHOR = "webdav_author";
+    static final String KEY_WEBDAV_PENDING_UPLOAD = "webdav_pending_upload";
     public static final String DEFAULT_SCAN_TTS_FIELDS = "name,tail";
     private static final String[] TTS_FIELD_ORDER = {"pos", "name", "tail", "account", "area", "issue"};
 
@@ -239,6 +241,25 @@ public final class AppSettings {
         prefs(context).edit().putLong(KEY_WEBDAV_LAST_SYNC, ts).apply();
     }
 
+    public static String webDavAuthor(Context context) {
+        String a = prefs(context).getString(KEY_WEBDAV_AUTHOR, "").trim();
+        return a.length() > 24 ? a.substring(0, 24) : a;
+    }
+
+    public static void setWebDavAuthor(Context context, String author) {
+        String clean = author == null ? "" : author.trim();
+        if (clean.length() > 24) clean = clean.substring(0, 24);
+        prefs(context).edit().putString(KEY_WEBDAV_AUTHOR, clean).apply();
+    }
+
+    public static boolean isWebDavPendingUpload(Context context) {
+        return prefs(context).getBoolean(KEY_WEBDAV_PENDING_UPLOAD, false);
+    }
+
+    public static void setWebDavPendingUpload(Context context, boolean pending) {
+        prefs(context).edit().putBoolean(KEY_WEBDAV_PENDING_UPLOAD, pending).apply();
+    }
+
     public static void saveWebDavConfig(Context context, String url, String user, String pass, String syncKey, boolean autoSync) {
         String normUrl = WebDavSync.normalizeWebDavUrl(url);
         if (!normUrl.isEmpty() && !(normUrl.startsWith("https://") || normUrl.startsWith("http://"))) {
@@ -297,6 +318,8 @@ public final class AppSettings {
                 .put("webDavHasKey", !p.getString(KEY_WEBDAV_KEY, "").trim().isEmpty())
                 .put("webDavAutoSync", p.getBoolean(KEY_WEBDAV_AUTO, true))
                 .put("webDavLastSyncAt", p.getLong(KEY_WEBDAV_LAST_SYNC, 0L))
+                .put("webDavAuthor", webDavAuthor(context))
+                .put("webDavPendingUpload", p.getBoolean(KEY_WEBDAV_PENDING_UPLOAD, false))
                 .put("webDavDeviceId", webDavDeviceId(context))
                 .put("amapKey", p.getString(KEY_AMAP_KEY, "").trim())
                 .put("amapKeySet", !p.getString(KEY_AMAP_KEY, "").trim().isEmpty())
@@ -346,6 +369,11 @@ public final class AppSettings {
         }
         if (obj.has("webDavAutoSync")) {
             editor.putBoolean(KEY_WEBDAV_AUTO, obj.optBoolean("webDavAutoSync", true));
+        }
+        if (obj.has("webDavAuthor")) {
+            String clean = obj.optString("webDavAuthor", "").trim();
+            if (clean.length() > 24) clean = clean.substring(0, 24);
+            editor.putString(KEY_WEBDAV_AUTHOR, clean);
         }
         editor.apply();
         return toJson(context);

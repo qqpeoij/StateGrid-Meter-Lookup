@@ -101,6 +101,7 @@ public final class ScannerActivity extends Activity implements SurfaceHolder.Cal
     private int previewHeight;
     private int displayOrientation;
     private boolean batchMode;
+    private boolean batchHasLiveCameraScan;
     private final LinkedHashSet<String> batchCodes = new LinkedHashSet<>();
     private String lastBatchCode = "";
     private long lastBatchAt;
@@ -852,13 +853,84 @@ public final class ScannerActivity extends Activity implements SurfaceHolder.Cal
         lastBatchAt = now;
         boolean added = batchCodes.add(value);
         if (added) {
+            batchHasLiveCameraScan = true;
             notifySuccessFeedback();
         } else {
             notifyDuplicateFeedback();
+            ScanSpeech.speak(this, "已扫过");
         }
         String tail = value.length() > 8 ? "…" + value.substring(value.length() - 8) : value;
         updateBatchUi(added ? ("已录入第 " + batchCodes.size() + " 个：" + tail) : ("清单中已有：" + tail));
+        if (added) lookupBatchFeedbackAsync(value, batchCodes.size());
         main.postDelayed(() -> requestFrame(active, token), 350);
+    }
+
+    private void lookupBatchFeedbackAsync(String code, int seq) {
+        final String target = code == null ? "" : code.trim();
+        if (target.isEmpty()) return;
+        new Thread(() -> {
+            try {
+                java.io.File dbFile = getDatabasePath(DataStore.DATABASE_NAME);
+                if (!dbFile.isFile()) return;
+                android.database.sqlite.SQLiteDatabase rdb = android.database.sqlite.SQLiteDatabase.openDatabase(
+                        dbFile.getPath(), null, android.database.sqlite.SQLiteDatabase.OPEN_READONLY);
+                try {
+                    String activeId = "";
+                    try (android.database.Cursor mc = rdb.rawQuery(
+                            "SELECT value FROM meta WHERE key='activeDataset'", null)) {
+                        if (mc.moveToFirst()) activeId = mc.getString(0);
+                    }
+                    if (activeId.isEmpty()) return;
+                    try (android.database.Cursor c = rdb.rawQuery(
+                            "SELECT name,asset,boxRow,boxColumn,area FROM records "
+                                    + "WHERE dataset_id=? AND (asset=? COLLATE NOCASE OR asset LIKE ? COLLATE NOCASE) LIMIT 1",
+                            new String[]{activeId, target, "%" + target})) {
+                        if (!c.moveToFirst()) return;
+                        String name = c.getString(0);
+                        String asset = c.getString(1);
+                        String row = c.getString(2);
+                        String col = c.getString(3);
+                        String area = c.getString(4);
+                        String pos = (!row.isEmpty() && !col.isEmpty()) ? (row + "行" + col + "列 ") : "";
+                        String uiMsg = "已录入第 " + seq + " 个：" + pos + name;
+                        String ttsText = buildBatchTtsText(name, asset, row, col, area);
+                        main.post(() -> {
+                            if (!finished && resumed) updateBatchUi(uiMsg);
+                        });
+                        if (!ttsText.isEmpty()) ScanSpeech.speak(ScannerActivity.this, ttsText);
+                    }
+                } finally {
+                    rdb.close();
+                }
+            } catch (Throwable ignored) {}
+        }, "tongshi-batch-lookup").start();
+    }
+
+    private String buildBatchTtsText(String name, String asset, String row, String col, String area) {
+        if (!AppSettings.isScanTtsEnabled(this)) return "";
+        String fields = AppSettings.scanTtsFields(this);
+        int len = AppSettings.scanTtsTailLen(this);
+        StringBuilder sb = new StringBuilder();
+        for (String key : fields.split(",")) {
+            String k = key.trim();
+            String part = "";
+            if ("pos".equals(k) && !row.isEmpty() && !col.isEmpty()) part = row + "行" + col + "列";
+            else if ("name".equals(k) && !name.isEmpty()) part = name;
+            else if ("tail".equals(k) && !asset.isEmpty()) {
+                String t = asset.length() > len ? asset.substring(asset.length() - len) : asset;
+                StringBuilder sp = new StringBuilder("尾号 ");
+                for (int i = 0; i < t.length(); i++) {
+                    if (i > 0) sp.append(' ');
+                    sp.append(t.charAt(i));
+                }
+                part = sp.toString();
+            } else if ("area".equals(k) && !area.isEmpty()) part = area;
+            if (!part.isEmpty()) {
+                if (sb.length() > 0) sb.append('，');
+                sb.append(part);
+            }
+        }
+        return sb.toString();
     }
 
     private void finishBatch() {
@@ -870,7 +942,9 @@ public final class ScannerActivity extends Activity implements SurfaceHolder.Cal
         finished = true;
         photoSession++;
         closeCamera();
-        setResult(RESULT_OK, new Intent().putStringArrayListExtra("barcodes", new ArrayList<>(batchCodes)));
+        setResult(RESULT_OK, new Intent()
+                .putStringArrayListExtra("barcodes", new ArrayList<>(batchCodes))
+                .putExtra("from_photo", !batchHasLiveCameraScan));
         finish();
     }
 

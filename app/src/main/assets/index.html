@@ -77,6 +77,10 @@
       <div id="demo-note" class="demo-note hidden"><div><strong>当前为内置《数据导入模板（示例）》</strong><br>可先导出本模板 CSV，用 Excel / WPS 按表头列填入自己的台账数据后再重新导入，即可直接使用。</div><button id="export-template-csv" type="button" class="setting-action-btn">导出模板 CSV</button></div>
       <div class="data-meta"><div class="meta-line"><span class="meta-label">数据文件</span><span class="meta-value" id="data-source">—</span></div><div class="meta-line"><span class="meta-label">更新时间</span><span class="meta-value" id="data-updated">—</span></div></div>
       <section class="database-section"><div class="section-header"><h3>我的数据库</h3><span id="database-total">独立保存</span></div><div id="database-list"><div class="database-loading">正在读取数据库列表</div></div></section>
+      <section class="diag-card hidden" id="trash-section" aria-label="回收站">
+        <div class="diag-head"><h3>回收站（7天内可还原）</h3><span id="trash-count" class="diag-sub">0 份</span></div>
+        <div id="trash-list" class="migrate-list"></div>
+      </section>
       <section class="import-card"><div class="import-title"><svg aria-hidden="true"><use href="#i-upload"/></svg>添加数据库</div><p class="import-description">支持直接选择 Excel（.xlsx）或 CSV 文件（多工作表 Excel 可选导入哪一页），也支持微信/QQ 用其他应用直接打开导入。每次导入都会新增并切换到一份数据库，旧库和各自记录保留。<span class="import-columns">可新增“手机号码”列，也支持同栏填写多个斜杠或换行分隔号码，导入后均可直接拨号。</span><span class="import-columns">还可增加“表箱资产号”列，同箱电表扫码即可查看整箱宫格；没有此列也能正常使用。</span></p><div id="import-feedback" class="error-note hidden" role="status"></div><button id="import-button" class="import-button"><svg aria-hidden="true"><use href="#i-upload"/></svg>导入 CSV / Excel 文件</button></section>
       <section class="diag-card" id="team-bundle-card" aria-label="班组扫码一键导入">
         <div class="diag-head"><h3>班组扫码一键导入（配置 + 加密台账）</h3><span class="diag-sub">仅限同事线下当面分享</span></div>
@@ -204,6 +208,7 @@
         <input id="webdav-user" class="modal-input" type="text" maxlength="120" placeholder="坚果云 / WebDAV 账号（邮箱）" autocomplete="off" style="margin-top:6px">
         <input id="webdav-pass" class="modal-input" type="password" maxlength="120" placeholder="坚果云应用密码（已保存时留空保持不变）" autocomplete="off" style="margin-top:6px">
         <input id="webdav-key" class="modal-input" type="password" maxlength="120" placeholder="可选：班组加密口令（留空则自动用应用密码派生）" autocomplete="off" style="margin-top:6px">
+        <input id="webdav-author" class="modal-input" type="text" maxlength="24" placeholder="可选：我的署名/工位（如：老王，同步时标注是谁录的）" autocomplete="off" style="margin-top:6px">
         <div class="setting-row" style="margin-top:4px"><span><strong>扫码/改备注后自动后台同步</strong><small>有网时自动上传本机增量并拉取同事最新定位与备注</small></span><button id="setting-webdav-auto" type="button" class="setting-pill active" aria-pressed="true">已开启</button></div>
         <div class="setting-inline-actions" style="margin-top:6px">
           <button id="scan-webdav-qr" type="button" class="setting-action-btn">扫码导入配置</button>
@@ -255,7 +260,7 @@
         <div class="setting-row"><span><strong>重新查看新手引导</strong><small>3 屏快速了解模板导入、扫码导航与隐私安全</small></span><button id="open-onboarding" type="button" class="setting-action-btn">查看引导</button></div>
       </section>
       <div class="privacy"><svg aria-hidden="true"><use href="#i-shield"/></svg><div><strong>台账留在手机里</strong><br>台账、查询、扫码、拍照与坐标全程保存在本机，绝不上传任何用户个人信息；联网权限仅用于检查新版本与接收远程公告（可在上方关闭）。</div></div>
-      <button id="open-licenses" class="license-button">开源许可</button><div class="app-version">电能表速查 · 3.1.5</div>
+      <button id="open-licenses" class="license-button">开源许可</button><div class="app-version">电能表速查 · 3.2.0</div>
     </div>
   </main>
   <nav class="bottom-nav" aria-label="主导航"><button class="nav-button active" data-tab="query" aria-current="page"><svg aria-hidden="true"><use href="#i-search"/></svg><span>查询</span></button><button class="nav-button" data-tab="history"><svg aria-hidden="true"><use href="#i-clock"/></svg><span>最近</span></button><button class="nav-button" data-tab="data"><svg aria-hidden="true"><use href="#i-db"/></svg><span>数据</span></button><button class="nav-button" data-tab="sponsor"><svg aria-hidden="true"><use href="#i-heart"/></svg><span>赞赏</span></button><button class="nav-button" data-tab="settings"><svg aria-hidden="true"><use href="#i-settings"/></svg><span>设置</span></button></nav>
@@ -355,7 +360,7 @@
       <h3 id="nearby-title">附近表箱雷达</h3>
       <p id="nearby-desc">按您已记录的表箱 GPS 坐标从近到远排序（已自动 GCJ-02 纠偏）</p>
       <div id="nearby-list" class="migrate-list" style="max-height:280px"></div>
-      <div class="modal-actions"><button id="nearby-refresh" type="button">刷新距离</button><button id="nearby-close" type="button" class="confirm">关闭</button></div>
+      <div class="modal-actions"><button id="backfill-landmarks-btn" type="button">一键补全村名地标</button><button id="nearby-refresh" type="button">刷新距离</button><button id="nearby-close" type="button" class="confirm">关闭</button></div>
     </div>
   </div>
   <div id="photo-overlay" class="qr-overlay hidden" role="dialog" aria-modal="true" aria-label="现场照片大图"><button id="photo-close" class="icon-button" aria-label="关闭照片大图"><svg><use href="#i-close"/></svg></button><img id="photo-large" alt="现场取证照片"><div class="setting-inline-actions" style="max-width:315px;width:100%"><button id="photo-share-btn" type="button" class="save-qr" style="flex:1">分享照片</button><button id="photo-delete-btn" type="button" class="save-qr danger" style="flex:1;background:#602927;color:#ffd5d2">删除照片</button></div></div>
@@ -363,5 +368,23 @@
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 </div>
 <script src="app.js"></script>
+  <div id="sms-template-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="sms-tpl-title">
+    <div class="modal diff-modal-card">
+      <h3 id="sms-tpl-title">快捷联系话术</h3>
+      <p id="sms-tpl-desc">一键生成标准联系话术，可复制发微信或拉起系统短信</p>
+      <div id="sms-tpl-chips" class="segmented" style="margin-bottom:8px">
+        <button type="button" class="seg-btn active" data-sms-tpl="visit">核表预约</button>
+        <button type="button" class="seg-btn" data-sms-tpl="fault">表计故障</button>
+        <button type="button" class="seg-btn" data-sms-tpl="power">停电提醒</button>
+        <button type="button" class="seg-btn" data-sms-tpl="replace">换表通知</button>
+      </div>
+      <textarea id="sms-tpl-text" class="modal-input" rows="4" style="resize:vertical;line-height:1.5"></textarea>
+      <div class="modal-actions">
+        <button id="sms-tpl-copy" type="button">复制发微信</button>
+        <button id="sms-tpl-send" type="button" class="confirm">拉起发短信</button>
+        <button id="sms-tpl-close" type="button">关闭</button>
+      </div>
+    </div>
+  </div>
 </body>
 </html>

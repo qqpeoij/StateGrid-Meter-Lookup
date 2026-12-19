@@ -53,8 +53,10 @@ public class MainActivity extends Activity {
     private String exportDatabaseId,exportName,exportQuery,exportMode,exportFiltersJson,exportBatchBarcodesJson,exportDiffOldId,exportNotePassword;
     private boolean exportFiltered,exportAllFields,exportBatch,exportIncludeLocations=true,currentDarkTheme;
     private String pendingScan;
-    private boolean pendingScanFromPhoto;
+    private boolean pendingScanFromPhoto, pendingBatchFromPhoto;
     private ArrayList<String> pendingBatchBarcodes;
+    private final AtomicBoolean webDavSyncing = new AtomicBoolean(false);
+    private volatile long lastAutoSyncCheckAt;
     private AppOpenTracker openings=new AppOpenTracker(0);
     private boolean pageFinished,homeRequested,dialReturnPending,updateCheckedThisRun,appLockedNow,lockDialogShowing;
     private long lastStoppedAt,openingSequence;
@@ -209,6 +211,7 @@ public class MainActivity extends Activity {
                         JSONObject n=pendingRemoteNotice;pendingRemoteNotice=null;
                         send("remoteNotice","",n,null);
                     }
+                    new Handler(Looper.getMainLooper()).postDelayed(()->triggerBackgroundWebDavSync(false,true),1500);
                 }
             }
         });
@@ -262,6 +265,7 @@ public class MainActivity extends Activity {
             if(lastStoppedAt>0&&System.currentTimeMillis()-lastStoppedAt>=AppLock.timeoutMs(this))appLockedNow=true;
             if(appLockedNow)showAppLockPrompt();
         }
+        if(pageFinished)triggerBackgroundWebDavSync(false,true);
     }
     @Override protected void onStop(){lastStoppedAt=System.currentTimeMillis();openings.stopped();super.onStop();}
     @Override protected void onNewIntent(Intent intent){
@@ -591,10 +595,21 @@ public class MainActivity extends Activity {
         }
         @JavascriptInterface public void getDetail(long recordId,String databaseId,String id){task("detail",id,()->{requireDatabase(databaseId);return store.detail(recordId);});}
         @JavascriptInterface public void saveRecordNote(long recordId,String phone,String remark,String databaseId,String id){
-            task("noteSaved",id,()->{requireDatabase(databaseId);return store.saveRecordNote(recordId,phone,remark);});
+            task("noteSaved",id,()->{
+                requireDatabase(databaseId);
+                String author=AppSettings.webDavAuthor(MainActivity.this);
+                JSONObject res=store.saveRecordNote(recordId,phone,remark,"",author);
+                return res;
+            });
         }
         @JavascriptInterface public void saveRecordNoteWithStatus(long recordId,String phone,String remark,String status,String databaseId,String id){
-            task("noteSaved",id,()->{requireDatabase(databaseId);return store.saveRecordNote(recordId,phone,remark,status);});
+            task("noteSaved",id,()->{
+                requireDatabase(databaseId);
+                String author=AppSettings.webDavAuthor(MainActivity.this);
+                JSONObject res=store.saveRecordNote(recordId,phone,remark,status,author);
+                runOnUiThread(()->triggerBackgroundWebDavSync(true,true));
+                return res;
+            });
         }
         @JavascriptInterface public void searchOtherDatabases(String query,String mode,String databaseId,String id){
             task("otherDbMatches",id,()->{requireDatabase(databaseId);return store.searchOtherDatabases(query,mode);});
@@ -841,7 +856,73 @@ public class MainActivity extends Activity {
             runOnUiThread(()->promptPackTeamBundle(databaseId,uiSettingsJson,id));
         }
         @JavascriptInterface public void deleteBoxLocation(String boxAsset,String id){
-            task("boxLocationDeleted",id,()->{store.deleteBoxLocation(boxAsset);return new JSONObject().put("boxAsset",boxAsset);});
+            task("boxLocationDeleted",id,()->{
+                store.deleteBoxLocation(boxAsset);
+                runOnUiThread(()->triggerBackgroundWebDavSync(true,true));
+                return new JSONObject().put("boxAsset",boxAsset);
+            });
+        }
+        @JavascriptInterface public void promoteAltBoxLocation(String baseKey,String altKey,String id){
+            task("boxLocationPromoted",id,()->{
+                JSONObject res=store.promoteAltBoxLocation(baseKey,altKey);
+                runOnUiThread(()->triggerBackgroundWebDavSync(true,true));
+                return res;
+            });
+        }
+        @JavascriptInterface public void backfillBoxLandmarks(String id){
+            task("landmarksBackfilled",id,()->{
+                String key=AppSettings.amapWebKey(MainActivity.this);
+                if(!AmapService.isValidKeyFormat(key)){
+                    throw new IOException("请先在【设置 → 高德地图增强】配置有效的高德 Web 服务 Key");
+                }
+                JSONArray todo=store.listLocationsNeedingGeocode(30);
+                int updated=0;
+                for(int i=0;i<todo.length();i++){
+                    JSONObject item=todo.getJSONObject(i);
+                    double[] gcj=CoordTransform.wgs84ToGcj02(item.getDouble("lat"),item.getDouble("lng"));
+                    try{
+                        String lbl=AmapService.reverseGeocode(key,gcj[0],gcj[1]);
+                        if(!lbl.isEmpty()){
+                            store.updateBoxLocationLabel(item.getString("boxAsset"),lbl);
+                            updated++;
+                        }
+                    }catch(Exception ignored){}
+                }
+                if(updated>0)runOnUiThread(()->triggerBackgroundWebDavSync(true,true));
+                return new JSONObject().put("checked",todo.length()).put("updated",updated);
+            });
+        }
+        @JavascriptInterface public void setWebDavAuthor(String author,String id){
+            runOnUiThread(()->{
+                AppSettings.setWebDavAuthor(MainActivity.this,author);
+                try{send("nativeSettings",id,buildNativeSettingsJson(),null);}catch(JSONException ignored){}
+            });
+        }
+        @JavascriptInterface public void trashDatabase(String databaseId,String id){
+            task("databaseTrashed",id,()->new JSONObject()
+                    .put("stats",store.trashDatabase(databaseId))
+                    .put("databases",store.listDatabases())
+                    .put("trashed",store.listTrashedDatabases()));
+        }
+        @JavascriptInterface public void restoreDatabase(String databaseId,String id){
+            task("databaseRestored",id,()->new JSONObject()
+                    .put("stats",store.restoreDatabase(databaseId))
+                    .put("databases",store.listDatabases())
+                    .put("trashed",store.listTrashedDatabases()));
+        }
+        @JavascriptInterface public void listTrashedDatabases(String id){
+            task("trashedDatabases",id,()->store.listTrashedDatabases());
+        }
+        @JavascriptInterface public void openSms(String phone,String body){
+            runOnUiThread(()->{
+                String clean=phone==null?"":phone.replaceAll("[^0-9+]","");
+                if(clean.isEmpty()){toast("该户暂无有效手机号");return;}
+                try{
+                    Intent sms=new Intent(Intent.ACTION_SENDTO,Uri.parse("smsto:"+clean));
+                    if(body!=null&&!body.isEmpty())sms.putExtra("sms_body",body);
+                    startActivity(sms);
+                }catch(Exception e){toast("无法打开系统短信应用");}
+            });
         }
         @JavascriptInterface public void navigateTo(double lat,double lng,String label,String address){
             runOnUiThread(()->launchMapNavigation(lat,lng,label,address));
@@ -888,7 +969,14 @@ public class MainActivity extends Activity {
         @JavascriptInterface public void consumeScan(){runOnUiThread(()->{
             if(destroyed||homeRequested)return;
             if(pendingBatchBarcodes!=null&&!pendingBatchBarcodes.isEmpty()){
-                try{JSONObject result=new JSONObject().put("barcodes",new JSONArray(pendingBatchBarcodes));pendingBatchBarcodes=null;send("scanBatch","",result,null);}
+                try{
+                    JSONObject result=new JSONObject()
+                            .put("barcodes",new JSONArray(pendingBatchBarcodes))
+                            .put("fromPhoto",pendingBatchFromPhoto);
+                    pendingBatchBarcodes=null;
+                    pendingBatchFromPhoto=false;
+                    send("scanBatch","",result,null);
+                }
                 catch(JSONException ignored){}
                 return;
             }
@@ -1055,6 +1143,7 @@ public class MainActivity extends Activity {
             ArrayList<String> batch=data.getStringArrayListExtra("barcodes");
             if(batch!=null&&!batch.isEmpty()){
                 pendingBatchBarcodes=batch;
+                pendingBatchFromPhoto=data.getBooleanExtra("from_photo",false);
                 if(web!=null)web.evaluateJavascript("window.onScanAvailable && window.onScanAvailable()",null);
                 return;
             }
@@ -1262,6 +1351,56 @@ public class MainActivity extends Activity {
             .setPositiveButton("解密并导入",(d,w)->runImportNotes(uri,targetDbId,overwrite,input.getText().toString().trim()))
             .show();
     }
+    private AlertDialog createProgressDialog(String title,String initialMsg,TextView[] outText){
+        LinearLayout wrap=new LinearLayout(this);
+        wrap.setOrientation(LinearLayout.HORIZONTAL);
+        wrap.setGravity(Gravity.CENTER_VERTICAL);
+        int p=dp(20);wrap.setPadding(p,p,p,p);
+        ProgressBar pb=new ProgressBar(this);
+        LinearLayout.LayoutParams pbLp=new LinearLayout.LayoutParams(dp(28),dp(28));
+        pbLp.setMargins(0,0,dp(14),0);
+        wrap.addView(pb,pbLp);
+        TextView tv=new TextView(this);
+        tv.setText(initialMsg);
+        tv.setTextSize(14);
+        wrap.addView(tv,new LinearLayout.LayoutParams(0,-2,1f));
+        outText[0]=tv;
+        AlertDialog dlg=new AlertDialog.Builder(this).setTitle(title).setView(wrap).setCancelable(false).create();
+        dlg.show();
+        return dlg;
+    }
+    private void triggerBackgroundWebDavSync(boolean forceImmediate,boolean silent){
+        if(!AppSettings.isWebDavConfigured(this)||!AppSettings.isWebDavAutoSync(this))return;
+        long now=System.currentTimeMillis();
+        if(!forceImmediate&&!AppSettings.isWebDavPendingUpload(this)&&now-lastAutoSyncCheckAt<5L*60L*1000L)return;
+        if(!webDavSyncing.compareAndSet(false,true))return;
+        lastAutoSyncCheckAt=now;
+        new Thread(()->{
+            try{
+                if(store==null)return;
+                String dbId=store.stats().optString("databaseId","");
+                JSONObject res=WebDavSync.syncWithCredentials(store,dbId,
+                        AppSettings.webDavUrl(MainActivity.this),
+                        AppSettings.webDavUser(MainActivity.this),
+                        AppSettings.webDavPass(MainActivity.this),
+                        AppSettings.webDavSyncKey(MainActivity.this),
+                        AppSettings.webDavDeviceId(MainActivity.this));
+                AppSettings.setWebDavLastSyncAt(MainActivity.this,res.optLong("syncedAt",System.currentTimeMillis()));
+                AppSettings.setWebDavPendingUpload(MainActivity.this,false);
+                res.put("settings",buildNativeSettingsJson());
+                res.put("silent",silent);
+                runOnUiThread(()->send("webDavAutoSynced","",res,null));
+            }catch(Exception e){
+                if(forceImmediate)AppSettings.setWebDavPendingUpload(MainActivity.this,true);
+                try{
+                    JSONObject s=buildNativeSettingsJson();
+                    runOnUiThread(()->send("nativeSettings","",s,null));
+                }catch(JSONException ignored){}
+            }finally{
+                webDavSyncing.set(false);
+            }
+        },"tongshi-auto-sync").start();
+    }
     private void promptPackTeamBundle(String databaseId,String uiSettingsJson,String id){
         if(!AppSettings.isWebDavConfigured(this)){
             send("teamBundlePacked",id,null,"请先在【设置 → 班组云同步】配置或扫码导入坚果云");return;
@@ -1279,25 +1418,31 @@ public class MainActivity extends Activity {
                 .setPositiveButton("加密并上传",(d,w)->{
                     String pwd=input.getText()==null?"":input.getText().toString().trim();
                     if(pwd.length()<4){toast("分享密码至少需要 4 位字符");return;}
-                    toast("正在加密并上传到坚果云，请稍候…");
-                    task("teamBundlePacked",id,()->{
-                        String dsName=store.safeDatasetName(databaseId);
-                        byte[] csv=store.exportDatasetCsvBytes(databaseId);
-                        String amapKey=AppSettings.amapWebKey(MainActivity.this);
-                        JSONObject nativePrefs=AppSettings.toJson(MainActivity.this);
-                        JSONObject uiPrefs=null;
-                        if(uiSettingsJson!=null&&!uiSettingsJson.trim().isEmpty()){
-                            try{uiPrefs=new JSONObject(uiSettingsJson);}catch(JSONException ignored){}
+                    final TextView[] tvHolder=new TextView[1];
+                    final AlertDialog prog=createProgressDialog("正在打包上传","1/2 正在导出并 AES-256 加密当前库与设置…",tvHolder);
+                    new Thread(()->{
+                        try{
+                            String dsName=store.safeDatasetName(databaseId);
+                            byte[] csv=store.exportDatasetCsvBytes(databaseId);
+                            String amapKey=AppSettings.amapWebKey(MainActivity.this);
+                            JSONObject nativePrefs=AppSettings.toJson(MainActivity.this);
+                            JSONObject uiPrefs=null;
+                            if(uiSettingsJson!=null&&!uiSettingsJson.trim().isEmpty()){
+                                try{uiPrefs=new JSONObject(uiSettingsJson);}catch(JSONException ignored){}
+                            }
+                            byte[] packed=WebDavSync.packEncryptedBundle(dsName,csv,amapKey,nativePrefs,uiPrefs,pwd);
+                            runOnUiThread(()->{if(tvHolder[0]!=null)tvHolder[0].setText("2/2 正在上传加密分享包到坚果云…");});
+                            JSONObject up=WebDavSync.uploadTeamBundle(
+                                    AppSettings.webDavUrl(MainActivity.this),
+                                    AppSettings.webDavUser(MainActivity.this),
+                                    AppSettings.webDavPass(MainActivity.this),
+                                    WebDavSync.DEFAULT_BUNDLE_FILE,packed);
+                            up.put("datasetName",dsName).put("hasAmapKey",!amapKey.isEmpty()).put("hasSettings",true);
+                            runOnUiThread(()->{try{prog.dismiss();}catch(Exception ignored){}send("teamBundlePacked",id,up,null);});
+                        }catch(Exception e){
+                            runOnUiThread(()->{try{prog.dismiss();}catch(Exception ignored){}send("teamBundlePacked",id,null,message(e));});
                         }
-                        byte[] packed=WebDavSync.packEncryptedBundle(dsName,csv,amapKey,nativePrefs,uiPrefs,pwd);
-                        JSONObject up=WebDavSync.uploadTeamBundle(
-                                AppSettings.webDavUrl(MainActivity.this),
-                                AppSettings.webDavUser(MainActivity.this),
-                                AppSettings.webDavPass(MainActivity.this),
-                                WebDavSync.DEFAULT_BUNDLE_FILE,packed);
-                        up.put("datasetName",dsName).put("hasAmapKey",!amapKey.isEmpty()).put("hasSettings",true);
-                        return up;
-                    });
+                    },"tongshi-bundle-pack").start();
                 })
                 .setNegativeButton("取消",null)
                 .show();
@@ -1317,12 +1462,13 @@ public class MainActivity extends Activity {
         wrap.addView(input);
         new AlertDialog.Builder(this)
                 .setTitle("输入班组分享密码")
-                .setMessage("此二维码包含加密台账、坚果云与高德配置，仅限同事线下当面分享。")
+                .setMessage("扫码导入后将直接切换到坚果云数据库并全面应用云端配置与设置（覆盖本地当前设置）。")
                 .setView(wrap)
-                .setPositiveButton("验证并导入",(d,w)->{
+                .setPositiveButton("验证并切换",(d,w)->{
                     String pwd=input.getText()==null?"":input.getText().toString().trim();
                     if(pwd.isEmpty()){toast("请输入分享密码");return;}
-                    toast("正在验证密码并从坚果云下载加密数据库…");
+                    final TextView[] tvHolder=new TextView[1];
+                    final AlertDialog prog=createProgressDialog("正在导入班组配置","1/4 正在从坚果云下载加密分享包…",tvHolder);
                     new Thread(()->{
                         try{
                             String url=cfg.getString("url");
@@ -1331,37 +1477,56 @@ public class MainActivity extends Activity {
                             String bundleFile=cfg.getString("bundleFile");
                             String syncKey=cfg.optString("syncKey","");
                             byte[] enc=WebDavSync.downloadTeamBundle(url,user,pass,bundleFile);
+                            runOnUiThread(()->{if(tvHolder[0]!=null)tvHolder[0].setText("2/4 正在验证密码并解密数据库…");});
                             JSONObject bundle=WebDavSync.unpackEncryptedBundle(enc,pwd);
                             byte[] csv=WebDavSync.gunzipBase64(bundle.getString("csvGzipB64"));
                             String dsName=bundle.optString("datasetName","班组共享数据库");
                             String amapKey=bundle.optString("amapKey","").trim();
+                            runOnUiThread(()->{if(tvHolder[0]!=null)tvHolder[0].setText("3/4 正在写入并切换到坚果云数据库…");});
                             JSONObject imp=store.importCsv(new ByteArrayInputStream(csv),dsName);
-                            AppSettings.saveWebDavConfig(MainActivity.this,url,user,pass,syncKey,true);
-                            boolean amapImported=false;
-                            if(!amapKey.isEmpty()&&AmapService.isValidKeyFormat(amapKey)){
-                                AppSettings.setAmapWebKey(MainActivity.this,amapKey);
-                                amapImported=true;
+                            String newDbId=imp.optString("databaseId","");
+                            int migratedNotes=0;
+                            String prevDbId=store.findPreviousDatasetByName(dsName,newDbId);
+                            if(!prevDbId.isEmpty()){
+                                try{
+                                    JSONObject mig=store.migrateNotesFromDatabase(prevDbId,newDbId);
+                                    migratedNotes=mig.optInt("migrated",0);
+                                }catch(Exception ignored){}
                             }
+                            runOnUiThread(()->{if(tvHolder[0]!=null)tvHolder[0].setText("4/4 正在全量应用云端配置与设置…");});
+                            // Full cloud override: reset local scan defaults first, then apply cloud config exclusively
+                            AppSettings.resetScanDefaults(MainActivity.this);
+                            AppSettings.saveWebDavConfig(MainActivity.this,url,user,pass,syncKey,true);
+                            AppSettings.setAmapWebKey(MainActivity.this,AmapService.isValidKeyFormat(amapKey)?amapKey:"");
+                            boolean amapImported=AmapService.isValidKeyFormat(amapKey);
                             boolean settingsImported=false;
                             if(bundle.has("nativeSettings")&&!bundle.isNull("nativeSettings")){
                                 AppSettings.updateFromJson(MainActivity.this,bundle.getJSONObject("nativeSettings").toString());
                                 settingsImported=true;
                             }
                             JSONObject out=new JSONObject()
-                                    .put("databaseId",imp.optString("databaseId",""))
+                                    .put("databaseId",newDbId)
                                     .put("datasetName",imp.optString("databaseName",dsName))
                                     .put("importedRows",imp.optInt("count",0))
+                                    .put("migratedNotes",migratedNotes)
                                     .put("amapKeyImported",amapImported)
+                                    .put("forceCloudSettings",true)
                                     .put("settingsImported",settingsImported)
                                     .put("settings",buildNativeSettingsJson());
                             if(bundle.has("uiSettings")&&!bundle.isNull("uiSettings")){
                                 out.put("uiSettings",bundle.getJSONObject("uiSettings"));
-                                settingsImported=true;
                                 out.put("settingsImported",true);
                             }
-                            runOnUiThread(()->send("teamBundleImported","",out,null));
+                            runOnUiThread(()->{
+                                try{prog.dismiss();}catch(Exception ignored){}
+                                send("teamBundleImported","",out,null);
+                                triggerBackgroundWebDavSync(true,true);
+                            });
                         }catch(Exception e){
-                            runOnUiThread(()->send("teamBundleImported","",null,message(e)));
+                            runOnUiThread(()->{
+                                try{prog.dismiss();}catch(Exception ignored){}
+                                send("teamBundleImported","",null,message(e));
+                            });
                         }
                     },"tongshi-bundle-imp").start();
                 })
@@ -1456,7 +1621,12 @@ public class MainActivity extends Activity {
                 }catch(Exception ignored){}
             }
             final String resolvedLabel=finalLabel;
-            task("autoGpsRecorded",id,()->store.saveAutoScanLocation(locKey,wLat,wLng,acc,resolvedLabel));
+            final String author=AppSettings.webDavAuthor(MainActivity.this);
+            task("autoGpsRecorded",id,()->{
+                JSONObject res=store.saveAutoScanLocation(locKey,wLat,wLng,acc,resolvedLabel,author);
+                if(res.optBoolean("saved",false))runOnUiThread(()->triggerBackgroundWebDavSync(true,true));
+                return res;
+            });
         },"tongshi-auto-gps").start();
     }
     private void requestSaveBoxLocation(String boxAsset,String label,String callbackId){
@@ -1517,7 +1687,12 @@ public class MainActivity extends Activity {
                 }catch(Exception ignored){}
             }
             final String resolvedLabel=finalLabel;
-            task("boxLocationSaved",id,()->store.saveBoxLocation(box,wLat,wLng,acc,resolvedLabel));
+            final String author=AppSettings.webDavAuthor(MainActivity.this);
+            task("boxLocationSaved",id,()->{
+                JSONObject res=store.saveBoxLocation(box,wLat,wLng,acc,resolvedLabel,author);
+                runOnUiThread(()->triggerBackgroundWebDavSync(true,true));
+                return res;
+            });
         },"tongshi-regeo").start();
     }
     private void launchMapNavigation(double lat,double lng,String label,String address){

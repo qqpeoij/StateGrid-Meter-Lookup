@@ -85,11 +85,12 @@ public final class DataStore {
                     }
                     putMeta("bundledTemplateRenamed:v3", "1");
                 }
-                if (count("SELECT COUNT(*) FROM datasets WHERE id=?", new String[]{activeId}) == 0) {
+                if (count("SELECT COUNT(*) FROM datasets WHERE id=? AND COALESCE(deletedAt,0)=0", new String[]{activeId}) == 0) {
                     activeId = mostRecentDataset();
                     putMeta("activeDataset", activeId);
                 }
             }
+            purgeExpiredTrashedDatabases(7L * 24L * 3600L * 1000L);
             clearStaleImportCache(24L * 3600L * 1000L);
             ready = true;
         } catch (IOException | JSONException | RuntimeException error) {
@@ -126,7 +127,8 @@ public final class DataStore {
             db.execSQL("CREATE TABLE IF NOT EXISTS history(id INTEGER PRIMARY KEY AUTOINCREMENT,dataset_id TEXT NOT NULL REFERENCES datasets(id),query TEXT NOT NULL,mode TEXT NOT NULL,recordId INTEGER NOT NULL,name TEXT NOT NULL,account TEXT NOT NULL,area TEXT NOT NULL,time INTEGER NOT NULL)");
             db.execSQL("CREATE INDEX IF NOT EXISTS history_dataset_time ON history(dataset_id,time DESC,id DESC)");
             db.execSQL("CREATE TABLE IF NOT EXISTS notes(dataset_id TEXT NOT NULL REFERENCES datasets(id),record_id INTEGER NOT NULL,phone TEXT NOT NULL DEFAULT '',remark TEXT NOT NULL DEFAULT '',status TEXT NOT NULL DEFAULT '',updatedAt INTEGER NOT NULL,PRIMARY KEY(dataset_id,record_id))");
-            db.execSQL("CREATE TABLE IF NOT EXISTS box_locations(boxAsset TEXT PRIMARY KEY,lat REAL NOT NULL,lng REAL NOT NULL,accuracy REAL NOT NULL DEFAULT 0,label TEXT NOT NULL DEFAULT '',updatedAt INTEGER NOT NULL)");
+            db.execSQL("CREATE TABLE IF NOT EXISTS box_locations(boxAsset TEXT PRIMARY KEY,lat REAL NOT NULL,lng REAL NOT NULL,accuracy REAL NOT NULL DEFAULT 0,label TEXT NOT NULL DEFAULT '',updatedAt INTEGER NOT NULL,author TEXT NOT NULL DEFAULT '')");
+            db.execSQL("CREATE TABLE IF NOT EXISTS location_deletions(boxAsset TEXT PRIMARY KEY,deletedAt INTEGER NOT NULL)");
             db.execSQL("CREATE TABLE IF NOT EXISTS record_photos(id INTEGER PRIMARY KEY AUTOINCREMENT,dataset_id TEXT NOT NULL REFERENCES datasets(id),record_id INTEGER NOT NULL,file_name TEXT NOT NULL,caption TEXT NOT NULL DEFAULT '',createdAt INTEGER NOT NULL)");
             db.execSQL("CREATE INDEX IF NOT EXISTS record_photos_lookup ON record_photos(dataset_id,record_id)");
             db.execSQL("CREATE TABLE IF NOT EXISTS task_items(dataset_id TEXT NOT NULL REFERENCES datasets(id),record_id INTEGER NOT NULL,sort_order INTEGER NOT NULL DEFAULT 0,addedAt INTEGER NOT NULL,PRIMARY KEY(dataset_id,record_id))");
@@ -135,9 +137,28 @@ public final class DataStore {
             upgradeLocationFields();
             upgradePinyinFields();
             upgradeNotesStatus();
+            upgradeV320Columns();
             db.setVersion(4);
             db.setTransactionSuccessful();
         } finally { db.endTransaction(); }
+    }
+
+    private void upgradeV320Columns() {
+        ensureColumn("datasets", "deletedAt", "INTEGER NOT NULL DEFAULT 0");
+        ensureColumn("box_locations", "author", "TEXT NOT NULL DEFAULT ''");
+        ensureColumn("notes", "author", "TEXT NOT NULL DEFAULT ''");
+    }
+
+    private void ensureColumn(String table, String column, String definition) {
+        boolean exists = false;
+        try (Cursor cols = db.rawQuery("PRAGMA table_info(" + table + ")", null)) {
+            while (cols.moveToNext()) {
+                if (column.equalsIgnoreCase(cols.getString(1))) { exists = true; break; }
+            }
+        }
+        if (!exists) {
+            db.execSQL("ALTER TABLE " + table + " ADD COLUMN " + column + " " + definition);
+        }
     }
 
     private void upgradeBoxAssets() {
@@ -379,7 +400,7 @@ public final class DataStore {
     public JSONArray listDatabases() throws JSONException {
         requireReady();
         JSONArray result = new JSONArray();
-        try (Cursor cursor = db.rawQuery("SELECT d.id,d.name,d.source,d.createdAt,d.isDemo,(SELECT COUNT(*) FROM records r WHERE r.dataset_id=d.id),(SELECT COUNT(*) FROM notes n WHERE n.dataset_id=d.id AND (n.remark<>'' OR n.phone<>'' OR COALESCE(n.status,'')<>'')) FROM datasets d ORDER BY d.createdAt DESC,d.rowid DESC", null)) {
+        try (Cursor cursor = db.rawQuery("SELECT d.id,d.name,d.source,d.createdAt,d.isDemo,(SELECT COUNT(*) FROM records r WHERE r.dataset_id=d.id),(SELECT COUNT(*) FROM notes n WHERE n.dataset_id=d.id AND (n.remark<>'' OR n.phone<>'' OR COALESCE(n.status,'')<>'')) FROM datasets d WHERE COALESCE(d.deletedAt,0)=0 ORDER BY d.createdAt DESC,d.rowid DESC", null)) {
             while (cursor.moveToNext()) result.put(new JSONObject().put("id", cursor.getString(0)).put("name", cursor.getString(1))
                     .put("source", cursor.getString(2)).put("createdAt", cursor.getLong(3)).put("isDemo", cursor.getInt(4) == 1)
                     .put("count", cursor.getLong(5)).put("noteCount", cursor.getLong(6)).put("active", activeId.equals(cursor.getString(0))));
@@ -491,8 +512,82 @@ public final class DataStore {
         return stats();
     }
 
+    public JSONObject trashDatabase(String id) throws JSONException {
+        requireReady();
+        getDatabaseName(id);
+        long now = System.currentTimeMillis();
+        String nextActive = activeId;
+        db.beginTransaction();
+        try {
+            db.execSQL("UPDATE datasets SET deletedAt=? WHERE id=?", new Object[]{now, id});
+            if (id.equals(activeId)) nextActive = mostRecentDataset();
+            putMeta("activeDataset", nextActive);
+            db.setTransactionSuccessful();
+        } finally { db.endTransaction(); }
+        activeId = nextActive;
+        clearAdvancedCache();
+        return stats();
+    }
+
+    public JSONArray listTrashedDatabases() throws JSONException {
+        requireReady();
+        JSONArray arr = new JSONArray();
+        long now = System.currentTimeMillis();
+        long sevenDays = 7L * 24L * 3600L * 1000L;
+        try (Cursor c = db.rawQuery(
+                "SELECT d.id,d.name,d.deletedAt,(SELECT COUNT(*) FROM records r WHERE r.dataset_id=d.id) "
+                        + "FROM datasets d WHERE COALESCE(d.deletedAt,0)>0 ORDER BY d.deletedAt DESC", null)) {
+            while (c.moveToNext()) {
+                long deletedAt = c.getLong(2);
+                long remainMs = Math.max(0L, sevenDays - (now - deletedAt));
+                int daysLeft = (int) Math.max(1L, Math.ceil(remainMs / (24.0 * 3600.0 * 1000.0)));
+                arr.put(new JSONObject()
+                        .put("id", c.getString(0))
+                        .put("name", c.getString(1))
+                        .put("deletedAt", deletedAt)
+                        .put("count", c.getLong(3))
+                        .put("daysLeft", daysLeft));
+            }
+        }
+        return arr;
+    }
+
+    public JSONObject restoreDatabase(String id) throws JSONException {
+        requireReady();
+        getDatabaseName(id);
+        db.execSQL("UPDATE datasets SET deletedAt=0 WHERE id=?", new Object[]{id});
+        activeId = id;
+        putMeta("activeDataset", id);
+        clearAdvancedCache();
+        return stats();
+    }
+
+    public int purgeExpiredTrashedDatabases(long maxAgeMs) throws JSONException {
+        long cutoff = System.currentTimeMillis() - maxAgeMs;
+        List<String> expired = new ArrayList<>();
+        try (Cursor c = db.rawQuery(
+                "SELECT id FROM datasets WHERE COALESCE(deletedAt,0)>0 AND deletedAt<?",
+                new String[]{String.valueOf(cutoff)})) {
+            while (c.moveToNext()) expired.add(c.getString(0));
+        }
+        for (String id : expired) {
+            try { deleteDatabase(id); } catch (RuntimeException ignored) {}
+        }
+        return expired.size();
+    }
+
+    public String findPreviousDatasetByName(String name, String excludeId) {
+        requireReady();
+        if (name == null || name.trim().isEmpty()) return "";
+        try (Cursor c = db.rawQuery(
+                "SELECT id FROM datasets WHERE name=? AND id<>? AND COALESCE(deletedAt,0)=0 ORDER BY createdAt DESC LIMIT 1",
+                new String[]{name.trim(), excludeId == null ? "" : excludeId})) {
+            return c.moveToFirst() ? c.getString(0) : "";
+        }
+    }
+
     private String mostRecentDataset() {
-        try (Cursor cursor = db.rawQuery("SELECT id FROM datasets ORDER BY createdAt DESC,rowid DESC LIMIT 1", null)) {
+        try (Cursor cursor = db.rawQuery("SELECT id FROM datasets WHERE COALESCE(deletedAt,0)=0 ORDER BY createdAt DESC,rowid DESC LIMIT 1", null)) {
             return cursor.moveToFirst() ? cursor.getString(0) : "";
         }
     }
@@ -1943,21 +2038,30 @@ public final class DataStore {
     // --- Box GPS coordinates ---
     public JSONObject saveBoxLocation(String boxAsset, double lat, double lng, double accuracy, String label)
             throws JSONException {
+        return saveBoxLocation(boxAsset, lat, lng, accuracy, label, "");
+    }
+
+    public JSONObject saveBoxLocation(String boxAsset, double lat, double lng, double accuracy, String label, String author)
+            throws JSONException {
         requireReady();
         String box = boxAsset == null ? "" : boxAsset.trim();
         if (box.isEmpty()) throw new IllegalArgumentException("表箱资产号不能为空");
         if (Double.isNaN(lat) || Double.isNaN(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) {
             throw new IllegalArgumentException("GPS 坐标无效");
         }
+        String cleanAuthor = author == null ? "" : author.trim();
+        if (cleanAuthor.length() > 24) cleanAuthor = cleanAuthor.substring(0, 24);
         long now = System.currentTimeMillis();
+        db.delete("location_deletions", "boxAsset=? COLLATE NOCASE", new String[]{box});
         try (SQLiteStatement st = db.compileStatement(
-                "INSERT OR REPLACE INTO box_locations(boxAsset,lat,lng,accuracy,label,updatedAt) VALUES(?,?,?,?,?,?)")) {
+                "INSERT OR REPLACE INTO box_locations(boxAsset,lat,lng,accuracy,label,updatedAt,author) VALUES(?,?,?,?,?,?,?)")) {
             st.bindString(1, box);
             st.bindString(2, String.valueOf(lat));
             st.bindString(3, String.valueOf(lng));
             st.bindString(4, String.valueOf(accuracy));
             st.bindString(5, label == null ? "" : label.trim());
             st.bindLong(6, now);
+            st.bindString(7, cleanAuthor);
             st.executeInsert();
         }
         return getBoxLocation(box);
@@ -1970,7 +2074,7 @@ public final class DataStore {
         JSONArray arr = new JSONArray();
         if (key.isEmpty()) return arr;
         try (Cursor c = db.rawQuery(
-                "SELECT boxAsset,lat,lng,accuracy,label,updatedAt FROM box_locations "
+                "SELECT boxAsset,lat,lng,accuracy,label,updatedAt,COALESCE(author,'') FROM box_locations "
                         + "WHERE boxAsset=? COLLATE NOCASE OR boxAsset LIKE ? COLLATE NOCASE "
                         + "ORDER BY CASE WHEN boxAsset=? COLLATE NOCASE THEN 0 ELSE 1 END, updatedAt DESC",
                 new String[]{key, key + "#alt%", key})) {
@@ -1981,7 +2085,8 @@ public final class DataStore {
                         .put("lng", Double.parseDouble(c.getString(2)))
                         .put("accuracy", Double.parseDouble(c.getString(3)))
                         .put("label", c.getString(4))
-                        .put("updatedAt", c.getLong(5)));
+                        .put("updatedAt", c.getLong(5))
+                        .put("author", c.getString(6)));
             }
         }
         return arr;
@@ -1989,11 +2094,13 @@ public final class DataStore {
 
     /**
      * Auto-saves GPS coordinates captured silently during live camera scan.
-     * - If > 100m away from ALL existing spots for this key, saves as an alternate location (#alt2..#alt5)
-     *   so BOTH positions are preserved without overwriting the original.
-     * - Within 100m of an existing spot, keeps the existing spot if updated <5 min ago with equal or better accuracy.
      */
     public JSONObject saveAutoScanLocation(String locKey, double lat, double lng, double accuracy, String label)
+            throws JSONException {
+        return saveAutoScanLocation(locKey, lat, lng, accuracy, label, "");
+    }
+
+    public JSONObject saveAutoScanLocation(String locKey, double lat, double lng, double accuracy, String label, String author)
             throws JSONException {
         requireReady();
         String key = locKey == null ? "" : locKey.trim();
@@ -2001,7 +2108,7 @@ public final class DataStore {
         JSONArray all = listBoxLocationsForKey(key);
         long now = System.currentTimeMillis();
         if (all.length() == 0) {
-            JSONObject saved = saveBoxLocation(key, lat, lng, accuracy, label);
+            JSONObject saved = saveBoxLocation(key, lat, lng, accuracy, label, author);
             return new JSONObject().put("saved", true).put("addedAlt", false).put("location", saved);
         }
 
@@ -2018,7 +2125,7 @@ public final class DataStore {
                 if (age < 5L * 60L * 1000L && exAcc > 0 && accuracy > 0 && exAcc <= accuracy) {
                     return new JSONObject().put("saved", false).put("location", ex);
                 }
-                JSONObject saved = saveBoxLocation(ex.getString("boxAsset"), lat, lng, accuracy, label);
+                JSONObject saved = saveBoxLocation(ex.getString("boxAsset"), lat, lng, accuracy, label, author);
                 return new JSONObject().put("saved", true).put("addedAlt", false).put("location", saved);
             }
         }
@@ -2046,7 +2153,7 @@ public final class DataStore {
         JSONObject primary = all.getJSONObject(0);
         double distFromPrimary = CoordTransform.haversineMeters(
                 primary.optDouble("lat"), primary.optDouble("lng"), lat, lng);
-        JSONObject saved = saveBoxLocation(altKey, lat, lng, accuracy, label);
+        JSONObject saved = saveBoxLocation(altKey, lat, lng, accuracy, label, author);
         return new JSONObject()
                 .put("saved", true)
                 .put("addedAlt", true)
@@ -2054,6 +2161,89 @@ public final class DataStore {
                 .put("distanceMeters", Math.round(distFromPrimary))
                 .put("location", saved)
                 .put("allLocations", listBoxLocationsForKey(key));
+    }
+
+    /** Swaps an alternate location into the primary slot atomically. */
+    public JSONObject promoteAltBoxLocation(String baseKey, String altKey) throws JSONException {
+        requireReady();
+        JSONObject primary = getBoxLocation(baseKey);
+        JSONObject alt = getBoxLocation(altKey);
+        if (alt == null) throw new IllegalArgumentException("备选位置不存在");
+        long now = System.currentTimeMillis();
+        db.beginTransaction();
+        try {
+            saveBoxLocation(baseKey, alt.getDouble("lat"), alt.getDouble("lng"),
+                    alt.optDouble("accuracy", 0), alt.optString("label", ""), alt.optString("author", ""));
+            if (primary != null) {
+                saveBoxLocation(altKey, primary.getDouble("lat"), primary.getDouble("lng"),
+                        primary.optDouble("accuracy", 0), primary.optString("label", ""), primary.optString("author", ""));
+            } else {
+                deleteBoxLocation(altKey);
+            }
+            db.setTransactionSuccessful();
+        } finally { db.endTransaction(); }
+        return new JSONObject()
+                .put("baseKey", baseKey)
+                .put("allLocations", listBoxLocationsForKey(baseKey));
+    }
+
+    public JSONArray listLocationsNeedingGeocode(int limit) throws JSONException {
+        requireReady();
+        JSONArray arr = new JSONArray();
+        int cap = Math.max(1, Math.min(50, limit));
+        try (Cursor c = db.rawQuery(
+                "SELECT boxAsset,lat,lng,label FROM box_locations "
+                        + "WHERE TRIM(label)='' OR label IN ('表箱','电表','表箱位置') LIMIT " + cap, null)) {
+            while (c.moveToNext()) {
+                arr.put(new JSONObject()
+                        .put("boxAsset", c.getString(0))
+                        .put("lat", Double.parseDouble(c.getString(1)))
+                        .put("lng", Double.parseDouble(c.getString(2)))
+                        .put("label", c.getString(3)));
+            }
+        }
+        return arr;
+    }
+
+    public void updateBoxLocationLabel(String boxAsset, String newLabel) {
+        requireReady();
+        String box = boxAsset == null ? "" : boxAsset.trim();
+        if (box.isEmpty() || newLabel == null || newLabel.trim().isEmpty()) return;
+        try (SQLiteStatement st = db.compileStatement(
+                "UPDATE box_locations SET label=?,updatedAt=? WHERE boxAsset=? COLLATE NOCASE")) {
+            st.bindString(1, newLabel.trim());
+            st.bindLong(2, System.currentTimeMillis());
+            st.bindString(3, box);
+            st.executeUpdateDelete();
+        }
+    }
+
+    /** Fast single-record lookup for live batch scanner viewfinder feedback & TTS. */
+    public JSONObject quickScanLookup(String code) throws JSONException {
+        requireReady();
+        String q = code == null ? "" : code.trim();
+        if (q.isEmpty() || activeId.isEmpty()) return null;
+        long boxCount = count("SELECT COUNT(*) FROM records WHERE dataset_id=? AND boxAsset=? COLLATE NOCASE",
+                new String[]{activeId, q});
+        if (boxCount > 0) {
+            return new JSONObject().put("isBox", true).put("count", boxCount).put("boxAsset", q);
+        }
+        try (Cursor c = db.rawQuery(
+                "SELECT r.name,r.asset,r.boxAsset,r.boxRow,r.boxColumn,r.area,COALESCE(n.status,'') "
+                        + "FROM records r LEFT JOIN notes n ON n.dataset_id=r.dataset_id AND n.record_id=r.id "
+                        + "WHERE r.dataset_id=? AND (r.asset=? COLLATE NOCASE OR r.asset LIKE ? COLLATE NOCASE) LIMIT 1",
+                new String[]{activeId, q, "%" + q})) {
+            if (!c.moveToFirst()) return null;
+            return new JSONObject()
+                    .put("isBox", false)
+                    .put("name", c.getString(0))
+                    .put("asset", c.getString(1))
+                    .put("boxAsset", c.getString(2))
+                    .put("boxRow", c.getString(3))
+                    .put("boxColumn", c.getString(4))
+                    .put("area", c.getString(5))
+                    .put("noteStatus", NoteBackup.normalizeStatus(c.getString(6)));
+        }
     }
 
     public byte[] exportSyncBytes(String datasetId, String deviceId, String envPassword)
@@ -2089,7 +2279,7 @@ public final class DataStore {
         String box = boxAsset == null ? "" : boxAsset.trim();
         if (box.isEmpty()) return null;
         try (Cursor c = db.rawQuery(
-                "SELECT boxAsset,lat,lng,accuracy,label,updatedAt FROM box_locations WHERE boxAsset=? COLLATE NOCASE",
+                "SELECT boxAsset,lat,lng,accuracy,label,updatedAt,COALESCE(author,'') FROM box_locations WHERE boxAsset=? COLLATE NOCASE",
                 new String[]{box})) {
             if (!c.moveToFirst()) return null;
             return new JSONObject()
@@ -2098,7 +2288,8 @@ public final class DataStore {
                     .put("lng", Double.parseDouble(c.getString(2)))
                     .put("accuracy", Double.parseDouble(c.getString(3)))
                     .put("label", c.getString(4))
-                    .put("updatedAt", c.getLong(5));
+                    .put("updatedAt", c.getLong(5))
+                    .put("author", c.getString(6));
         }
     }
 
@@ -2217,7 +2408,14 @@ public final class DataStore {
     public void deleteBoxLocation(String boxAsset) {
         requireReady();
         if (boxAsset == null || boxAsset.trim().isEmpty()) return;
-        db.delete("box_locations", "boxAsset=? COLLATE NOCASE", new String[]{boxAsset.trim()});
+        String key = boxAsset.trim();
+        db.delete("box_locations", "boxAsset=? COLLATE NOCASE", new String[]{key});
+        try (SQLiteStatement st = db.compileStatement(
+                "INSERT OR REPLACE INTO location_deletions(boxAsset,deletedAt) VALUES(?,?)")) {
+            st.bindString(1, key);
+            st.bindLong(2, System.currentTimeMillis());
+            st.executeInsert();
+        }
     }
 
     // --- Field evidence photos ---
@@ -2463,10 +2661,12 @@ public final class DataStore {
     /** A record from another database is never returned, even if its globally unique ID is known. */
     public JSONObject detail(long id) throws JSONException {
         requireReady();
-        try (Cursor cursor = db.rawQuery("SELECT r.id,r.account,r.name,r.asset,r.area,r.phone,r.boxAsset,r.boxRow,r.boxColumn,COALESCE(n.remark,''),COALESCE(n.phone,''),COALESCE(n.status,''),r.raw FROM records r LEFT JOIN notes n ON n.dataset_id=r.dataset_id AND n.record_id=r.id WHERE r.dataset_id=? AND r.id=?",
+        try (Cursor cursor = db.rawQuery("SELECT r.id,r.account,r.name,r.asset,r.area,r.phone,r.boxAsset,r.boxRow,r.boxColumn,COALESCE(n.remark,''),COALESCE(n.phone,''),COALESCE(n.status,''),r.raw,COALESCE(n.author,''),COALESCE(n.updatedAt,0) FROM records r LEFT JOIN notes n ON n.dataset_id=r.dataset_id AND n.record_id=r.id WHERE r.dataset_id=? AND r.id=?",
                 new String[]{activeId, String.valueOf(id)})) {
             if (!cursor.moveToFirst()) return null;
             JSONObject result = summaryWithNotes(cursor, activeId);
+            if (!cursor.getString(13).isEmpty()) result.put("noteAuthor", cursor.getString(13));
+            if (cursor.getLong(14) > 0) result.put("noteUpdatedAt", cursor.getLong(14));
             String box = cursor.getString(6);
             result.put("boxMeterCount", box == null || box.isEmpty() ? 0 :
                     count("SELECT COUNT(*) FROM records WHERE dataset_id=? AND boxAsset=? COLLATE NOCASE", new String[]{activeId, box}));
@@ -2533,6 +2733,10 @@ public final class DataStore {
     }
 
     public JSONObject saveRecordNote(long recordId, String phone, String remark, String status) throws JSONException {
+        return saveRecordNote(recordId, phone, remark, status, "");
+    }
+
+    public JSONObject saveRecordNote(long recordId, String phone, String remark, String status, String author) throws JSONException {
         requireReady();
         if (count("SELECT COUNT(*) FROM records WHERE dataset_id=? AND id=?", new String[]{activeId, String.valueOf(recordId)}) != 1) {
             throw new IllegalArgumentException("当前数据库中未找到该用户记录。");
@@ -2541,6 +2745,8 @@ public final class DataStore {
         if (cleanPhone.length() > 40) cleanPhone = cleanPhone.substring(0, 40);
         String cleanRemark = remark == null ? "" : remark.trim();
         if (cleanRemark.length() > 500) cleanRemark = cleanRemark.substring(0, 500);
+        String cleanAuthor = author == null ? "" : author.trim();
+        if (cleanAuthor.length() > 24) cleanAuthor = cleanAuthor.substring(0, 24);
         String cleanStatus = NoteBackup.normalizeStatus(status);
         if (cleanPhone.isEmpty() && cleanRemark.isEmpty() && cleanStatus.isEmpty()) {
             db.delete("notes", "dataset_id=? AND record_id=?", new String[]{activeId, String.valueOf(recordId)});
@@ -2551,6 +2757,7 @@ public final class DataStore {
             cv.put("phone", cleanPhone);
             cv.put("remark", cleanRemark);
             cv.put("status", cleanStatus);
+            cv.put("author", cleanAuthor);
             cv.put("updatedAt", System.currentTimeMillis());
             db.insertWithOnConflict("notes", null, cv, SQLiteDatabase.CONFLICT_REPLACE);
         }
