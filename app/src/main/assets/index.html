@@ -52,11 +52,11 @@
     <div id="search-panel" class="search-panel">
       <div class="intro"><div><h2>每一户，<span>一搜即达。</span></h2><p>户号、户名、电表、表箱，一搜就有</p></div><div class="database-count"><strong id="header-count">—</strong>条本地数据</div></div>
       <button id="active-database" class="active-database" aria-label="切换当前数据库"><svg aria-hidden="true"><use href="#i-db"/></svg><span id="active-database-name">正在打开数据库</span><svg class="db-arrow" aria-hidden="true"><use href="#i-chevron"/></svg></button>
-      <form id="search-form" role="search" autocomplete="off"><div class="search-box"><svg class="search-icon" aria-hidden="true"><use href="#i-search"/></svg><label class="sr-only" for="search-input">搜索户号、户名、电表资产号或表箱资产号</label><input id="search-input" type="search" inputmode="search" enterkeyhint="search" placeholder="户号 / 户名 / 电表资产号 / 表箱资产号" spellcheck="false" autocapitalize="off"><button id="clear-search" type="button" class="clear-search hidden" aria-label="清空搜索"><svg><use href="#i-close"/></svg></button></div></form>
+      <form id="search-form" role="search" autocomplete="off"><div class="search-box"><svg class="search-icon" aria-hidden="true"><use href="#i-search"/></svg><label class="sr-only" for="search-input">搜索户号、户名、电表资产号或表箱资产号</label><input id="search-input" type="search" inputmode="search" enterkeyhint="search" placeholder="户号 / 户名 / 电表资产号 / 表箱资产号" spellcheck="false" autocapitalize="off"><button id="voice-search-btn" type="button" class="voice-search-btn" aria-label="语音搜尾号或户名" title="语音搜尾号">🎤</button><button id="clear-search" type="button" class="clear-search hidden" aria-label="清空搜索"><svg><use href="#i-close"/></svg></button></div></form>
       <div class="filters" role="group" aria-label="查询范围"><button class="filter active" data-mode="all" aria-pressed="true">全部</button><button class="filter" data-mode="account" aria-pressed="false">户号</button><button class="filter" data-mode="name" aria-pressed="false">户名</button><button class="filter" data-mode="asset" aria-pressed="false" aria-label="按电表资产号查询">电表</button><button class="filter" data-mode="box" aria-pressed="false" aria-label="按表箱资产号查询">表箱</button><button id="advanced-toggle" type="button" class="advanced-toggle" aria-label="高级筛选" aria-expanded="false" aria-controls="advanced-modal"><svg aria-hidden="true"><use href="#i-filter"/></svg><span>高级</span><span id="advanced-badge" class="advanced-badge hidden">0</span></button></div>
       <div id="advanced-summary" class="advanced-summary hidden" role="status"><span id="advanced-summary-text"></span><button id="advanced-export" type="button" class="advanced-export">导出CSV</button><button id="advanced-clear" type="button" class="advanced-clear">清除筛选</button></div>
       <div id="remote-notice-banner" class="remote-notice hidden" role="status"><div class="remote-notice-body"><strong id="remote-notice-title"></strong><p id="remote-notice-content"></p></div><div class="remote-notice-actions"><button id="remote-notice-link" type="button" class="setting-action-btn hidden">查看</button><button id="remote-notice-close" type="button" class="icon-button" aria-label="关闭公告"><svg><use href="#i-close"/></svg></button></div></div>
-      <div class="scan-row"><button id="scan-button" class="scan-button"><svg aria-hidden="true"><use href="#i-scan"/></svg>扫码查询<span class="scan-hint">电表 / 表箱</span></button><button id="batch-scan-button" type="button" class="batch-scan-button" aria-label="开启连续扫码">连扫</button><button id="open-tasks-btn" type="button" class="batch-scan-button task-chip-btn" aria-label="今日任务清单">任务<span id="tasks-badge" class="tasks-badge hidden">0</span></button><button id="open-nearby-btn" type="button" class="batch-scan-button task-chip-btn" aria-label="附近表箱雷达">附近</button></div>
+      <div class="scan-row"><button id="scan-button" class="scan-button"><svg aria-hidden="true"><use href="#i-scan"/></svg>扫码查询<span class="scan-hint">电表 / 表箱</span></button><button id="batch-scan-button" type="button" class="batch-scan-button" aria-label="开启连续扫码">连扫</button><button id="open-tail-pad-btn" type="button" class="batch-scan-button task-chip-btn" aria-label="大键盘快输电表后5位">尾号</button><button id="open-tasks-btn" type="button" class="batch-scan-button task-chip-btn" aria-label="今日任务清单">任务<span id="tasks-badge" class="tasks-badge hidden">0</span></button><button id="open-nearby-btn" type="button" class="batch-scan-button task-chip-btn" aria-label="附近表箱雷达">附近</button></div>
     </div>
     <div class="results-top"><span id="results-title" class="section-title">全部用户</span><span id="results-count" class="result-count" aria-live="polite"></span></div>
     </div></div>
@@ -266,7 +266,7 @@
         <div class="setting-row"><span><strong>重新查看新手引导</strong><small>3 屏快速了解模板导入、扫码导航与隐私安全</small></span><button id="open-onboarding" type="button" class="setting-action-btn">查看引导</button></div>
       </section>
       <div class="privacy"><svg aria-hidden="true"><use href="#i-shield"/></svg><div><strong>台账留在手机里</strong><br>台账、查询、扫码、拍照与坐标全程保存在本机，绝不上传任何用户个人信息；联网权限仅用于检查新版本与接收远程公告（可在上方关闭）。</div></div>
-      <button id="open-licenses" class="license-button">开源许可</button><div class="app-version">电能表速查 · 3.3.0</div>
+      <button id="open-licenses" class="license-button">开源许可</button><div class="app-version">电能表速查 · 3.3.2</div>
     </div>
   </main>
   <nav class="bottom-nav" aria-label="主导航"><button class="nav-button active" data-tab="query" aria-current="page"><svg aria-hidden="true"><use href="#i-search"/></svg><span>查询</span></button><button class="nav-button" data-tab="history"><svg aria-hidden="true"><use href="#i-clock"/></svg><span>最近</span></button><button class="nav-button" data-tab="data"><svg aria-hidden="true"><use href="#i-db"/></svg><span>数据</span></button><button class="nav-button" data-tab="sponsor"><svg aria-hidden="true"><use href="#i-heart"/></svg><span>赞赏</span></button><button class="nav-button" data-tab="settings"><svg aria-hidden="true"><use href="#i-settings"/></svg><span>设置</span></button></nav>
@@ -404,6 +404,33 @@
       <p>增量合并前自动创建快照，最多保留最近 3 份，防误操作丢数据。</p>
       <div id="snapshots-list" class="migrate-list" style="max-height:240px;margin-top:8px"></div>
       <div class="modal-actions"><button id="snapshot-create-now" type="button">立即创建快照</button><button id="snapshots-close" type="button" class="confirm">关闭</button></div>
+    </div>
+  </div>
+  <div id="tail-keypad-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="tail-pad-title">
+    <div class="modal diff-modal-card">
+      <h3 id="tail-pad-title">表号数字快输</h3>
+      <p style="margin-bottom:8px">磨损条码兜底 · 大按键盲按直查电表后 4–8 位</p>
+      <div id="tail-pad-display" class="tail-pad-display empty">输入电表后 4–8 位</div>
+      <div id="tail-pad-preview" class="tail-pad-preview">输入 4 位以上自动预览匹配户数</div>
+      <div id="tail-pad-grid" class="tail-pad-grid" role="group" aria-label="数字键盘">
+        <button type="button" class="tail-key" data-tail-key="1">1</button>
+        <button type="button" class="tail-key" data-tail-key="2">2</button>
+        <button type="button" class="tail-key" data-tail-key="3">3</button>
+        <button type="button" class="tail-key" data-tail-key="4">4</button>
+        <button type="button" class="tail-key" data-tail-key="5">5</button>
+        <button type="button" class="tail-key" data-tail-key="6">6</button>
+        <button type="button" class="tail-key" data-tail-key="7">7</button>
+        <button type="button" class="tail-key" data-tail-key="8">8</button>
+        <button type="button" class="tail-key" data-tail-key="9">9</button>
+        <button type="button" class="tail-key tail-key-fn" data-tail-key="clear">清空</button>
+        <button type="button" class="tail-key" data-tail-key="0">0</button>
+        <button type="button" class="tail-key tail-key-fn" data-tail-key="back">⌫</button>
+      </div>
+      <div class="modal-actions">
+        <button id="tail-pad-voice" type="button">🎤 语音</button>
+        <button id="tail-pad-close" type="button">关闭</button>
+        <button id="tail-pad-submit" type="button" class="confirm">立即查表</button>
+      </div>
     </div>
   </div>
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>

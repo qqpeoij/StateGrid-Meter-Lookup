@@ -139,6 +139,7 @@ public final class DataStore {
             upgradePinyinFields();
             upgradeNotesStatus();
             upgradeV320Columns();
+            upgradeAssetTailIndex();
             db.setVersion(4);
             db.setTransactionSuccessful();
         } finally { db.endTransaction(); }
@@ -148,6 +149,18 @@ public final class DataStore {
         ensureColumn("datasets", "deletedAt", "INTEGER NOT NULL DEFAULT 0");
         ensureColumn("box_locations", "author", "TEXT NOT NULL DEFAULT ''");
         ensureColumn("notes", "author", "TEXT NOT NULL DEFAULT ''");
+    }
+
+    private void upgradeAssetTailIndex() {
+        ensureColumn("records", "assetTail5", "TEXT NOT NULL DEFAULT ''");
+        db.execSQL("UPDATE records SET assetTail5=LOWER(CASE WHEN LENGTH(asset)>=5 THEN SUBSTR(asset,LENGTH(asset)-4) ELSE asset END) WHERE assetTail5='' AND asset<>''");
+        db.execSQL("CREATE INDEX IF NOT EXISTS records_asset_tail5 ON records(dataset_id,assetTail5)");
+    }
+
+    private static String computeAssetTail5(String asset) {
+        if (asset == null) return "";
+        String t = asset.trim().toLowerCase(Locale.ROOT);
+        return t.length() >= 5 ? t.substring(t.length() - 5) : t;
     }
 
     private void ensureColumn(String table, String column, String definition) {
@@ -863,7 +876,7 @@ public final class DataStore {
                         areaColOut[0] = meta.areaColumn;
                         insertDataset(id, name, normalizedSource, new JSONArray(meta.headers).toString(),
                                 meta.encoding, System.currentTimeMillis(), demo);
-                        stmtHolder[0] = db.compileStatement("INSERT INTO records(dataset_id,account,name,asset,area,phone,boxAsset,boxRow,boxColumn,areaCode,standardArea,address,namePinyin,areaPinyin,raw) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
+                        stmtHolder[0] = db.compileStatement("INSERT INTO records(dataset_id,account,name,asset,area,phone,boxAsset,boxRow,boxColumn,areaCode,standardArea,address,namePinyin,areaPinyin,assetTail5,raw) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
                     }
 
                     @Override public void onRow(List<String> row) {
@@ -874,7 +887,8 @@ public final class DataStore {
                         statement.bindString(2, meta.value(row, meta.accountColumn));
                         String custName = meta.value(row, meta.nameColumn);
                         statement.bindString(3, custName);
-                        statement.bindString(4, meta.value(row, meta.assetColumn));
+                        String assetVal = meta.value(row, meta.assetColumn);
+                        statement.bindString(4, assetVal);
                         String areaVal = meta.value(row, meta.areaColumn).trim();
                         statement.bindString(5, areaVal);
                         String rawPhone = meta.value(row, meta.phoneColumn);
@@ -893,7 +907,8 @@ public final class DataStore {
                         statement.bindString(12, meta.value(row, meta.addressColumn).trim());
                         statement.bindString(13, PinyinHelper.initials(custName));
                         statement.bindString(14, PinyinHelper.initials(areaVal.isEmpty() ? stdArea : areaVal));
-                        statement.bindString(15, new JSONArray(row).toString());
+                        statement.bindString(15, computeAssetTail5(assetVal));
+                        statement.bindString(16, new JSONArray(row).toString());
                         statement.executeInsert();
                         int c = ++countHolder[0];
                         if (progress != null && c % 2000 == 0) progress.onProgress(c);
@@ -952,6 +967,7 @@ public final class DataStore {
         String mode = normalizeMode(requestedMode);
         int limit = Math.max(1, Math.min(200, requestedLimit)), offset = Math.max(0, requestedOffset);
         if ("scan".equals(mode)) return scanSearch(datasetId, q, limit, offset);
+        if ("tail".equals(mode)) return tailSearch(q, limit, offset);
         if ("boxExact".equals(mode)) return exactBoxSearch(datasetId, q, limit, offset);
         boolean hasFilters = filters != null && !filters.empty();
         if (!q.isEmpty() && !hasFilters && ("all".equals(mode) || "box".equals(mode)) &&
@@ -2818,7 +2834,7 @@ public final class DataStore {
                 dcv.put("deletedAt", 0);
                 db.insertWithOnConflict("datasets", null, dcv, SQLiteDatabase.CONFLICT_REPLACE);
 
-                try (SQLiteStatement rSt = db.compileStatement("INSERT INTO records(id,dataset_id,account,name,asset,area,phone,boxAsset,boxRow,boxColumn,areaCode,standardArea,address,namePinyin,areaPinyin,raw) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
+                try (SQLiteStatement rSt = db.compileStatement("INSERT INTO records(id,dataset_id,account,name,asset,area,phone,boxAsset,boxRow,boxColumn,areaCode,standardArea,address,namePinyin,areaPinyin,assetTail5,raw) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
                      SQLiteStatement nSt = db.compileStatement("INSERT OR REPLACE INTO notes(dataset_id,record_id,phone,remark,status,author,updatedAt) VALUES(?,?,?,?,?,?,?)");
                      SQLiteStatement fSt = db.compileStatement("INSERT OR REPLACE INTO favorites(dataset_id,record_id,createdAt) VALUES(?,?,?)");
                      SQLiteStatement tSt = db.compileStatement("INSERT OR REPLACE INTO task_items(dataset_id,record_id,sort_order,addedAt) VALUES(?,?,?,?)")) {
@@ -2886,7 +2902,8 @@ public final class DataStore {
         st.bindString(startIdx + 1, meta.value(row, meta.accountColumn));
         String custName = meta.value(row, meta.nameColumn);
         st.bindString(startIdx + 2, custName);
-        st.bindString(startIdx + 3, meta.value(row, meta.assetColumn));
+        String assetVal = meta.value(row, meta.assetColumn);
+        st.bindString(startIdx + 3, assetVal);
         String areaVal = meta.value(row, meta.areaColumn).trim();
         st.bindString(startIdx + 4, areaVal);
         String rawPhone = meta.value(row, meta.phoneColumn);
@@ -2905,7 +2922,8 @@ public final class DataStore {
         st.bindString(startIdx + 11, meta.value(row, meta.addressColumn).trim());
         st.bindString(startIdx + 12, PinyinHelper.initials(custName));
         st.bindString(startIdx + 13, PinyinHelper.initials(areaVal.isEmpty() ? stdArea : areaVal));
-        st.bindString(startIdx + 14, rawJson);
+        st.bindString(startIdx + 14, computeAssetTail5(assetVal));
+        st.bindString(startIdx + 15, rawJson);
     }
 
     public synchronized JSONObject mergeImportFile(String targetDatasetId, InputStream input, String source,
@@ -2988,8 +3006,8 @@ public final class DataStore {
                             db.execSQL("UPDATE datasets SET headers=?,encoding=?,createdAt=? WHERE id=?",
                                     new Object[]{new JSONArray(meta.headers).toString(), meta.encoding, System.currentTimeMillis(), target});
                         }
-                        insertHolder[0] = db.compileStatement("INSERT INTO records(dataset_id,account,name,asset,area,phone,boxAsset,boxRow,boxColumn,areaCode,standardArea,address,namePinyin,areaPinyin,raw) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
-                        updateHolder[0] = db.compileStatement("UPDATE records SET dataset_id=?,account=?,name=?,asset=?,area=?,phone=?,boxAsset=?,boxRow=?,boxColumn=?,areaCode=?,standardArea=?,address=?,namePinyin=?,areaPinyin=?,raw=? WHERE id=?");
+                        insertHolder[0] = db.compileStatement("INSERT INTO records(dataset_id,account,name,asset,area,phone,boxAsset,boxRow,boxColumn,areaCode,standardArea,address,namePinyin,areaPinyin,assetTail5,raw) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
+                        updateHolder[0] = db.compileStatement("UPDATE records SET dataset_id=?,account=?,name=?,asset=?,area=?,phone=?,boxAsset=?,boxRow=?,boxColumn=?,areaCode=?,standardArea=?,address=?,namePinyin=?,areaPinyin=?,assetTail5=?,raw=? WHERE id=?");
                     }
 
                     @Override public void onRow(List<String> row) {
@@ -3009,7 +3027,7 @@ public final class DataStore {
                                 SQLiteStatement up = updateHolder[0];
                                 up.clearBindings();
                                 bindRecordValues(up, 1, target, meta, row, rawJson);
-                                up.bindLong(16, hit.id);
+                                up.bindLong(17, hit.id);
                                 up.executeUpdateDelete();
                                 counters[1]++;
                             }
@@ -3024,7 +3042,7 @@ public final class DataStore {
                                 SQLiteStatement up = updateHolder[0];
                                 up.clearBindings();
                                 bindRecordValues(up, 1, target, meta, row, rawJson);
-                                up.bindLong(16, singleOld.id);
+                                up.bindLong(17, singleOld.id);
                                 up.executeUpdateDelete();
                                 appendMeterHistoryNote(target, singleOld.id, singleOld.asset, today);
                                 counters[2]++;
@@ -3214,6 +3232,54 @@ public final class DataStore {
         }
     }
 
+    /** Indexed O(log N) tail lookup for worn/unscannable meter barcodes (5+ digits hit records_asset_tail5). */
+    public synchronized JSONObject tailSearch(String query, int requestedLimit, int requestedOffset) throws JSONException {
+        requireReady();
+        String q = CsvParser.normalizeWidthAndSpaces(query).trim();
+        int limit = Math.max(1, Math.min(200, requestedLimit)), offset = Math.max(0, requestedOffset);
+        JSONArray items = new JSONArray();
+        if (q.isEmpty() || activeId.isEmpty()) return result(activeId, items, 0, offset, 0).put("matchType", "tail");
+
+        String tail5 = computeAssetTail5(q);
+        String suffixPat = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
+        String selectCols = "r.id,r.account,r.name,r.asset,r.area,r.phone,r.boxAsset,r.boxRow,r.boxColumn,COALESCE(n.remark,''),COALESCE(n.phone,''),COALESCE(n.status,'')";
+        String fromJoin = "records r LEFT JOIN notes n ON n.dataset_id=r.dataset_id AND n.record_id=r.id";
+
+        long total;
+        if (q.length() >= 5) {
+            total = count("SELECT COUNT(*) FROM records r WHERE r.dataset_id=? AND r.assetTail5=? AND r.asset LIKE ? ESCAPE '\\'",
+                    new String[]{activeId, tail5, suffixPat});
+            if (total > 0) {
+                appendItems(items, activeId,
+                        "SELECT " + selectCols + " FROM " + fromJoin
+                                + " WHERE r.dataset_id=? AND r.assetTail5=? AND r.asset LIKE ? ESCAPE '\\' ORDER BY r.id LIMIT ? OFFSET ?",
+                        new String[]{activeId, tail5, suffixPat, String.valueOf(limit), String.valueOf(offset)}, limit);
+                return result(activeId, items, total, offset, total).put("matchType", "tail");
+            }
+        } else {
+            total = count("SELECT COUNT(*) FROM records r WHERE r.dataset_id=? AND r.asset LIKE ? ESCAPE '\\'",
+                    new String[]{activeId, suffixPat});
+            if (total > 0) {
+                appendItems(items, activeId,
+                        "SELECT " + selectCols + " FROM " + fromJoin
+                                + " WHERE r.dataset_id=? AND r.asset LIKE ? ESCAPE '\\' ORDER BY r.id LIMIT ? OFFSET ?",
+                        new String[]{activeId, suffixPat, String.valueOf(limit), String.valueOf(offset)}, limit);
+                return result(activeId, items, total, offset, total).put("matchType", "tail");
+            }
+        }
+        // Fallback to boxAsset tail match when meter asset tail has zero hits
+        total = count("SELECT COUNT(*) FROM records r WHERE r.dataset_id=? AND r.boxAsset LIKE ? ESCAPE '\\'",
+                new String[]{activeId, suffixPat});
+        if (total > 0) {
+            appendItems(items, activeId,
+                    "SELECT " + selectCols + " FROM " + fromJoin
+                            + " WHERE r.dataset_id=? AND r.boxAsset LIKE ? ESCAPE '\\' ORDER BY r.id LIMIT ? OFFSET ?",
+                    new String[]{activeId, suffixPat, String.valueOf(limit), String.valueOf(offset)}, limit);
+            return result(activeId, items, total, offset, total).put("matchType", "tail");
+        }
+        return result(activeId, items, 0, offset, 0).put("matchType", "tail");
+    }
+
     private JSONObject scanSearch(String datasetId, String query, int limit, int offset) throws JSONException {
         JSONArray items = new JSONArray();
         if (query.isEmpty()) return result(datasetId, items, 0, offset, 0).put("matchType", "asset").put("boxAsset", "");
@@ -3221,6 +3287,9 @@ public final class DataStore {
         boolean box = total > 0;
         String column = box ? "r.boxAsset" : "r.asset";
         if (!box) total = count("SELECT COUNT(*) FROM records WHERE dataset_id=? AND asset=? COLLATE NOCASE", new String[]{datasetId, query});
+        if (!box && total == 0 && query.length() >= 4 && query.length() <= 12 && ScanRules.isAsciiDigits(query)) {
+            return tailSearch(query, limit, offset);
+        }
         appendItems(items, datasetId, "SELECT r.id,r.account,r.name,r.asset,r.area,r.phone,r.boxAsset,r.boxRow,r.boxColumn,COALESCE(n.remark,''),COALESCE(n.phone,''),COALESCE(n.status,'') FROM records r LEFT JOIN notes n ON n.dataset_id=r.dataset_id AND n.record_id=r.id WHERE r.dataset_id=? AND " + column + "=? COLLATE NOCASE ORDER BY r.id LIMIT ? OFFSET ?",
                 new String[]{datasetId, query, String.valueOf(limit), String.valueOf(offset)}, limit);
         return result(datasetId, items, total, offset, total).put("matchType", box ? "box" : "asset").put("boxAsset", box ? query : "");
@@ -3742,5 +3811,5 @@ public final class DataStore {
         return label;
     }
     private static String[] array(List<String> values) { return values.toArray(new String[0]); }
-    private static String normalizeMode(String mode) { return "account".equals(mode) || "name".equals(mode) || "asset".equals(mode) || "box".equals(mode) || "boxExact".equals(mode) || "scan".equals(mode) ? mode : "all"; }
+    private static String normalizeMode(String mode) { return "account".equals(mode) || "name".equals(mode) || "asset".equals(mode) || "box".equals(mode) || "boxExact".equals(mode) || "scan".equals(mode) || "tail".equals(mode) ? mode : "all"; }
 }

@@ -36,8 +36,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /** Local-first field lookup app. User records stay strictly on device; HTTPS is used only for update/notice checks. */
 public class MainActivity extends Activity {
     private static final String PAGE="https://tongshi.local/index.html";
-    private static final int IMPORT=41, SCAN=42, SAVE_IMAGE=43, EXPORT=44, EXPORT_NOTES=45, IMPORT_NOTES=46, EXPORT_DIFF=47, CAPTURE_PHOTO=48, EXPORT_TASK_ZIP=49, IMPORT_MERGE=50;
-    private static final int REQ_LOCATION=201, REQ_CAMERA_PHOTO=202, REQ_NEARBY_LOC=203;
+    private static final int IMPORT=41, SCAN=42, SAVE_IMAGE=43, EXPORT=44, EXPORT_NOTES=45, IMPORT_NOTES=46, EXPORT_DIFF=47, CAPTURE_PHOTO=48, EXPORT_TASK_ZIP=49, IMPORT_MERGE=50, VOICE_SEARCH=51;
+    private static final int REQ_LOCATION=201, REQ_CAMERA_PHOTO=202, REQ_NEARBY_LOC=203, REQ_RECORD_AUDIO=204;
     private static final String ACTION_QUICK_SCAN="cn.tongshi.lookup.ACTION_QUICK_SCAN";
     private static final String ACTION_QUICK_BATCH_SCAN="cn.tongshi.lookup.ACTION_QUICK_BATCH_SCAN";
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
@@ -1040,6 +1040,13 @@ public class MainActivity extends Activity {
         @JavascriptInterface public void saveSponsorImage(String provider){runOnUiThread(()->requestSaveImage(provider));}
         @JavascriptInterface public void scan(){scanWithMode(false);}
         @JavascriptInterface public void scanWithMode(boolean batch){launchScanner(batch,null);}
+        @JavascriptInterface public void startVoiceSearch(String mode){runOnUiThread(()->{
+            if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){
+                requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO},REQ_RECORD_AUDIO);
+                return;
+            }
+            openInAppVoiceSearch();
+        });}
         @JavascriptInterface public void importCsv(){runOnUiThread(()->{
             if(importing.get())return;
             Intent pick=new Intent(Intent.ACTION_OPEN_DOCUMENT);pick.addCategory(Intent.CATEGORY_OPENABLE);
@@ -1069,7 +1076,20 @@ public class MainActivity extends Activity {
     }
     @Override protected void onActivityResult(int request,int result,Intent data){
         super.onActivityResult(request,result,data);
-        if(request==SCAN||request==IMPORT||request==IMPORT_MERGE||request==EXPORT||request==EXPORT_NOTES||request==IMPORT_NOTES||request==EXPORT_DIFF||request==EXPORT_TASK_ZIP)openings.toolReturned();
+        if(request==SCAN||request==IMPORT||request==IMPORT_MERGE||request==EXPORT||request==EXPORT_NOTES||request==IMPORT_NOTES||request==EXPORT_DIFF||request==EXPORT_TASK_ZIP||request==VOICE_SEARCH)openings.toolReturned();
+        if(request==VOICE_SEARCH){
+            if(result!=RESULT_OK||data==null)return;
+            ArrayList<String> list=data.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS);
+            SpokenDigitsParser.Result parsed=SpokenDigitsParser.parseCandidates(list);
+            if(parsed.text.isEmpty()){send("voiceResult","",null,"未听清内容，请重试或点「尾号」大键盘输入");return;}
+            try{
+                send("voiceResult","",new JSONObject()
+                    .put("text",parsed.text)
+                    .put("rawText",parsed.rawText)
+                    .put("isDigits",parsed.isDigits),null);
+            }catch(JSONException ignored){}
+            return;
+        }
         if(request==EXPORT_TASK_ZIP){
             final String databaseId=exportDatabaseId,name=exportName;
             exportDatabaseId=null;exportName=null;
@@ -2034,7 +2054,26 @@ public class MainActivity extends Activity {
             boolean ok=false;
             for(int r:results)if(r==PackageManager.PERMISSION_GRANTED)ok=true;
             resolveNearbyBoxes(ok);
+        }else if(request==REQ_RECORD_AUDIO){
+            openInAppVoiceSearch();
         }
+    }
+    private void openInAppVoiceSearch(){
+        VoiceInputHelper.showVoiceDialog(this,"语音搜尾号 / 户名",false,new VoiceInputHelper.Callback(){
+            @Override public void onResult(SpokenDigitsParser.Result parsed){
+                if(parsed==null||parsed.text.isEmpty()){
+                    send("voiceResult","",null,"未听清内容，请重试或点「尾号」大键盘输入");
+                    return;
+                }
+                try{
+                    send("voiceResult","",new JSONObject()
+                        .put("text",parsed.text)
+                        .put("rawText",parsed.rawText)
+                        .put("isDigits",parsed.isDigits),null);
+                }catch(JSONException ignored){}
+            }
+            @Override public void onDismiss(){}
+        });
     }
     private void saveImage(String provider){
         worker.execute(()->{try{

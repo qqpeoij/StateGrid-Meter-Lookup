@@ -56,6 +56,8 @@ import java.util.function.BooleanSupplier;
 public final class ScannerActivity extends Activity implements SurfaceHolder.Callback {
     private static final int CAMERA_PERMISSION = 301;
     private static final int PHOTO_PICKER = 302;
+    private static final int VOICE_TAIL = 303;
+    private static final int AUDIO_PERMISSION = 304;
     private static final long FRAME_RETRY_MS = 10L;
     private static final int TEAL = 0xff31d7bc;
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -357,11 +359,30 @@ public final class ScannerActivity extends Activity implements SurfaceHolder.Cal
         otherHalf.setMargins(dp(6), 0, 0, 0);
         actions.addView(photoButton, otherHalf);
         footer.addView(actions, new LinearLayout.LayoutParams(-1, -2));
-        TextView manual = text("返回手动输入", 13, Color.rgb(190, 210, 212));
-        manual.setGravity(Gravity.CENTER);
-        manual.setPadding(0, dp(14), 0, dp(2));
-        manual.setOnClickListener(v -> cancel());
-        footer.addView(manual, new LinearLayout.LayoutParams(-1, dp(42)));
+        if (!qrConfigMode) {
+            LinearLayout fallbackRow = new LinearLayout(this);
+            fallbackRow.setOrientation(LinearLayout.HORIZONTAL);
+            fallbackRow.setPadding(0, dp(10), 0, 0);
+            Button tailPadBtn = action("输后5位", false);
+            tailPadBtn.setTextSize(13);
+            tailPadBtn.setOnClickListener(v -> showQuickTailNumpad());
+            LinearLayout.LayoutParams fbLeft = new LinearLayout.LayoutParams(0, dp(46), 1);
+            fbLeft.setMargins(0, 0, dp(6), 0);
+            fallbackRow.addView(tailPadBtn, fbLeft);
+            Button voiceTailBtn = action("语音报尾号", false);
+            voiceTailBtn.setTextSize(13);
+            voiceTailBtn.setOnClickListener(v -> launchVoiceTail());
+            LinearLayout.LayoutParams fbRight = new LinearLayout.LayoutParams(0, dp(46), 1);
+            fbRight.setMargins(dp(6), 0, 0, 0);
+            fallbackRow.addView(voiceTailBtn, fbRight);
+            footer.addView(fallbackRow, new LinearLayout.LayoutParams(-1, -2));
+        } else {
+            TextView manual = text("返回手动输入", 13, Color.rgb(190, 210, 212));
+            manual.setGravity(Gravity.CENTER);
+            manual.setPadding(0, dp(14), 0, dp(2));
+            manual.setOnClickListener(v -> cancel());
+            footer.addView(manual, new LinearLayout.LayoutParams(-1, dp(42)));
+        }
         FrameLayout.LayoutParams footerParams = new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
         footerParams.setMargins(dp(12), 0, dp(12), dp(12));
         root.addView(footer, footerParams);
@@ -421,6 +442,182 @@ public final class ScannerActivity extends Activity implements SurfaceHolder.Cal
         closeCamera();
         openCameraIfReady();
         Toast.makeText(this, "已切换后置镜头 #" + (backCameraCursor + 1), Toast.LENGTH_SHORT).show();
+    }
+
+    private void launchVoiceTail() {
+        closeCamera();
+        photoChoiceVisible = true;
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, AUDIO_PERMISSION);
+            return;
+        }
+        openScannerVoiceDialog();
+    }
+
+    private void openScannerVoiceDialog() {
+        VoiceInputHelper.showVoiceDialog(this, "语音报尾号", true, new VoiceInputHelper.Callback() {
+            @Override public void onResult(SpokenDigitsParser.Result parsed) {
+                photoChoiceVisible = false;
+                if (parsed == null || !parsed.isDigits || parsed.text.length() < 4) {
+                    Toast.makeText(ScannerActivity.this, "未听清至少4位数字，请重试或点「输后5位」", Toast.LENGTH_SHORT).show();
+                    resumeCamera();
+                    return;
+                }
+                String val = parsed.text;
+                if (batchMode) {
+                    if (batchCodes.add(val)) {
+                        notifySuccessFeedback();
+                        updateBatchUi("语音加入尾号：" + val);
+                        lookupBatchFeedbackAsync(val, batchCodes.size());
+                    } else {
+                        notifyDuplicateFeedback();
+                        ScanSpeech.speak(ScannerActivity.this, "已扫过");
+                    }
+                    resumeCamera();
+                } else {
+                    returnManualTail(val);
+                }
+            }
+            @Override public void onDismiss() {
+                continueAfterPhoto();
+            }
+        });
+    }
+
+    private void showQuickTailNumpad() {
+        closeCamera();
+        photoChoiceVisible = true;
+        final StringBuilder buf = new StringBuilder();
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setPadding(dp(18), dp(14), dp(18), dp(10));
+        panel.setBackgroundColor(Color.rgb(14, 30, 35));
+
+        TextView display = text("输入电表后 4-8 位", 22, TEAL);
+        display.setGravity(Gravity.CENTER);
+        display.setTypeface(android.graphics.Typeface.MONOSPACE, android.graphics.Typeface.BOLD);
+        display.setPadding(dp(10), dp(12), dp(10), dp(12));
+        display.setBackground(rounded(Color.rgb(24, 48, 54), 12));
+        panel.addView(display, new LinearLayout.LayoutParams(-1, -2));
+
+        TextView preview = text("磨损条码兜底 · 支持大按键盲按", 12, Color.rgb(176, 206, 204));
+        preview.setGravity(Gravity.CENTER);
+        preview.setPadding(0, dp(8), 0, dp(10));
+        panel.addView(preview, new LinearLayout.LayoutParams(-1, -2));
+
+        final int[] previewToken = {0};
+        final Runnable refreshDisplay = () -> {
+            if (buf.length() == 0) {
+                display.setText("输入电表后 4-8 位");
+                display.setTextSize(17);
+                preview.setText("磨损条码兜底 · 支持大按键盲按");
+                return;
+            }
+            display.setTextSize(24);
+            display.setText(buf.toString());
+            if (buf.length() < 4) {
+                preview.setText("请至少输入 4 位数字");
+                return;
+            }
+            final String q = buf.toString();
+            final int tk = ++previewToken[0];
+            preview.setText("正在检索尾号…");
+            new Thread(() -> {
+                String msg = "未命中当前库";
+                try {
+                    java.io.File dbFile = getDatabasePath(DataStore.DATABASE_NAME);
+                    if (dbFile.isFile()) {
+                        android.database.sqlite.SQLiteDatabase rdb = android.database.sqlite.SQLiteDatabase.openDatabase(
+                                dbFile.getPath(), null, android.database.sqlite.SQLiteDatabase.OPEN_READONLY);
+                        try {
+                            String activeId = "";
+                            try (android.database.Cursor mc = rdb.rawQuery("SELECT value FROM meta WHERE key='activeDataset'", null)) {
+                                if (mc.moveToFirst()) activeId = mc.getString(0);
+                            }
+                            if (!activeId.isEmpty()) {
+                                String tail5 = q.length() >= 5 ? q.substring(q.length() - 5).toLowerCase() : "";
+                                String sql = q.length() >= 5
+                                        ? "SELECT COUNT(*), MIN(name) FROM records WHERE dataset_id=? AND assetTail5=? AND asset LIKE ?"
+                                        : "SELECT COUNT(*), MIN(name) FROM records WHERE dataset_id=? AND asset LIKE ?";
+                                String[] sArgs = q.length() >= 5
+                                        ? new String[]{activeId, tail5, "%" + q}
+                                        : new String[]{activeId, "%" + q};
+                                try (android.database.Cursor c = rdb.rawQuery(sql, sArgs)) {
+                                    if (c.moveToFirst()) {
+                                        int cnt = c.getInt(0);
+                                        String nm = c.getString(1);
+                                        if (cnt == 1) msg = "命中 1 户：" + (nm == null ? "" : nm);
+                                        else if (cnt > 1) msg = "命中 " + cnt + " 户（点下方查表查看全部）";
+                                    }
+                                }
+                            }
+                        } finally { rdb.close(); }
+                    }
+                } catch (Throwable ignored) {}
+                final String finalMsg = msg;
+                main.post(() -> { if (previewToken[0] == tk) preview.setText(finalMsg); });
+            }, "tongshi-tail-preview").start();
+        };
+
+        String[][] rows = {
+                {"1", "2", "3"},
+                {"4", "5", "6"},
+                {"7", "8", "9"},
+                {"清空", "0", "⌫"}
+        };
+        for (String[] rowKeys : rows) {
+            LinearLayout r = new LinearLayout(this);
+            r.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(-1, dp(52));
+            rp.setMargins(0, 0, 0, dp(8));
+            for (int i = 0; i < rowKeys.length; i++) {
+                final String k = rowKeys[i];
+                Button key = action(k, false);
+                key.setTextSize(k.length() > 1 ? 14 : 20);
+                key.setBackground(rounded(Color.rgb(28, 52, 58), 12));
+                key.setOnClickListener(v -> {
+                    if ("清空".equals(k)) buf.setLength(0);
+                    else if ("⌫".equals(k)) { if (buf.length() > 0) buf.deleteCharAt(buf.length() - 1); }
+                    else if (buf.length() < 12) buf.append(k);
+                    refreshDisplay.run();
+                });
+                LinearLayout.LayoutParams kp = new LinearLayout.LayoutParams(0, -1, 1);
+                if (i < 2) kp.setMargins(0, 0, dp(8), 0);
+                r.addView(key, kp);
+            }
+            panel.addView(r, rp);
+        }
+
+        new AlertDialog.Builder(this)
+                .setTitle("表号数字快输")
+                .setView(panel)
+                .setPositiveButton(batchMode ? "加入连扫" : "立即查表", (d, w) -> {
+                    String val = buf.toString();
+                    if (val.length() < 4) {
+                        Toast.makeText(this, "请至少输入 4 位数字", Toast.LENGTH_SHORT).show();
+                        continueAfterPhoto();
+                        return;
+                    }
+                    if (batchMode) {
+                        if (batchCodes.add(val)) {
+                            notifySuccessFeedback();
+                            updateBatchUi("已快输加入尾号：" + val);
+                            lookupBatchFeedbackAsync(val, batchCodes.size());
+                        } else {
+                            notifyDuplicateFeedback();
+                        }
+                        continueAfterPhoto();
+                    } else {
+                        returnManualTail(val);
+                    }
+                })
+                .setNeutralButton("语音报尾号", (d, w) -> {
+                    photoChoiceVisible = false;
+                    launchVoiceTail();
+                })
+                .setNegativeButton("取消", (d, w) -> continueAfterPhoto())
+                .setOnCancelListener(d -> continueAfterPhoto())
+                .show();
     }
 
     private void promptManualBatchEntry() {
@@ -526,6 +723,10 @@ public final class ScannerActivity extends Activity implements SurfaceHolder.Cal
 
     @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(requestCode, permissions, results);
+        if (requestCode == AUDIO_PERMISSION) {
+            openScannerVoiceDialog();
+            return;
+        }
         if (requestCode != CAMERA_PERMISSION) return;
         if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) {
             openCameraIfReady();
@@ -992,6 +1193,19 @@ public final class ScannerActivity extends Activity implements SurfaceHolder.Cal
         finish();
     }
 
+    /** Returns a manually entered or spoken tail code (4-12 digits) without live-camera 22-digit length rejection. */
+    private void returnManualTail(String value) {
+        if (finished || value == null) return;
+        String clean = value.trim();
+        if (clean.length() < 4) return;
+        notifySuccessFeedback();
+        finished = true;
+        photoSession++;
+        closeCamera();
+        setResult(RESULT_OK, new Intent().putExtra("barcode", clean).putExtra("from_photo", true));
+        finish();
+    }
+
     private void cancel() {
         if (batchMode && !batchCodes.isEmpty()) {
             new AlertDialog.Builder(this)
@@ -1281,6 +1495,30 @@ public final class ScannerActivity extends Activity implements SurfaceHolder.Cal
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == VOICE_TAIL) {
+            pickerActive = false;
+            if (resultCode != RESULT_OK || data == null) return;
+            ArrayList<String> list = data.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS);
+            SpokenDigitsParser.Result parsed = SpokenDigitsParser.parseCandidates(list);
+            if (!parsed.isDigits || parsed.text.length() < 4) {
+                Toast.makeText(this, "未听清至少4位数字，请重试或点「输后5位」", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            String val = parsed.text;
+            if (batchMode) {
+                if (batchCodes.add(val)) {
+                    notifySuccessFeedback();
+                    updateBatchUi("语音加入尾号：" + val);
+                    lookupBatchFeedbackAsync(val, batchCodes.size());
+                } else {
+                    notifyDuplicateFeedback();
+                    ScanSpeech.speak(this, "已扫过");
+                }
+            } else {
+                returnManualTail(val);
+            }
+            return;
+        }
         if (requestCode != PHOTO_PICKER) return;
         pickerActive = false;
         if (finished) return;
