@@ -120,6 +120,9 @@ public final class ScannerActivity extends Activity implements SurfaceHolder.Cal
     private Button batchUndoButton;
     private Button batchDoneButton;
     private Button switchLensButton;
+    private Button ocrButton;
+    private volatile boolean ocrCapturePending;
+    private boolean ocrDecoding;
     private final List<Integer> backCameraIds = new ArrayList<>();
     private int backCameraCursor;
     private final Runnable autoRefocusTask = this::periodicFocusFallback;
@@ -363,17 +366,26 @@ public final class ScannerActivity extends Activity implements SurfaceHolder.Cal
             LinearLayout fallbackRow = new LinearLayout(this);
             fallbackRow.setOrientation(LinearLayout.HORIZONTAL);
             fallbackRow.setPadding(0, dp(10), 0, 0);
+            ocrButton = action("拍字OCR", false);
+            ocrButton.setTextSize(13);
+            ocrButton.setTextColor(Color.rgb(7, 37, 34));
+            ocrButton.setBackground(rounded(Color.rgb(166, 238, 224), 15));
+            ocrButton.setContentDescription("使用离线 OCR 识别条码下方电表编码");
+            ocrButton.setOnClickListener(v -> captureLiveOcr());
+            LinearLayout.LayoutParams fbOcr = new LinearLayout.LayoutParams(0, dp(46), 1);
+            fbOcr.setMargins(0, 0, dp(5), 0);
+            fallbackRow.addView(ocrButton, fbOcr);
             Button tailPadBtn = action("输后5位", false);
             tailPadBtn.setTextSize(13);
             tailPadBtn.setOnClickListener(v -> showQuickTailNumpad());
-            LinearLayout.LayoutParams fbLeft = new LinearLayout.LayoutParams(0, dp(46), 1);
-            fbLeft.setMargins(0, 0, dp(6), 0);
-            fallbackRow.addView(tailPadBtn, fbLeft);
-            Button voiceTailBtn = action("语音报尾号", false);
+            LinearLayout.LayoutParams fbMid = new LinearLayout.LayoutParams(0, dp(46), 1);
+            fbMid.setMargins(dp(3), 0, dp(3), 0);
+            fallbackRow.addView(tailPadBtn, fbMid);
+            Button voiceTailBtn = action("语音尾号", false);
             voiceTailBtn.setTextSize(13);
             voiceTailBtn.setOnClickListener(v -> launchVoiceTail());
             LinearLayout.LayoutParams fbRight = new LinearLayout.LayoutParams(0, dp(46), 1);
-            fbRight.setMargins(dp(6), 0, 0, 0);
+            fbRight.setMargins(dp(5), 0, 0, 0);
             fallbackRow.addView(voiceTailBtn, fbRight);
             footer.addView(fallbackRow, new LinearLayout.LayoutParams(-1, -2));
         } else {
@@ -669,12 +681,12 @@ public final class ScannerActivity extends Activity implements SurfaceHolder.Cal
             decodePhoto(selected);
             return;
         }
-        if (pickerActive || photoDecoding || photoChoiceVisible) return;
+        if (pickerActive || photoDecoding || ocrDecoding || photoChoiceVisible) return;
         resumeCamera();
     }
 
     private void resumeCamera() {
-        if (!resumed || pickerActive || photoDecoding || photoChoiceVisible || finished) return;
+        if (!resumed || pickerActive || photoDecoding || ocrDecoding || photoChoiceVisible || finished) return;
         if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
             openCameraIfReady();
         } else if (!permissionRequested) {
@@ -688,16 +700,21 @@ public final class ScannerActivity extends Activity implements SurfaceHolder.Cal
         resumed = false;
         closeCamera();
         // Never deliver a decoded image into another app or after the user leaves this screen.
-        if (photoDecoding) {
+        if (photoDecoding || ocrDecoding) {
             photoSession++;
             photoDecoding = false;
+            ocrDecoding = false;
+            ocrCapturePending = false;
             photoButton.setEnabled(true);
+            if (ocrButton != null) ocrButton.setEnabled(true);
         }
         super.onPause();
     }
 
     @Override protected void onDestroy() {
         closeCamera();
+        ocrCapturePending = false;
+        ocrDecoding = false;
         photoSession++;
         main.removeCallbacksAndMessages(null);
         if (decoder != null) decoder.removeCallbacksAndMessages(null);
@@ -768,7 +785,7 @@ public final class ScannerActivity extends Activity implements SurfaceHolder.Cal
 
     private void openCameraIfReady() {
         if (!resumed || !surfaceReady || finished || camera != null || isFinishing()
-                || pickerActive || photoDecoding || photoChoiceVisible) return;
+                || pickerActive || photoDecoding || ocrDecoding || photoChoiceVisible) return;
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) return;
         Camera opened = null;
         try {
@@ -903,6 +920,22 @@ public final class ScannerActivity extends Activity implements SurfaceHolder.Cal
                 if (!resumed || finished || camera != active || token != session) return;
                 final int width = previewWidth;
                 final int height = previewHeight;
+                if (ocrCapturePending) {
+                    ocrCapturePending = false;
+                    if (data == null || data.length < width * height) {
+                        ocrDecoding = false;
+                        if (ocrButton != null) ocrButton.setEnabled(true);
+                        photoButton.setEnabled(true);
+                        Toast.makeText(ScannerActivity.this, "未采集到相机画面，请重试", Toast.LENGTH_SHORT).show();
+                        main.postDelayed(() -> requestFrame(active, token), FRAME_RETRY_MS);
+                        return;
+                    }
+                    final byte[] frameCopy = data.clone();
+                    final int[] roiCopy = liveRegion == null ? null : liveRegion.clone();
+                    final int orientationCopy = displayOrientation;
+                    runLiveOcrOnFrame(frameCopy, width, height, roiCopy, orientationCopy);
+                    return;
+                }
                 // Exactly one callback is armed at a time. This byte array stays owned by this
                 // decode until the next one-shot callback is requested, so no camera buffer races.
                 decoder.post(() -> {
@@ -1537,10 +1570,337 @@ public final class ScannerActivity extends Activity implements SurfaceHolder.Cal
         else pendingPhoto = selected;
     }
 
+    private static final class OcrCandidateMatch {
+        final String code;
+        final int exactCount;
+        final String exactName;
+        final String tailCode;
+        final int tailCount;
+        final String tailName;
+
+        OcrCandidateMatch(String code, int exactCount, String exactName,
+                          String tailCode, int tailCount, String tailName) {
+            this.code = code;
+            this.exactCount = exactCount;
+            this.exactName = exactName;
+            this.tailCode = tailCode;
+            this.tailCount = tailCount;
+            this.tailName = tailName;
+        }
+
+        String displayLabel() {
+            return code + "  ·  " + MeterOcrParser.describeMatchHint(
+                    code, exactCount, exactName, tailCode, tailCount, tailName);
+        }
+    }
+
+    private void captureLiveOcr() {
+        if (finished || photoDecoding || photoChoiceVisible || ocrDecoding) return;
+        if (camera == null) {
+            Toast.makeText(this, "相机未就绪，可使用本地图片识别", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        ocrCapturePending = true;
+        ocrDecoding = true;
+        if (ocrButton != null) ocrButton.setEnabled(false);
+        photoButton.setEnabled(false);
+        showNotice("正在抓取清晰画面", "请保持手机稳定，对准条码下方电表数字…", "", () -> {});
+        noticeAction.setVisibility(View.GONE);
+        try {
+            requestFrame(camera, ++session);
+        } catch (RuntimeException err) {
+            ocrCapturePending = false;
+            ocrDecoding = false;
+            if (ocrButton != null) ocrButton.setEnabled(true);
+            photoButton.setEnabled(true);
+            notice.setVisibility(View.GONE);
+            Toast.makeText(this, "抓取画面失败，请重试", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void runLiveOcrOnFrame(byte[] frameCopy, int width, int height, int[] roiCopy, int orientationCopy) {
+        closeCamera();
+        final int token = ++photoSession;
+        showNotice("正在离线识别电表编码…", "离线 PaddleOCR 引擎识别中，不消耗流量，首次加载约 1~2 秒", "", () -> {});
+        noticeAction.setVisibility(View.GONE);
+        decoder.post(() -> {
+            android.graphics.Bitmap bmp = null;
+            RapidOcrHelper.ScanOutcome outcome;
+            try {
+                bmp = RapidOcrHelper.nv21RoiToBitmap(frameCopy, width, height, roiCopy, orientationCopy);
+                if (token != photoSession) return;
+                if (bmp == null) {
+                    outcome = new RapidOcrHelper.ScanOutcome(Collections.emptyList(), "", 0L, "画面裁剪失败");
+                } else {
+                    outcome = RapidOcrHelper.recognizeBitmap(getApplicationContext(), bmp, scanRules);
+                }
+            } finally {
+                if (bmp != null && !bmp.isRecycled()) bmp.recycle();
+            }
+            final RapidOcrHelper.ScanOutcome finalOutcome = outcome;
+            main.post(() -> {
+                if (finished || !resumed || token != photoSession || isFinishing()) return;
+                ocrDecoding = false;
+                if (ocrButton != null) ocrButton.setEnabled(true);
+                photoButton.setEnabled(true);
+                handleOcrOutcome(finalOutcome, false);
+            });
+        });
+    }
+
+    private void handleOcrOutcome(RapidOcrHelper.ScanOutcome outcome, boolean fromPhoto) {
+        if (outcome == null) {
+            showOcrEmptyDialog(fromPhoto, "未能完成识别，请对准清晰数字后重试。");
+            return;
+        }
+        if (outcome.error != null && !outcome.error.isEmpty()) {
+            showOcrEmptyDialog(fromPhoto, outcome.error);
+            return;
+        }
+        if (outcome.candidates.isEmpty()) {
+            String extra = outcome.rawText.isEmpty() ? "" : "\n\n识别到的文字预览：\n"
+                    + (outcome.rawText.length() > 120 ? outcome.rawText.substring(0, 120) + "…" : outcome.rawText);
+            showOcrEmptyDialog(fromPhoto,
+                    "未识别到清晰的电表编码数字。请靠近一点、避免反光并重试。" + extra);
+            return;
+        }
+        final int token = ++photoSession;
+        final List<String> candidates = new ArrayList<>(outcome.candidates);
+        showNotice("正在核对当前台账…", "已识别 " + candidates.size() + " 组候选数字，正在本地比对", "", () -> {});
+        noticeAction.setVisibility(View.GONE);
+        decoder.post(() -> {
+            List<OcrCandidateMatch> matches = queryOcrMatches(candidates);
+            main.post(() -> {
+                if (finished || !resumed || token != photoSession || isFinishing()) return;
+                notice.setVisibility(View.GONE);
+                if (!batchMode && !matches.isEmpty()) {
+                    OcrCandidateMatch top = matches.get(0);
+                    if (scanRules.accepts(top.code) && top.exactCount == 1) {
+                        returnBarcode(top.code, fromPhoto);
+                        return;
+                    }
+                }
+                showOcrResultDialog(matches, fromPhoto);
+            });
+        });
+    }
+
+    private List<OcrCandidateMatch> queryOcrMatches(List<String> candidates) {
+        List<OcrCandidateMatch> results = new ArrayList<>();
+        android.database.sqlite.SQLiteDatabase rdb = null;
+        String activeId = "";
+        try {
+            java.io.File dbFile = getDatabasePath(DataStore.DATABASE_NAME);
+            if (dbFile.isFile()) {
+                rdb = android.database.sqlite.SQLiteDatabase.openDatabase(
+                        dbFile.getPath(), null, android.database.sqlite.SQLiteDatabase.OPEN_READONLY);
+                try (android.database.Cursor mc = rdb.rawQuery("SELECT value FROM meta WHERE key='activeDataset'", null)) {
+                    if (mc.moveToFirst()) activeId = mc.getString(0);
+                }
+            }
+            for (String code : candidates) {
+                int exactCount = 0;
+                String exactName = "";
+                String tailCode = "";
+                int tailCount = 0;
+                String tailName = "";
+                if (rdb != null && !activeId.isEmpty()) {
+                    try (android.database.Cursor c = rdb.rawQuery(
+                            "SELECT COUNT(*), MIN(name) FROM records WHERE dataset_id=? AND asset=? COLLATE NOCASE",
+                            new String[]{activeId, code})) {
+                        if (c.moveToFirst()) {
+                            exactCount = c.getInt(0);
+                            exactName = c.getString(1) == null ? "" : c.getString(1);
+                        }
+                    }
+                    if (exactCount == 0 && code.length() >= 5) {
+                        String[] tails = code.length() >= 8
+                                ? new String[]{code.substring(code.length() - 8), code.substring(code.length() - 5)}
+                                : new String[]{code.substring(code.length() - 5)};
+                        for (String t : tails) {
+                            String t5 = t.substring(t.length() - 5).toLowerCase();
+                            try (android.database.Cursor tc = rdb.rawQuery(
+                                    "SELECT COUNT(*), MIN(name) FROM records WHERE dataset_id=? AND assetTail5=? AND asset LIKE ?",
+                                    new String[]{activeId, t5, "%" + t})) {
+                                if (tc.moveToFirst() && tc.getInt(0) > 0) {
+                                    tailCode = t;
+                                    tailCount = tc.getInt(0);
+                                    tailName = tc.getString(1) == null ? "" : tc.getString(1);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                results.add(new OcrCandidateMatch(code, exactCount, exactName, tailCode, tailCount, tailName));
+            }
+        } catch (Throwable ignored) {
+            for (int i = results.size(); i < candidates.size(); i++) {
+                results.add(new OcrCandidateMatch(candidates.get(i), 0, "", "", 0, ""));
+            }
+        } finally {
+            if (rdb != null) try { rdb.close(); } catch (Throwable ignored) {}
+        }
+        return results;
+    }
+
+    private void showOcrEmptyDialog(boolean fromPhoto, String message) {
+        closeCamera();
+        photoChoiceVisible = true;
+        notice.setVisibility(View.GONE);
+        new AlertDialog.Builder(this)
+                .setTitle(fromPhoto ? "未识别到条码或电表编码" : "未识别到电表编码")
+                .setMessage(message)
+                .setPositiveButton(fromPhoto ? "重新选图" : "重拍OCR", (d, w) -> {
+                    photoChoiceVisible = false;
+                    if (fromPhoto) pickPhoto();
+                    else {
+                        resumeCamera();
+                        main.postDelayed(this::captureLiveOcr, 350);
+                    }
+                })
+                .setNeutralButton("输后5位", (d, w) -> {
+                    photoChoiceVisible = false;
+                    showQuickTailNumpad();
+                })
+                .setNegativeButton("继续扫码", (d, w) -> continueAfterPhoto())
+                .setOnCancelListener(d -> continueAfterPhoto())
+                .show();
+    }
+
+    private void showOcrResultDialog(List<OcrCandidateMatch> matches, boolean fromPhoto) {
+        closeCamera();
+        photoChoiceVisible = true;
+        notice.setVisibility(View.GONE);
+
+        OcrCandidateMatch initial = matches.get(0);
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setPadding(dp(18), dp(12), dp(18), dp(6));
+
+        TextView sub = text("点选识别候选或直接微调数字（改 1 位即可实时预览命中）", 12, Color.rgb(75, 98, 95));
+        panel.addView(sub, new LinearLayout.LayoutParams(-1, -2));
+
+        final EditText input = new EditText(this);
+        input.setInputType(InputType.TYPE_CLASS_NUMBER);
+        input.setSingleLine(true);
+        input.setText(initial.code);
+        input.setSelection(initial.code.length());
+        input.setTextSize(17f);
+        input.setTypeface(android.graphics.Typeface.MONOSPACE, android.graphics.Typeface.BOLD);
+        LinearLayout.LayoutParams inputLp = new LinearLayout.LayoutParams(-1, -2);
+        inputLp.setMargins(0, dp(8), 0, dp(6));
+        panel.addView(input, inputLp);
+
+        final TextView livePreview = text(
+                MeterOcrParser.describeMatchHint(initial.code, initial.exactCount, initial.exactName,
+                        initial.tailCode, initial.tailCount, initial.tailName),
+                13, Color.rgb(22, 116, 99));
+        livePreview.setPadding(dp(8), dp(6), dp(8), dp(6));
+        livePreview.setBackground(rounded(Color.rgb(235, 245, 240), 8));
+        panel.addView(livePreview, new LinearLayout.LayoutParams(-1, -2));
+
+        if (initial.exactCount == 0 && initial.tailCode != null && !initial.tailCode.isEmpty() && initial.tailCount > 0) {
+            Button useTailBtn = action("改用尾号 " + initial.tailCode + " 查（命中 " + initial.tailCount + " 户）", false);
+            useTailBtn.setTextSize(12);
+            useTailBtn.setBackground(rounded(Color.rgb(226, 243, 236), 10));
+            useTailBtn.setTextColor(Color.rgb(18, 63, 55));
+            useTailBtn.setOnClickListener(v -> {
+                input.setText(initial.tailCode);
+                input.setSelection(initial.tailCode.length());
+            });
+            LinearLayout.LayoutParams tlLp = new LinearLayout.LayoutParams(-1, dp(38));
+            tlLp.setMargins(0, dp(8), 0, 0);
+            panel.addView(useTailBtn, tlLp);
+        }
+
+        if (matches.size() > 1) {
+            TextView candTitle = text("其他识别候选（点击填入）：", 12, Color.rgb(75, 98, 95));
+            candTitle.setPadding(0, dp(10), 0, dp(4));
+            panel.addView(candTitle, new LinearLayout.LayoutParams(-1, -2));
+            int limit = Math.min(matches.size(), 5);
+            for (int i = 0; i < limit; i++) {
+                final OcrCandidateMatch m = matches.get(i);
+                TextView row = text(m.displayLabel(), 12, Color.rgb(20, 62, 56));
+                row.setPadding(dp(10), dp(8), dp(10), dp(8));
+                row.setBackground(rounded(Color.rgb(242, 247, 245), 8));
+                row.setOnClickListener(v -> {
+                    input.setText(m.code);
+                    input.setSelection(m.code.length());
+                });
+                LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(-1, -2);
+                rLp.setMargins(0, 0, 0, dp(5));
+                panel.addView(row, rLp);
+            }
+        }
+
+        final int[] previewToken = {0};
+        input.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(android.text.Editable s) {
+                final String q = s == null ? "" : s.toString().trim();
+                final int tk = ++previewToken[0];
+                if (q.length() < 4) {
+                    livePreview.setText("请至少保留 4 位数字");
+                    return;
+                }
+                livePreview.setText("正在核对当前库…");
+                new Thread(() -> {
+                    List<OcrCandidateMatch> ms = queryOcrMatches(Collections.singletonList(q));
+                    if (ms.isEmpty()) return;
+                    OcrCandidateMatch m = ms.get(0);
+                    final String hint = MeterOcrParser.describeMatchHint(
+                            m.code, m.exactCount, m.exactName, m.tailCode, m.tailCount, m.tailName);
+                    main.post(() -> { if (previewToken[0] == tk) livePreview.setText(hint); });
+                }, "tongshi-ocr-preview").start();
+            }
+        });
+
+        new AlertDialog.Builder(this)
+                .setTitle("离线 OCR 识别结果")
+                .setView(panel)
+                .setPositiveButton(batchMode ? "加入连扫" : "立即查表", (d, w) -> {
+                    String val = input.getText() == null ? "" : input.getText().toString().trim();
+                    photoChoiceVisible = false;
+                    if (val.length() < 4) {
+                        Toast.makeText(this, "请至少输入 4 位数字", Toast.LENGTH_SHORT).show();
+                        continueAfterPhoto();
+                        return;
+                    }
+                    if (batchMode) {
+                        if (batchCodes.add(val)) {
+                            notifySuccessFeedback();
+                            updateBatchUi("OCR加入：" + val);
+                            lookupBatchFeedbackAsync(val, batchCodes.size());
+                        } else {
+                            notifyDuplicateFeedback();
+                        }
+                        continueAfterPhoto();
+                    } else if (scanRules.accepts(val)) {
+                        returnBarcode(val, fromPhoto);
+                    } else {
+                        returnManualTail(val);
+                    }
+                })
+                .setNeutralButton(fromPhoto ? "重新选图" : "重拍OCR", (d, w) -> {
+                    photoChoiceVisible = false;
+                    if (fromPhoto) pickPhoto();
+                    else {
+                        resumeCamera();
+                        main.postDelayed(this::captureLiveOcr, 350);
+                    }
+                })
+                .setNegativeButton("继续扫码", (d, w) -> continueAfterPhoto())
+                .setOnCancelListener(d -> continueAfterPhoto())
+                .show();
+    }
+
     private void decodePhoto(Uri uri) {
         closeCamera();
         photoDecoding = true;
         photoButton.setEnabled(false);
+        if (ocrButton != null) ocrButton.setEnabled(false);
         int token = ++photoSession;
         showNotice("正在识别图片", "只在手机本机读取条码，不会上传图片。请稍候…", "", () -> { });
         noticeAction.setVisibility(View.GONE);
@@ -1548,6 +1908,7 @@ public final class ScannerActivity extends Activity implements SurfaceHolder.Cal
             List<String> values = null;
             boolean strictMatched = true;
             String problem = null;
+            RapidOcrHelper.ScanOutcome ocrFallback = null;
             try {
                 values = PhotoBarcodeDecoder.decode(getContentResolver(), uri, scanRules,
                         () -> token != photoSession);
@@ -1557,6 +1918,22 @@ public final class ScannerActivity extends Activity implements SurfaceHolder.Cal
                     if (loose != null && !loose.isEmpty()) {
                         values = loose;
                         strictMatched = false;
+                    }
+                }
+                if ((values == null || values.isEmpty()) && !qrConfigMode && token == photoSession) {
+                    main.post(() -> {
+                        if (finished || !resumed || token != photoSession || isFinishing()) return;
+                        noticeTitle.setText("正在离线 OCR 识别电表编码");
+                        noticeBody.setText("未检测到清晰条码，自动启用离线 OCR 识别数字，不消耗流量…");
+                    });
+                    android.graphics.Bitmap bmp = null;
+                    try {
+                        bmp = PhotoBarcodeDecoder.loadUprightBitmap(getContentResolver(), uri, RapidOcrHelper.DEFAULT_MAX_SIDE);
+                        if (token == photoSession && bmp != null) {
+                            ocrFallback = RapidOcrHelper.recognizeBitmap(getApplicationContext(), bmp, scanRules);
+                        }
+                    } finally {
+                        if (bmp != null && !bmp.isRecycled()) bmp.recycle();
                     }
                 }
             } catch (CancellationException ignored) {
@@ -1571,16 +1948,23 @@ public final class ScannerActivity extends Activity implements SurfaceHolder.Cal
             final List<String> decoded = values;
             final boolean usedStrict = strictMatched;
             final String error = problem;
+            final RapidOcrHelper.ScanOutcome finalOcr = ocrFallback;
             main.post(() -> {
                 if (finished || !resumed || token != photoSession || isFinishing()) return;
                 photoDecoding = false;
                 photoButton.setEnabled(true);
+                if (ocrButton != null) ocrButton.setEnabled(true);
                 if (error != null) showPhotoProblem("图片读取失败", error);
-                else if (decoded == null || decoded.isEmpty()) showPhotoProblem(
-                        scanRules.enabled() ? "未识别到符合位数规则的资产号" : "未识别到条码",
-                        (scanRules.enabled() ? ruleDescription() + "。" : "")
-                        + "请选择清晰且完整的条形码或二维码图片，可先裁剪到条码附近后重试。");
-                else if (!usedStrict) showLooseBarcodePrompt(decoded);
+                else if (decoded == null || decoded.isEmpty()) {
+                    if (finalOcr != null) {
+                        handleOcrOutcome(finalOcr, true);
+                    } else {
+                        showPhotoProblem(
+                                scanRules.enabled() ? "未识别到符合位数规则的资产号" : "未识别到条码",
+                                (scanRules.enabled() ? ruleDescription() + "。" : "")
+                                + "请选择清晰且完整的条形码或二维码图片，可先裁剪到条码附近后重试。");
+                    }
+                } else if (!usedStrict) showLooseBarcodePrompt(decoded);
                 else if (decoded.size() == 1) returnBarcode(decoded.get(0), true);
                 else choosePhotoBarcode(decoded);
             });
@@ -1815,7 +2199,7 @@ public final class ScannerActivity extends Activity implements SurfaceHolder.Cal
             paint.setColor(Color.WHITE);
             paint.setTextSize(dp(17));
             paint.setTextAlign(Paint.Align.CENTER);
-            canvas.drawText("条形码放入框内 · 轻点对焦", getWidth() / 2f, bottom + dp(30), paint);
+            canvas.drawText("条码或下方数字放入框内 · 轻点对焦", getWidth() / 2f, bottom + dp(30), paint);
             if (focusX >= 0 && focusY >= 0) {
                 long elapsed = SystemClock.uptimeMillis() - focusShownAt;
                 if (elapsed < 720) {

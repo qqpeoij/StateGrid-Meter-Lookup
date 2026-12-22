@@ -19,12 +19,17 @@ public final class OcrEngine {
     private OcrEngine() {}
 
     public static boolean isNativeModelAvailable() {
-        try {
-            Class.forName("com.google.mlkit.vision.text.TextRecognition");
-            return true;
-        } catch (Throwable ignored) {
-            return false;
+        String[] candidates = {
+            "com.benjaminwan.ocrlibrary.OcrEngine",
+            "com.google.mlkit.vision.text.TextRecognition"
+        };
+        for (String cls : candidates) {
+            try {
+                Class.forName(cls);
+                return true;
+            } catch (Throwable ignored) {}
         }
+        return false;
     }
 
     public static List<String> extractCandidateCodes(String rawText) {

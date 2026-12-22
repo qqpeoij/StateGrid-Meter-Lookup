@@ -1,6 +1,12 @@
 # 更新日志（Changelog）
 
-完整记录从初始版本 **1.0.0** 到最新 **3.2.0** 的演进历程。
+完整记录从初始版本 **1.0.0** 到最新 **3.4.0** 的演进历程。
+
+## [3.4.0] - 2026-12-22 (`versionCode 33`)
+- **内置纯离线 PaddleOCR / RapidOCR（PP-OCRv3 ONNX）电表编码识别**：直接打包 `libRapidOcr.so`、`libonnxruntime.so`（`arm64-v8a` + `armeabi-v7a`）及 4 个 PP-OCRv3 模型/字典文件，新增纯 Java 零 Kotlin JNI 桥接层（`com.benjaminwan.ocrlibrary.*`）与 `RapidOcrHelper` 懒加载单例，零联网、免 Google 服务，装上即可离线识别条码下方数字。
+- **扫码页新增「拍字OCR」+ 本地图片 OCR 自动兜底**：扫码页底部升级为「拍字OCR / 输后5位 / 语音尾号」三键兜底栏；从相册选图未识别到清晰条码时自动切换离线 OCR 兜底。
+- **智能行合并、容错纠偏与库内实时比对**：新增 `MeterOcrParser`，自动合并同行分段数字、过滤 `220V/50Hz/GB/T/95598` 等铭牌干扰、保守修复 `O/I/l/Z/S/B` 等易混字符并按规则分层排序；结果弹窗支持实时台账比对，22 位精确命中唯一户直接秒开，未全命中可手动微调 1 位或一键改用尾号查询。
+- **范围说明**：按需求本版仅集成离线 OCR，暂不打包离线语音模型（保留现有双模语音兜底）。
 
 ## [3.3.2] - 2026-12-22 (`versionCode 32`)
 - **修复小米澎湃 OS 语音识别报错**：新增 `VoiceInputHelper`，改为应用内双模语音弹窗（`SpeechRecognizer` 实时提取 + 输入法麦克风无缝兜底 + 一键跳转 `com.xiaomi.mibrain.speech` 授权设置）；补充 `RECORD_AUDIO` 与 `RecognitionService` 查询声明。

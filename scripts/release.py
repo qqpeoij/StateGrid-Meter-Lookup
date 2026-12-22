@@ -73,6 +73,30 @@ def update_manifest_digest(apk_path: Path):
     print(f"UPDATE_JSON_DIGEST sha256={sha} size={size}")
 
 
+RAPIDOCR_AAR_URL = "https://github.com/RapidAI/RapidOcrAndroidOnnx/releases/download/1.3.0/OcrLibrary-1.3.0-release.aar"
+RAPIDOCR_ASSETS = (
+    "ch_PP-OCRv3_det_infer.onnx",
+    "ch_ppocr_mobile_v2.0_cls_infer.onnx",
+    "ch_PP-OCRv3_rec_infer.onnx",
+    "ppocr_keys_v1.txt",
+)
+RAPIDOCR_ABIS = ("arm64-v8a", "armeabi-v7a")
+RAPIDOCR_LIBS = ("libonnxruntime.so", "libRapidOcr.so")
+
+
+def ensure_rapidocr_aar(tools_dir: Path) -> Path:
+    """Returns local RapidOCR 1.3.0 AAR outside git, downloading it once if missing."""
+    aar = tools_dir / "rapidocr-1.3.0/OcrLibrary-1.3.0-release.aar"
+    if aar.is_file() and aar.stat().st_size > 10_000_000:
+        return aar
+    aar.parent.mkdir(parents=True, exist_ok=True)
+    print(f"RAPIDOCR_DOWNLOADING {RAPIDOCR_AAR_URL}", flush=True)
+    urllib.request.urlretrieve(RAPIDOCR_AAR_URL, str(aar))
+    if not aar.is_file() or aar.stat().st_size < 10_000_000:
+        raise RuntimeError(f"Failed to download valid RapidOCR AAR to {aar}")
+    return aar
+
+
 def build_apk(version: str, code: int, out_dir: Path, tools_dir: Path, signing_dir: Path) -> Path:
     jdk = next((tools_dir / "jdk").glob("jdk-*"))
     bt = tools_dir / "buildtools/android-14"
@@ -103,6 +127,12 @@ def build_apk(version: str, code: int, out_dir: Path, tools_dir: Path, signing_d
         shutil.copyfile(pgyer_props, merged_assets / "pgyer-local.properties")
         print("PGYER_LOCAL_CONFIG_INJECTED (outside git)")
 
+    rapidocr_aar = ensure_rapidocr_aar(tools_dir)
+    with zipfile.ZipFile(rapidocr_aar, "r") as aar_zip:
+        for asset_name in RAPIDOCR_ASSETS:
+            entry = f"assets/{asset_name}"
+            (merged_assets / asset_name).write_bytes(aar_zip.read(entry))
+
     run([bt / "aapt2.exe", "compile", "--dir", main_dir / "res", "-o", build / "res.zip"])
     run([bt / "aapt2.exe", "link", "-o", build / "resources.apk", "-I", android_jar,
          "--manifest", main_dir / "AndroidManifest.xml",
@@ -130,6 +160,11 @@ def build_apk(version: str, code: int, out_dir: Path, tools_dir: Path, signing_d
     with zipfile.ZipFile(build / "unsigned.apk", "a", zipfile.ZIP_DEFLATED) as z:
         for f in dex_dir.glob("*.dex"):
             z.write(f, f.name)
+        with zipfile.ZipFile(rapidocr_aar, "r") as aar_zip:
+            for abi in RAPIDOCR_ABIS:
+                for lib in RAPIDOCR_LIBS:
+                    z.writestr(f"lib/{abi}/{lib}", aar_zip.read(f"jni/{abi}/{lib}"))
+    print(f"RAPIDOCR_BUNDLED models={len(RAPIDOCR_ASSETS)} abis={','.join(RAPIDOCR_ABIS)}")
 
     run([bt / "zipalign.exe", "-f", "4", build / "unsigned.apk", build / "aligned.apk"])
 
@@ -150,6 +185,8 @@ def build_apk(version: str, code: int, out_dir: Path, tools_dir: Path, signing_d
          "--v4-signing-enabled", "false", "--out", apk, build / "aligned.apk"])
     run([jdk / "bin/java.exe", "-jar", bt / "lib/apksigner.jar", "verify", "--verbose", apk])
     shutil.rmtree(build, ignore_errors=True)
+    size_mb = apk.stat().st_size / (1024 * 1024)
+    print(f"APK_BUILT {apk.name} size={apk.stat().st_size} bytes ({size_mb:.2f} MB)")
     return apk
 
 

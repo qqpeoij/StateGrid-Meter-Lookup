@@ -234,6 +234,55 @@ final class PhotoBarcodeDecoder {
         return result;
     }
 
+    static Bitmap loadUprightBitmap(ContentResolver resolver, Uri uri, int maxSide) throws IOException {
+        if (uri == null || (!"content".equalsIgnoreCase(uri.getScheme()) && !"file".equalsIgnoreCase(uri.getScheme())))
+            throw new IOException("请选择本地图片文件");
+        BitmapFactory.Options bounds = new BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        try (InputStream input = open(resolver, uri)) {
+            BitmapFactory.decodeStream(input, null, bounds);
+        }
+        int sample = 1;
+        int target = Math.max(256, maxSide);
+        while (bounds.outWidth / sample > target * 2 || bounds.outHeight / sample > target * 2) {
+            sample *= 2;
+        }
+        int orientation = ExifInterface.ORIENTATION_NORMAL;
+        try (InputStream input = open(resolver, uri)) {
+            orientation = new ExifInterface(input).getAttributeInt(ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_NORMAL);
+        } catch (IOException | RuntimeException ignored) {}
+        BitmapFactory.Options opts = new BitmapFactory.Options();
+        opts.inSampleSize = sample;
+        opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
+        opts.inScaled = false;
+        Bitmap raw;
+        try (InputStream input = open(resolver, uri)) {
+            raw = BitmapFactory.decodeStream(input, null, opts);
+        }
+        if (raw == null) throw new IOException("图片损坏或格式不受支持");
+        android.graphics.Matrix m = new android.graphics.Matrix();
+        boolean transform = false;
+        switch (orientation) {
+            case ExifInterface.ORIENTATION_ROTATE_90: m.postRotate(90); transform = true; break;
+            case ExifInterface.ORIENTATION_ROTATE_180: m.postRotate(180); transform = true; break;
+            case ExifInterface.ORIENTATION_ROTATE_270: m.postRotate(270); transform = true; break;
+            case ExifInterface.ORIENTATION_FLIP_HORIZONTAL: m.postScale(-1, 1); transform = true; break;
+            case ExifInterface.ORIENTATION_FLIP_VERTICAL: m.postScale(1, -1); transform = true; break;
+            default: break;
+        }
+        int curMax = Math.max(raw.getWidth(), raw.getHeight());
+        if (curMax > target) {
+            float scale = (float) target / curMax;
+            m.postScale(scale, scale);
+            transform = true;
+        }
+        if (!transform) return raw;
+        Bitmap out = Bitmap.createBitmap(raw, 0, 0, raw.getWidth(), raw.getHeight(), m, true);
+        if (out != raw && !raw.isRecycled()) raw.recycle();
+        return out;
+    }
+
     private static void checkCancelled(BooleanSupplier cancelled) {
         if (cancelled.getAsBoolean() || Thread.currentThread().isInterrupted())
             throw new CancellationException();
