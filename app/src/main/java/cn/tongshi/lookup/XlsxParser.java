@@ -120,6 +120,7 @@ public final class XlsxParser {
 
             List<String> sharedStrings = parseSharedStrings(zip);
             Set<Integer> dateStyles = parseDateStyleIndices(zip);
+            Map<Integer, Integer> zeroPadStyles = parseZeroPadStyleWidths(zip);
 
             final List<String> headers = new ArrayList<>();
             final int[] rowNumber = {0};
@@ -183,7 +184,7 @@ public final class XlsxParser {
                             inValue = false;
                         } else if ("c".equals(tag) && inCell) {
                             String val = resolveCellValue(cellType, styleIndex, textBuf.toString(),
-                                    sharedStrings, dateStyles, date1904);
+                                    sharedStrings, dateStyles, zeroPadStyles, date1904);
                             if (currentCol >= 0 && currentCol < 1024) {
                                 while (currentRow.size() <= currentCol) currentRow.add("");
                                 currentRow.set(currentCol, val);
@@ -460,6 +461,54 @@ public final class XlsxParser {
         return dateStyles;
     }
 
+    private static Map<Integer, Integer> parseZeroPadStyleWidths(ZipFile zip) {
+        Map<Integer, Integer> padStyles = new HashMap<>();
+        ZipEntry entry = findEntryIgnoreCase(zip, "xl/styles.xml");
+        if (entry == null) return padStyles;
+        final Map<Integer, String> customFormats = new HashMap<>();
+        try (InputStream in = new BufferedInputStream(zip.getInputStream(entry), 16384)) {
+            newSaxParser().parse(new InputSource(in), new DefaultHandler() {
+                private boolean inCellXfs;
+                private int xfIdx;
+
+                @Override public void startElement(String uri, String localName, String qName, Attributes attrs) {
+                    String tag = tagName(localName, qName);
+                    if ("numFmt".equals(tag)) {
+                        int id = parseIntSafe(attr(attrs, "numFmtId"), -1);
+                        String code = attr(attrs, "formatCode");
+                        if (id >= 0 && !code.isEmpty()) customFormats.put(id, code);
+                    } else if ("cellXfs".equals(tag)) {
+                        inCellXfs = true;
+                        xfIdx = 0;
+                    } else if (inCellXfs && "xf".equals(tag)) {
+                        int numFmtId = parseIntSafe(attr(attrs, "numFmtId"), -1);
+                        boolean apply = !"0".equals(attr(attrs, "applyNumberFormat"));
+                        if (apply) {
+                            int width = zeroPadWidth(customFormats.get(numFmtId));
+                            if (width > 0) padStyles.put(xfIdx, width);
+                        }
+                        xfIdx++;
+                    }
+                }
+
+                @Override public void endElement(String uri, String localName, String qName) {
+                    if ("cellXfs".equals(tagName(localName, qName))) inCellXfs = false;
+                }
+            });
+        } catch (Exception ignored) {}
+        return padStyles;
+    }
+
+    private static int zeroPadWidth(String code) {
+        if (code == null) return 0;
+        String clean = code.replaceAll("\"[^\"]*\"", "").replaceAll("\\[[^\\]]*\\]", "").trim();
+        if (clean.length() < 2 || clean.length() > 30) return 0;
+        for (int i = 0; i < clean.length(); i++) {
+            if (clean.charAt(i) != '0') return 0;
+        }
+        return clean.length();
+    }
+
     private static boolean isDateFormat(int numFmtId, String code) {
         if (numFmtId >= 14 && numFmtId <= 17) return true;
         if (numFmtId == 22) return true;
@@ -469,7 +518,8 @@ public final class XlsxParser {
     }
 
     private static String resolveCellValue(String type, int styleIdx, String rawValue,
-                                           List<String> sharedStrings, Set<Integer> dateStyles, boolean date1904) {
+                                           List<String> sharedStrings, Set<Integer> dateStyles,
+                                           Map<Integer, Integer> zeroPadStyles, boolean date1904) {
         if ("s".equals(type)) {
             int idx = parseIntSafe(rawValue.trim(), -1);
             return idx >= 0 && idx < sharedStrings.size() ? sharedStrings.get(idx) : "";
@@ -498,9 +548,27 @@ public final class XlsxParser {
                 char ch = trimmed.charAt(i);
                 if (ch < '0' || ch > '9') { allDigits = false; break; }
             }
-            if (allDigits && trimmed.length() > 2) return trimmed.substring(0, trimmed.length() - 2);
+            if (allDigits && trimmed.length() > 2) trimmed = trimmed.substring(0, trimmed.length() - 2);
+        }
+        if (styleIdx >= 0 && zeroPadStyles != null) {
+            Integer padWidth = zeroPadStyles.get(styleIdx);
+            if (padWidth != null && trimmed.length() < padWidth && isAllAsciiDigits(trimmed)) {
+                StringBuilder sb = new StringBuilder(padWidth);
+                for (int i = trimmed.length(); i < padWidth; i++) sb.append('0');
+                sb.append(trimmed);
+                return sb.toString();
+            }
         }
         return trimmed;
+    }
+
+    private static boolean isAllAsciiDigits(String s) {
+        if (s == null || s.isEmpty()) return false;
+        for (int i = 0; i < s.length(); i++) {
+            char ch = s.charAt(i);
+            if (ch < '0' || ch > '9') return false;
+        }
+        return true;
     }
 
     private static int colIndexFromRef(String ref) {

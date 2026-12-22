@@ -881,6 +881,12 @@ public final class ScannerActivity extends Activity implements SurfaceHolder.Cal
                         if (mc.moveToFirst()) activeId = mc.getString(0);
                     }
                     if (activeId.isEmpty()) return;
+                    int matchCount = 0;
+                    try (android.database.Cursor cc = rdb.rawQuery(
+                            "SELECT COUNT(*) FROM records WHERE dataset_id=? AND (asset=? COLLATE NOCASE OR asset LIKE ? COLLATE NOCASE)",
+                            new String[]{activeId, target, "%" + target})) {
+                        if (cc.moveToFirst()) matchCount = cc.getInt(0);
+                    }
                     try (android.database.Cursor c = rdb.rawQuery(
                             "SELECT name,asset,boxRow,boxColumn,area FROM records "
                                     + "WHERE dataset_id=? AND (asset=? COLLATE NOCASE OR asset LIKE ? COLLATE NOCASE) LIMIT 1",
@@ -892,8 +898,12 @@ public final class ScannerActivity extends Activity implements SurfaceHolder.Cal
                         String col = c.getString(3);
                         String area = c.getString(4);
                         String pos = (!row.isEmpty() && !col.isEmpty()) ? (row + "行" + col + "列 ") : "";
-                        String uiMsg = "已录入第 " + seq + " 个：" + pos + name;
-                        String ttsText = buildBatchTtsText(name, asset, row, col, area);
+                        String uiMsg = matchCount > 1
+                                ? ("⚠ 重复表号(×" + matchCount + ")：" + pos + name)
+                                : ("已录入第 " + seq + " 个：" + pos + name);
+                        String ttsText = matchCount > 1
+                                ? ("注意重复表号，共" + matchCount + "户，" + buildBatchTtsText(name, asset, row, col, area))
+                                : buildBatchTtsText(name, asset, row, col, area);
                         main.post(() -> {
                             if (!finished && resumed) updateBatchUi(uiMsg);
                         });

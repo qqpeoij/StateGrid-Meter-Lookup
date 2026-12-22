@@ -56,7 +56,7 @@ public final class NoteBackup {
             throws IOException, JSONException {
         JSONArray items = new JSONArray();
         try (Cursor c = db.rawQuery(
-                "SELECT r.account,r.asset,r.name,n.phone,n.remark,COALESCE(n.status,''),n.updatedAt "
+                "SELECT r.account,r.asset,r.name,n.phone,n.remark,COALESCE(n.status,''),n.updatedAt,COALESCE(n.author,'') "
                         + "FROM notes n JOIN records r ON r.dataset_id=n.dataset_id AND r.id=n.record_id "
                         + "WHERE n.dataset_id=? AND (n.remark<>'' OR n.phone<>'' OR COALESCE(n.status,'')<>'') "
                         + "ORDER BY r.id",
@@ -69,19 +69,20 @@ public final class NoteBackup {
                         .put("phone", c.getString(3))
                         .put("remark", c.getString(4))
                         .put("status", normalizeStatus(c.getString(5)))
-                        .put("updatedAt", c.getLong(6)));
+                        .put("updatedAt", c.getLong(6))
+                        .put("author", c.getString(7)));
             }
         }
         JSONObject root = new JSONObject()
                 .put("schema", SCHEMA_PLAIN)
-                .put("version", 2)
+                .put("version", 3)
                 .put("exportedAt", System.currentTimeMillis())
                 .put("sourceDatabase", datasetName == null ? "" : datasetName)
                 .put("items", items);
         if (includeLocations) {
             JSONArray locs = new JSONArray();
             try (Cursor c = db.rawQuery(
-                    "SELECT boxAsset,lat,lng,accuracy,label,updatedAt FROM box_locations ORDER BY updatedAt DESC",
+                    "SELECT boxAsset,lat,lng,accuracy,label,updatedAt,COALESCE(author,'') FROM box_locations ORDER BY updatedAt DESC",
                     null)) {
                 while (c.moveToNext()) {
                     locs.put(new JSONObject()
@@ -90,7 +91,8 @@ public final class NoteBackup {
                             .put("lng", Double.parseDouble(c.getString(2)))
                             .put("accuracy", Double.parseDouble(c.getString(3)))
                             .put("label", c.getString(4))
-                            .put("updatedAt", c.getLong(5)));
+                            .put("updatedAt", c.getLong(5))
+                            .put("author", c.getString(6)));
                 }
             } catch (RuntimeException ignored) {}
             if (locs.length() > 0) root.put("boxLocations", locs);
@@ -143,6 +145,7 @@ public final class NoteBackup {
         }
         JSONArray items = root.getJSONArray("items");
 
+        Map<String, Long> byComposite = new HashMap<>();
         Map<String, Long> byAccount = new HashMap<>();
         Map<String, Long> byAsset = new HashMap<>();
         try (Cursor c = db.rawQuery("SELECT id,account,asset FROM records WHERE dataset_id=?",
@@ -151,6 +154,7 @@ public final class NoteBackup {
                 long id = c.getLong(0);
                 String acc = c.getString(1).trim().toLowerCase(Locale.ROOT);
                 String ass = c.getString(2).trim().toLowerCase(Locale.ROOT);
+                if (!acc.isEmpty() && !ass.isEmpty()) byComposite.putIfAbsent(acc + '\u0001' + ass, id);
                 if (!acc.isEmpty() && !byAccount.containsKey(acc)) byAccount.put(acc, id);
                 if (!ass.isEmpty() && !byAsset.containsKey(ass)) byAsset.put(ass, id);
             }
@@ -168,7 +172,7 @@ public final class NoteBackup {
         db.beginTransaction();
         try {
             try (SQLiteStatement insert = db.compileStatement(
-                    "INSERT OR REPLACE INTO notes(dataset_id,record_id,phone,remark,status,updatedAt) VALUES(?,?,?,?,?,?)")) {
+                    "INSERT OR REPLACE INTO notes(dataset_id,record_id,phone,remark,status,author,updatedAt) VALUES(?,?,?,?,?,?,?)")) {
                 for (int i = 0; i < items.length(); i++) {
                     JSONObject item = items.optJSONObject(i);
                     if (item == null) continue;
@@ -177,10 +181,12 @@ public final class NoteBackup {
                     String phone = trimMax(item.optString("phone", ""), 40);
                     String remark = trimMax(item.optString("remark", ""), 500);
                     String status = normalizeStatus(item.optString("status", ""));
+                    String author = trimMax(item.optString("author", ""), 24);
                     if (phone.isEmpty() && remark.isEmpty() && status.isEmpty()) continue;
 
-                    Long targetId = !acc.isEmpty() ? byAccount.get(acc) : null;
+                    Long targetId = (!acc.isEmpty() && !ass.isEmpty()) ? byComposite.get(acc + '\u0001' + ass) : null;
                     if (targetId == null && !ass.isEmpty()) targetId = byAsset.get(ass);
+                    if (targetId == null && !acc.isEmpty()) targetId = byAccount.get(acc);
                     if (targetId == null) {
                         unmatched++;
                         continue;
@@ -197,7 +203,8 @@ public final class NoteBackup {
                     insert.bindString(3, phone);
                     insert.bindString(4, remark);
                     insert.bindString(5, status);
-                    insert.bindLong(6, now);
+                    insert.bindString(6, author);
+                    insert.bindLong(7, item.optLong("updatedAt", now));
                     insert.executeInsert();
                     if (hadExisting) updated++;
                     else imported++;
@@ -206,7 +213,7 @@ public final class NoteBackup {
             JSONArray locs = root.optJSONArray("boxLocations");
             if (locs != null && locs.length() > 0) {
                 try (SQLiteStatement locSt = db.compileStatement(
-                        "INSERT OR REPLACE INTO box_locations(boxAsset,lat,lng,accuracy,label,updatedAt) VALUES(?,?,?,?,?,?)")) {
+                        "INSERT OR REPLACE INTO box_locations(boxAsset,lat,lng,accuracy,label,author,updatedAt) VALUES(?,?,?,?,?,?,?)")) {
                     for (int i = 0; i < locs.length(); i++) {
                         JSONObject lo = locs.optJSONObject(i);
                         if (lo == null) continue;
@@ -221,7 +228,8 @@ public final class NoteBackup {
                         locSt.bindString(3, String.valueOf(lng));
                         locSt.bindString(4, String.valueOf(lo.optDouble("accuracy", 0)));
                         locSt.bindString(5, trimMax(lo.optString("label", ""), 120));
-                        locSt.bindLong(6, lo.optLong("updatedAt", now));
+                        locSt.bindString(6, trimMax(lo.optString("author", ""), 24));
+                        locSt.bindLong(7, lo.optLong("updatedAt", now));
                         locSt.executeInsert();
                         locationsImported++;
                     }
@@ -302,8 +310,26 @@ public final class NoteBackup {
     public static String normalizeStatus(String status) {
         if (status == null) return "";
         String s = status.trim().toLowerCase(Locale.ROOT);
-        if ("ok".equals(s) || "issue".equals(s)) return s;
+        if ("ok".equals(s) || "issue".equals(s) || "replace".equals(s)
+                || "fault".equals(s) || "unreachable".equals(s)) return s;
         return "";
+    }
+
+    public static boolean isIssueStatus(String status) {
+        String s = normalizeStatus(status);
+        return "issue".equals(s) || "replace".equals(s) || "fault".equals(s) || "unreachable".equals(s);
+    }
+
+    public static String statusLabel(String status) {
+        String s = normalizeStatus(status);
+        switch (s) {
+            case "ok": return "已核实";
+            case "replace": return "待换表";
+            case "fault": return "表计故障";
+            case "unreachable": return "用户失联";
+            case "issue": return "待消缺";
+            default: return "";
+        }
     }
 
     private static String trimMax(String v, int max) {

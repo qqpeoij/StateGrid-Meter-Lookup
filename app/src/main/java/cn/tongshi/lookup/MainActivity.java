@@ -36,11 +36,14 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /** Local-first field lookup app. User records stay strictly on device; HTTPS is used only for update/notice checks. */
 public class MainActivity extends Activity {
     private static final String PAGE="https://tongshi.local/index.html";
-    private static final int IMPORT=41, SCAN=42, SAVE_IMAGE=43, EXPORT=44, EXPORT_NOTES=45, IMPORT_NOTES=46, EXPORT_DIFF=47, CAPTURE_PHOTO=48, EXPORT_TASK_ZIP=49;
+    private static final int IMPORT=41, SCAN=42, SAVE_IMAGE=43, EXPORT=44, EXPORT_NOTES=45, IMPORT_NOTES=46, EXPORT_DIFF=47, CAPTURE_PHOTO=48, EXPORT_TASK_ZIP=49, IMPORT_MERGE=50;
     private static final int REQ_LOCATION=201, REQ_CAMERA_PHOTO=202, REQ_NEARBY_LOC=203;
     private static final String ACTION_QUICK_SCAN="cn.tongshi.lookup.ACTION_QUICK_SCAN";
     private static final String ACTION_QUICK_BATCH_SCAN="cn.tongshi.lookup.ACTION_QUICK_BATCH_SCAN";
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
+    private final ExecutorService networkExecutor=Executors.newFixedThreadPool(2);
+    private final AtomicBoolean webDavResyncQueued=new AtomicBoolean(false);
+    private String pendingMergeDatasetId;
     private final AtomicBoolean importing=new AtomicBoolean(false);
     private volatile boolean destroyed;
     private WebView web;
@@ -803,13 +806,15 @@ public class MainActivity extends Activity {
             runOnUiThread(()->requestAutoScanLocation(locKey,label,id));
         }
         @JavascriptInterface public void saveWebDavConfig(String url,String user,String pass,String syncKey,boolean autoSync,String id){
-            task("webDavSaved",id,()->{
-                AppSettings.saveWebDavConfig(MainActivity.this,url,user,pass,syncKey,autoSync);
-                JSONObject test=WebDavSync.testConnection(
-                        AppSettings.webDavUrl(MainActivity.this),
-                        AppSettings.webDavUser(MainActivity.this),
-                        AppSettings.webDavPass(MainActivity.this));
-                return new JSONObject().put("settings",buildNativeSettingsJson()).put("test",test);
+            networkExecutor.execute(()->{
+                try{
+                    AppSettings.saveWebDavConfig(MainActivity.this,url,user,pass,syncKey,autoSync);
+                    JSONObject test=WebDavSync.testConnection(
+                            AppSettings.webDavUrl(MainActivity.this),
+                            AppSettings.webDavUser(MainActivity.this),
+                            AppSettings.webDavPass(MainActivity.this));
+                    send("webDavSaved",id,new JSONObject().put("settings",buildNativeSettingsJson()).put("test",test),null);
+                }catch(Exception e){send("webDavSaved",id,null,message(e));}
             });
         }
         @JavascriptInterface public void clearWebDavConfig(String id){
@@ -819,25 +824,30 @@ public class MainActivity extends Activity {
             });
         }
         @JavascriptInterface public void testWebDavConnection(String url,String user,String pass,String id){
-            task("webDavTested",id,()->{
-                String usePass=(pass==null||pass.trim().isEmpty())?AppSettings.webDavPass(MainActivity.this):pass.trim();
-                return WebDavSync.testConnection(url,user,usePass);
+            networkExecutor.execute(()->{
+                try{
+                    String usePass=(pass==null||pass.trim().isEmpty())?AppSettings.webDavPass(MainActivity.this):pass.trim();
+                    send("webDavTested",id,WebDavSync.testConnection(url,user,usePass),null);
+                }catch(Exception e){send("webDavTested",id,null,message(e));}
             });
         }
         @JavascriptInterface public void syncWebDavNow(String databaseId,String id){
-            task("webDavSynced",id,()->{
-                if(!AppSettings.isWebDavConfigured(MainActivity.this)){
-                    throw new IOException("尚未配置坚果云 / WebDAV 同步信息");
-                }
-                JSONObject res=WebDavSync.syncWithCredentials(store,databaseId,
-                        AppSettings.webDavUrl(MainActivity.this),
-                        AppSettings.webDavUser(MainActivity.this),
-                        AppSettings.webDavPass(MainActivity.this),
-                        AppSettings.webDavSyncKey(MainActivity.this),
-                        AppSettings.webDavDeviceId(MainActivity.this));
-                AppSettings.setWebDavLastSyncAt(MainActivity.this,res.optLong("syncedAt",System.currentTimeMillis()));
-                res.put("settings",buildNativeSettingsJson());
-                return res;
+            networkExecutor.execute(()->{
+                try{
+                    if(!AppSettings.isWebDavConfigured(MainActivity.this)){
+                        throw new IOException("尚未配置坚果云 / WebDAV 同步信息");
+                    }
+                    JSONObject res=WebDavSync.syncWithCredentials(store,databaseId,
+                            AppSettings.webDavUrl(MainActivity.this),
+                            AppSettings.webDavUser(MainActivity.this),
+                            AppSettings.webDavPass(MainActivity.this),
+                            AppSettings.webDavSyncKey(MainActivity.this),
+                            AppSettings.webDavDeviceId(MainActivity.this));
+                    AppSettings.setWebDavLastSyncAt(MainActivity.this,res.optLong("syncedAt",System.currentTimeMillis()));
+                    AppSettings.setWebDavPendingUpload(MainActivity.this,false);
+                    res.put("settings",buildNativeSettingsJson());
+                    send("webDavSynced",id,res,null);
+                }catch(Exception e){send("webDavSynced",id,null,message(e));}
             });
         }
         @JavascriptInterface public void scanWebDavConfigQr(){
@@ -870,27 +880,69 @@ public class MainActivity extends Activity {
             });
         }
         @JavascriptInterface public void backfillBoxLandmarks(String id){
-            task("landmarksBackfilled",id,()->{
-                String key=AppSettings.amapWebKey(MainActivity.this);
-                if(!AmapService.isValidKeyFormat(key)){
-                    throw new IOException("请先在【设置 → 高德地图增强】配置有效的高德 Web 服务 Key");
-                }
-                JSONArray todo=store.listLocationsNeedingGeocode(30);
-                int updated=0;
-                for(int i=0;i<todo.length();i++){
-                    JSONObject item=todo.getJSONObject(i);
-                    double[] gcj=CoordTransform.wgs84ToGcj02(item.getDouble("lat"),item.getDouble("lng"));
-                    try{
-                        String lbl=AmapService.reverseGeocode(key,gcj[0],gcj[1]);
-                        if(!lbl.isEmpty()){
-                            store.updateBoxLocationLabel(item.getString("boxAsset"),lbl);
-                            updated++;
-                        }
-                    }catch(Exception ignored){}
-                }
-                if(updated>0)runOnUiThread(()->triggerBackgroundWebDavSync(true,true));
-                return new JSONObject().put("checked",todo.length()).put("updated",updated);
+            networkExecutor.execute(()->{
+                try{
+                    String key=AppSettings.amapWebKey(MainActivity.this);
+                    if(!AmapService.isValidKeyFormat(key)){
+                        throw new IOException("请先在【设置 → 高德地图增强】配置有效的高德 Web 服务 Key");
+                    }
+                    JSONArray todo=store.listLocationsNeedingGeocode(30);
+                    int updated=0;
+                    for(int i=0;i<todo.length();i++){
+                        JSONObject item=todo.getJSONObject(i);
+                        double[] gcj=CoordTransform.wgs84ToGcj02(item.getDouble("lat"),item.getDouble("lng"));
+                        try{
+                            String lbl=AmapService.reverseGeocode(key,gcj[0],gcj[1]);
+                            if(!lbl.isEmpty()){
+                                store.updateBoxLocationLabel(item.getString("boxAsset"),lbl);
+                                updated++;
+                            }
+                        }catch(Exception ignored){}
+                    }
+                    if(updated>0)runOnUiThread(()->triggerBackgroundWebDavSync(true,true));
+                    send("landmarksBackfilled",id,new JSONObject().put("checked",todo.length()).put("updated",updated),null);
+                }catch(Exception e){send("landmarksBackfilled",id,null,message(e));}
             });
+        }
+        @JavascriptInterface public void toggleFavorite(long recordId,String databaseId,String id){
+            task("favoriteToggled",id,()->store.toggleFavorite(databaseId,recordId));
+        }
+        @JavascriptInterface public void listFavorites(String databaseId,String id){
+            task("favoritesList",id,()->store.listFavorites(databaseId));
+        }
+        @JavascriptInterface public void listAreaStats(String databaseId,String query,String id){
+            task("areaStats",id,()->store.listAreaStats(databaseId,query));
+        }
+        @JavascriptInterface public void updateEvidencePhotoCaption(long photoId,String caption,String databaseId,String id){
+            task("photoCaptionUpdated",id,()->store.updateRecordPhotoCaption(databaseId,photoId,caption));
+        }
+        @JavascriptInterface public void importMergeCsv(String targetDatabaseId){
+            runOnUiThread(()->{
+                if(importing.get()||targetDatabaseId==null||targetDatabaseId.trim().isEmpty())return;
+                pendingMergeDatasetId=targetDatabaseId.trim();
+                Intent pick=new Intent(Intent.ACTION_OPEN_DOCUMENT);pick.addCategory(Intent.CATEGORY_OPENABLE);
+                pick.setType("*/*");pick.putExtra(Intent.EXTRA_MIME_TYPES,new String[]{
+                    "text/*","application/csv","application/vnd.ms-excel",
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet","application/octet-stream"});
+                openings.beginTool();
+                try{startActivityForResult(pick,IMPORT_MERGE);}catch(ActivityNotFoundException|SecurityException e){
+                    openings.launchFailed();pendingMergeDatasetId=null;toast("请先启用系统文件管理器");
+                }
+            });
+        }
+        @JavascriptInterface public void listSnapshots(String id){
+            task("snapshotsList",id,()->store.listSnapshots());
+        }
+        @JavascriptInterface public void createManualSnapshot(String databaseId,String id){
+            task("snapshotCreated",id,()->new JSONObject()
+                    .put("snapshot",store.createDatasetSnapshot(databaseId,"手动安全快照"))
+                    .put("snapshots",store.listSnapshots()));
+        }
+        @JavascriptInterface public void restoreSnapshot(String snapshotId,String id){
+            task("snapshotRestored",id,()->new JSONObject()
+                    .put("stats",store.restoreSnapshot(snapshotId))
+                    .put("databases",store.listDatabases())
+                    .put("snapshots",store.listSnapshots()));
         }
         @JavascriptInterface public void setWebDavAuthor(String author,String id){
             runOnUiThread(()->{
@@ -1017,7 +1069,7 @@ public class MainActivity extends Activity {
     }
     @Override protected void onActivityResult(int request,int result,Intent data){
         super.onActivityResult(request,result,data);
-        if(request==SCAN||request==IMPORT||request==EXPORT||request==EXPORT_NOTES||request==IMPORT_NOTES||request==EXPORT_DIFF||request==EXPORT_TASK_ZIP)openings.toolReturned();
+        if(request==SCAN||request==IMPORT||request==IMPORT_MERGE||request==EXPORT||request==EXPORT_NOTES||request==IMPORT_NOTES||request==EXPORT_DIFF||request==EXPORT_TASK_ZIP)openings.toolReturned();
         if(request==EXPORT_TASK_ZIP){
             final String databaseId=exportDatabaseId,name=exportName;
             exportDatabaseId=null;exportName=null;
@@ -1170,6 +1222,38 @@ public class MainActivity extends Activity {
                 .setMessage(fileName+"\n\n导入成功后切换到新数据库（支持 CSV / .xlsx Excel）。之前导入的数据库、备注和查询记录会保留。")
                 .setNegativeButton("取消",null).setPositiveButton("导入",(d,w)->prepareImport(uri,fileName)).show();
         }
+        if(request==IMPORT_MERGE && data.getData()!=null){
+            final Uri uri=data.getData();
+            final String fileName=resolveDisplayName(uri);
+            final String targetId=pendingMergeDatasetId;
+            pendingMergeDatasetId=null;
+            if(targetId==null||targetId.isEmpty())return;
+            dialogBuilder().setTitle("增量更新当前数据库")
+                .setMessage(fileName+"\n\n合并前会自动创建本地安全快照（可一键回滚）。\n· 新增户：直接插入\n· 信息变更户：更新字段并保留原有备注/照片/任务/收藏\n· 换表户：更新表号并自动追加【换表历史】备注")
+                .setNegativeButton("取消",null).setPositiveButton("开始合并",(d,w)->performMergeImport(targetId,uri,fileName)).show();
+        }
+    }
+    private void performMergeImport(String targetId,Uri uri,String fileName){
+        if(!importing.compareAndSet(false,true))return;
+        send("importStart","",null,null);
+        worker.execute(()->{
+            try{
+                if(store==null){store=new DataStore(getApplicationContext());store.ensureSeed();}
+                JSONObject res;
+                try(InputStream in=getContentResolver().openInputStream(uri)){
+                    if(in==null)throw new IOException("无法读取所选文件");
+                    res=store.mergeImportFile(targetId,in,fileName,null,count->{
+                        try{send("importProgress","",new JSONObject().put("message","正在增量合并：已处理 "+count+" 条…"),null);}
+                        catch(JSONException ignored){}
+                    });
+                }
+                send("mergeImported","",res,null);
+            }catch(Exception e){
+                send("mergeImported","",null,message(e));
+            }finally{
+                importing.set(false);
+            }
+        });
     }
     private void launchScanner(final boolean batch,final Uri externalPhoto){
         if(destroyed || !launchingScan.compareAndSet(false,true))return;
@@ -1373,9 +1457,15 @@ public class MainActivity extends Activity {
         if(!AppSettings.isWebDavConfigured(this)||!AppSettings.isWebDavAutoSync(this))return;
         long now=System.currentTimeMillis();
         if(!forceImmediate&&!AppSettings.isWebDavPendingUpload(this)&&now-lastAutoSyncCheckAt<5L*60L*1000L)return;
-        if(!webDavSyncing.compareAndSet(false,true))return;
+        if(!webDavSyncing.compareAndSet(false,true)){
+            if(forceImmediate){
+                webDavResyncQueued.set(true);
+                AppSettings.setWebDavPendingUpload(this,true);
+            }
+            return;
+        }
         lastAutoSyncCheckAt=now;
-        new Thread(()->{
+        networkExecutor.execute(()->{
             try{
                 if(store==null)return;
                 String dbId=store.stats().optString("databaseId","");
@@ -1398,8 +1488,11 @@ public class MainActivity extends Activity {
                 }catch(JSONException ignored){}
             }finally{
                 webDavSyncing.set(false);
+                if(webDavResyncQueued.compareAndSet(true,false)){
+                    runOnUiThread(()->triggerBackgroundWebDavSync(true,true));
+                }
             }
-        },"tongshi-auto-sync").start();
+        });
     }
     private void promptPackTeamBundle(String databaseId,String uiSettingsJson,String id){
         if(!AppSettings.isWebDavConfigured(this)){
@@ -1420,7 +1513,7 @@ public class MainActivity extends Activity {
                     if(pwd.length()<4){toast("分享密码至少需要 4 位字符");return;}
                     final TextView[] tvHolder=new TextView[1];
                     final AlertDialog prog=createProgressDialog("正在打包上传","1/2 正在导出并 AES-256 加密当前库与设置…",tvHolder);
-                    new Thread(()->{
+                    networkExecutor.execute(()->{
                         try{
                             String dsName=store.safeDatasetName(databaseId);
                             byte[] csv=store.exportDatasetCsvBytes(databaseId);
@@ -1442,7 +1535,7 @@ public class MainActivity extends Activity {
                         }catch(Exception e){
                             runOnUiThread(()->{try{prog.dismiss();}catch(Exception ignored){}send("teamBundlePacked",id,null,message(e));});
                         }
-                    },"tongshi-bundle-pack").start();
+                    });
                 })
                 .setNegativeButton("取消",null)
                 .show();
@@ -1469,7 +1562,7 @@ public class MainActivity extends Activity {
                     if(pwd.isEmpty()){toast("请输入分享密码");return;}
                     final TextView[] tvHolder=new TextView[1];
                     final AlertDialog prog=createProgressDialog("正在导入班组配置","1/4 正在从坚果云下载加密分享包…",tvHolder);
-                    new Thread(()->{
+                    networkExecutor.execute(()->{
                         try{
                             String url=cfg.getString("url");
                             String user=cfg.getString("user");
@@ -1528,7 +1621,7 @@ public class MainActivity extends Activity {
                                 send("teamBundleImported","",null,message(e));
                             });
                         }
-                    },"tongshi-bundle-imp").start();
+                    });
                 })
                 .setNegativeButton("取消",null)
                 .show();
@@ -1973,5 +2066,5 @@ public class MainActivity extends Activity {
     }
     @Override protected void onPause(){super.onPause();if(web!=null)web.evaluateJavascript("window.persistState && window.persistState()",null);}
     @Override protected void onDestroy(){destroyed=true;if(web!=null){web.removeJavascriptInterface("Android");web.destroy();web=null;}
-        worker.execute(()->{if(store!=null)store.close();});worker.shutdown();super.onDestroy();}
+        worker.execute(()->{if(store!=null)store.close();});worker.shutdown();networkExecutor.shutdownNow();super.onDestroy();}
 }

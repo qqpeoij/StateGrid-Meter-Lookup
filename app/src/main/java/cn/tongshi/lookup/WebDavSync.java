@@ -484,6 +484,7 @@ public final class WebDavSync {
             // 3. Merge remote notes with author attribution
             JSONArray notes = root.optJSONArray("notes");
             if (notes != null && notes.length() > 0 && datasetId != null && !datasetId.isEmpty()) {
+                Map<String, Long> byComposite = new HashMap<>();
                 Map<String, Long> byAccount = new HashMap<>();
                 Map<String, Long> byAsset = new HashMap<>();
                 try (Cursor c = db.rawQuery("SELECT id,account,asset FROM records WHERE dataset_id=?",
@@ -492,6 +493,7 @@ public final class WebDavSync {
                         long id = c.getLong(0);
                         String acc = c.getString(1).trim().toLowerCase(Locale.ROOT);
                         String ass = c.getString(2).trim().toLowerCase(Locale.ROOT);
+                        if (!acc.isEmpty() && !ass.isEmpty()) byComposite.putIfAbsent(acc + '\u0001' + ass, id);
                         if (!acc.isEmpty() && !byAccount.containsKey(acc)) byAccount.put(acc, id);
                         if (!ass.isEmpty() && !byAsset.containsKey(ass)) byAsset.put(ass, id);
                     }
@@ -509,8 +511,9 @@ public final class WebDavSync {
                         String acc = no.optString("account", "").trim().toLowerCase(Locale.ROOT);
                         String ass = no.optString("asset", "").trim().toLowerCase(Locale.ROOT);
                         long remoteTs = no.optLong("updatedAt", 0L);
-                        Long targetId = !acc.isEmpty() ? byAccount.get(acc) : null;
+                        Long targetId = (!acc.isEmpty() && !ass.isEmpty()) ? byComposite.get(acc + '\u0001' + ass) : null;
                         if (targetId == null && !ass.isEmpty()) targetId = byAsset.get(ass);
+                        if (targetId == null && !acc.isEmpty()) targetId = byAccount.get(acc);
                         if (targetId == null) continue;
                         Long curTs = localNoteTs.get(targetId);
                         if (curTs != null && curTs >= remoteTs) continue;

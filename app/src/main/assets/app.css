@@ -401,7 +401,7 @@
 .task-chip-btn { position:relative; min-width:58px !important; padding:0 10px !important; }
 .tasks-badge { display:inline-flex; align-items:center; justify-content:center; min-width:16px; height:16px; padding:0 4px; border-radius:9px; background:#e58a2d; color:#fff; font-size:10px; font-weight:700; margin-left:4px; }
 .detail-field-tools { display:flex; flex-wrap:wrap; gap:8px; margin:12px 0 4px; }
-.field-tool-btn { display:inline-flex; align-items:center; justify-content:center; gap:5px; padding:8px 12px; min-height:38px; border-radius:10px; border:1px solid #cce0d5; background:var(--soft); color:var(--ink); font-size:12px; font-weight:600; }
+.field-tool-btn { display:inline-flex; align-items:center; justify-content:center; gap:5px; padding:8px 12px; min-height:42px; border-radius:10px; border:1px solid #cce0d5; background:var(--soft); color:var(--ink); font-size:12px; font-weight:600; }
 .field-tool-btn.active { background:var(--teal); color:#fff; border-color:var(--teal); }
 .box-loc-note { font-size:11px; color:var(--muted); margin:4px 0 0; }
 .photo-gallery { display:flex; gap:8px; overflow-x:auto; padding:8px 0 4px; }
@@ -450,3 +450,33 @@
 .nearby-info small { display: block; font-size: 11px; color: var(--muted); margin-top: 2px; }
 .nearby-actions { display: flex; gap: 6px; flex-shrink: 0; }
 .nearby-actions button { padding: 6px 9px; border-radius: 8px; font-size: 11px; font-weight: 600; background: var(--soft); color: var(--ink); border: 1px solid var(--line); }
+
+/* v3.3.0 additions */
+.status-badge.replace{background:#fef3c7;color:#92400e;border:1px solid #fcd34d}
+.status-badge.fault{background:#fee2e2;color:#991b1b;border:1px solid #fca5a5}
+.status-badge.unreachable{background:#e0e7ff;color:#3730a3;border:1px solid #a5b4fc}
+.fav-btn{font-size:20px;line-height:1;color:var(--muted)}
+.fav-btn.active{color:#d97706}
+.detail-bottom-3{gap:8px;padding:10px 14px calc(12px + env(safe-area-inset-bottom))}
+.detail-bottom-3 button{flex:1;min-width:0;padding:0 8px;font-size:13px;white-space:nowrap}
+.detail-bottom-3 .copy-verify{background:#e3f1ea;color:#115346;border:1px solid #b9dacb}
+.note-status-wrap{flex-wrap:wrap;gap:6px}
+.note-status-wrap .seg-btn{flex:1 1 30%;min-width:78px;padding:6px 4px;font-size:12px}
+.photo-tag-group{max-width:315px;width:100%;margin:8px 0 4px}
+.photo-thumb-wrap{position:relative;display:inline-block}
+.photo-caption-tag{position:absolute;left:3px;bottom:3px;background:rgba(10,36,31,.78);color:#fff;font-size:10px;padding:1px 5px;border-radius:6px;pointer-events:none;max-width:68px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dup-scan-banner{margin:0 0 10px;padding:10px 12px;border-radius:12px;background:#fef3c7;border:1px solid #fcd34d;color:#92400e;font-size:12px;line-height:1.5}
+.area-stat-row{display:block;width:100%;text-align:left;padding:10px 12px;border-radius:12px;border:1px solid #d5e2d5;background:var(--surface);margin-bottom:8px;color:var(--ink)}
+.area-stat-head{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:13px;font-weight:600}
+.area-stat-meta{font-size:11px;color:var(--muted);margin-top:4px}
+.area-stat-bar{height:5px;border-radius:99px;background:#e4ede3;overflow:hidden;margin-top:6px;display:flex}
+.area-stat-bar .seg-ok{background:#167463;height:100%}
+.area-stat-bar .seg-issue{background:#d97706;height:100%}
+.snap-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px;border-radius:12px;border:1px solid #d5e2d5;background:var(--surface);margin-bottom:8px;text-align:left}
+.snap-row-info{min-width:0;flex:1}
+.snap-row-info strong{display:block;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.snap-row-info small{display:block;font-size:11px;color:var(--muted);margin-top:2px}
+#app[data-theme="dark"] .detail-bottom-3 .copy-verify{background:#1c362e;color:#9ce0cf;border-color:#2d5649}
+#app[data-theme="dark"] .dup-scan-banner{background:#3a2c10;border-color:#6b4e16;color:#fde68a}
+#app[data-theme="dark"] .area-stat-row,#app[data-theme="dark"] .snap-row{background:#1b2d27;border-color:#2b473e;color:var(--text)}
+#app[data-theme="dark"] .area-stat-bar{background:#233831}

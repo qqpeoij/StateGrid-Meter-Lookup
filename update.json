@@ -1,24 +1,30 @@
 {
-  "versionCode": 29,
-  "versionName": "3.2.0",
-  "releaseDate": "2026-12-20",
+  "versionCode": 30,
+  "versionName": "3.3.0",
+  "releaseDate": "2026-12-22",
   "minVersionCode": 1,
   "forceUpdate": false,
   "downloadUrl": "https://www.pgyer.com/diannengbiaosucha",
   "fallbackUrl": "https://github.com/qqpeoij/StateGrid-Meter-Lookup/releases/latest",
-  "apkUrl": "https://github.com/qqpeoij/StateGrid-Meter-Lookup/releases/download/v3.2.0/TongshiLookup-v3.2.0.apk",
-  "sha256": "c27ff87c38c9be7038a77f622f8ff189ada788b0a540b0780656ca3184989da4",
-  "apkSize": 956879,
-  "changelog": "v3.2.0 大版本升级：\n1. 全自动云同步：打开软件/切回前台自动静默拉取同事最新定位与备注；手机扫码记录 GPS 后立即上传坚果云，断网先标记待补传、有网自动上传\n2. 扫码导入以云端为准：扫描班组分享二维码并验证密码后，直接切换至坚果云数据库，全量覆盖应用云端坚果云/高德 Key/全部软件设置，并自动迁移同名旧库备注（附分步进度弹窗）\n3. 删除防复活 & 备选位置转正：删除表箱 GPS 全班组同步删除，备选位置支持一键“设为主位置”\n4. 连续扫码升级：取景框实时显示“行列 + 户名”并支持语音播报，连扫完成自动记录 GPS 并上传\n5. 新增班组署名、一键补全村名地标、外勤快捷联系话术（复制发微信/拉起发短信）及删库 7 天回收站",
+  "apkUrl": "https://github.com/qqpeoij/StateGrid-Meter-Lookup/releases/download/v3.3.0/TongshiLookup-v3.3.0.apk",
+  "sha256": "5c2fb0fec29a79abdeb078ade7238c2e4315423f58abb1c477f8297125a3b5eb",
+  "apkSize": 977359,
+  "changelog": "v3.3.0 更新：\n1. 修复「快捷联系话术」弹窗卡死、无法切换/复制/关闭及文本框裁切问题\n2. 新增「增量更新当前库 + 自动安全快照回滚」：合并保留原备注/照片/任务/收藏，换表自动追加历史备注\n3. 新增全部台区进度看板、异常状态细分（待换表/故障/失联）、一键复制「现场核查摘要」、星标收藏夹与现场照片分类标签\n4. 弱网与本地查询线程解耦、DataStore 全方法线程安全、连扫自动上传排队补传\n5. 导出 CSV 防前导零/科学计数法变形、XLSX 支持补零格式、单关键词直搜台区地址、重复表号扫码预警与回收站隔离",
   "notice": {
-    "id": "v3.2.0-release",
-    "title": "v3.2.0 现已发布（全自动同步 + 7天回收站 + 快捷话术）",
-    "content": "扫码导入全面以云端数据库与设置为准，手机扫码记录 GPS 自动立即上传坚果云。",
+    "id": "v3.3.0-release",
+    "title": "v3.3.0 现已发布（修复话术弹窗 + 增量合并 + 台区看板）",
+    "content": "修复快捷联系话术弹窗卡死，新增增量更新自动快照回滚、台区进度看板、异常细分与星标收藏。",
     "level": "info",
     "url": "https://www.pgyer.com/diannengbiaosucha"
   },
   "headerAliases": {
-    "phone": ["主联系电话", "客户手机号"],
-    "boxAsset": ["计量箱资产号", "计量箱编号"]
+    "phone": [
+      "主联系电话",
+      "客户手机号"
+    ],
+    "boxAsset": [
+      "计量箱资产号",
+      "计量箱编号"
+    ]
   }
 }

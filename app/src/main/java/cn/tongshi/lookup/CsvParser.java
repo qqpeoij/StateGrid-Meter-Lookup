@@ -580,11 +580,44 @@ public final class CsvParser {
         return labels;
     }
 
+    public static String normalizeWidthAndSpaces(String value) {
+        if (value == null || value.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder(value.length());
+        for (int i = 0; i < value.length(); i++) {
+            char ch = value.charAt(i);
+            if (ch == '\u200B' || ch == '\uFEFF') continue;
+            if (ch == '\u3000' || ch == '\u00A0' || ch == '\u202F') {
+                sb.append(' ');
+            } else if (ch >= '\uFF10' && ch <= '\uFF19') {
+                sb.append((char) ('0' + (ch - '\uFF10')));
+            } else if (ch >= '\uFF21' && ch <= '\uFF3A') {
+                sb.append((char) ('A' + (ch - '\uFF21')));
+            } else if (ch >= '\uFF41' && ch <= '\uFF5A') {
+                sb.append((char) ('a' + (ch - '\uFF41')));
+            } else {
+                sb.append(ch);
+            }
+        }
+        return sb.toString();
+    }
+
     public static String normalizeIdentifier(String value) {
         String trimmed = value.trim();
         if (trimmed.startsWith("=\"") && trimmed.endsWith("\"") && trimmed.length() >= 3) {
             String inside = trimmed.substring(2, trimmed.length() - 1);
             if (inside.indexOf('"') < 0) return inside;
+        }
+        if (trimmed.startsWith("'") && trimmed.length() >= 2) {
+            String rest = trimmed.substring(1).trim();
+            boolean idLike = !rest.isEmpty();
+            for (int i = 0; i < rest.length(); i++) {
+                char c = rest.charAt(i);
+                if (!((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '-' || c == '_')) {
+                    idLike = false;
+                    break;
+                }
+            }
+            if (idLike) return rest;
         }
         return trimmed;
     }

@@ -116,27 +116,54 @@ public final class DatasetDiff {
     private static DiffResult compute(SQLiteDatabase db, String oldDbId, String newDbId) {
         String oldName = dbName(db, oldDbId);
         String newName = dbName(db, newDbId);
-        Map<String, Entry> oldMap = loadEntries(db, oldDbId);
-        Map<String, Entry> newMap = loadEntries(db, newDbId);
+        Map<String, List<Entry>> oldMap = loadEntriesByAccount(db, oldDbId);
+        Map<String, List<Entry>> newMap = loadEntriesByAccount(db, newDbId);
 
         DiffResult diff = new DiffResult(oldName, newName);
-        for (Map.Entry<String, Entry> en : newMap.entrySet()) {
-            Entry oldE = oldMap.get(en.getKey());
-            Entry newE = en.getValue();
-            if (oldE == null) {
-                diff.added.add(newE);
-            } else {
+        for (Map.Entry<String, List<Entry>> en : newMap.entrySet()) {
+            List<Entry> oldList = oldMap.get(en.getKey());
+            List<Entry> newList = en.getValue();
+            if (oldList == null || oldList.isEmpty()) {
+                diff.added.addAll(newList);
+            } else if (oldList.size() == 1 && newList.size() == 1) {
+                Entry oldE = oldList.get(0), newE = newList.get(0);
                 if (!oldE.asset.equalsIgnoreCase(newE.asset)) {
                     diff.meterChanged.add(new Entry[]{oldE, newE});
                 }
                 if (!oldE.phone.equals(newE.phone)) {
                     diff.phoneChanged.add(new Entry[]{oldE, newE});
                 }
+            } else {
+                // Multi-meter account (一户多表): match identical assets first, then pair remaining as replacements.
+                List<Entry> oldRem = new ArrayList<>();
+                Map<String, Entry> newByAsset = new LinkedHashMap<>();
+                for (Entry ne : newList) newByAsset.put(ne.asset.toLowerCase(Locale.ROOT), ne);
+                for (Entry oe : oldList) {
+                    String ak = oe.asset.toLowerCase(Locale.ROOT);
+                    Entry matchedNew = newByAsset.remove(ak);
+                    if (matchedNew != null) {
+                        if (!oe.phone.equals(matchedNew.phone)) {
+                            diff.phoneChanged.add(new Entry[]{oe, matchedNew});
+                        }
+                    } else {
+                        oldRem.add(oe);
+                    }
+                }
+                List<Entry> newRem = new ArrayList<>(newByAsset.values());
+                int paired = Math.min(oldRem.size(), newRem.size());
+                for (int i = 0; i < paired; i++) {
+                    diff.meterChanged.add(new Entry[]{oldRem.get(i), newRem.get(i)});
+                    if (!oldRem.get(i).phone.equals(newRem.get(i).phone)) {
+                        diff.phoneChanged.add(new Entry[]{oldRem.get(i), newRem.get(i)});
+                    }
+                }
+                for (int i = paired; i < newRem.size(); i++) diff.added.add(newRem.get(i));
+                for (int i = paired; i < oldRem.size(); i++) diff.removed.add(oldRem.get(i));
             }
         }
-        for (Map.Entry<String, Entry> en : oldMap.entrySet()) {
+        for (Map.Entry<String, List<Entry>> en : oldMap.entrySet()) {
             if (!newMap.containsKey(en.getKey())) {
-                diff.removed.add(en.getValue());
+                diff.removed.addAll(en.getValue());
             }
         }
         return diff;
@@ -148,26 +175,43 @@ public final class DatasetDiff {
         }
     }
 
-    private static Map<String, Entry> loadEntries(SQLiteDatabase db, String datasetId) {
-        Map<String, Entry> map = new LinkedHashMap<>();
+    private static Map<String, List<Entry>> loadEntriesByAccount(SQLiteDatabase db, String datasetId) {
+        Map<String, List<Entry>> map = new LinkedHashMap<>();
         try (Cursor c = db.rawQuery(
                 "SELECT id,account,name,asset,phone,area FROM records WHERE dataset_id=? ORDER BY id",
                 new String[]{datasetId})) {
             while (c.moveToNext()) {
                 String acc = c.getString(1).trim().toLowerCase(Locale.ROOT);
                 if (acc.isEmpty()) continue;
-                map.putIfAbsent(acc, new Entry(c.getLong(0), c.getString(1).trim(), c.getString(2).trim(),
+                List<Entry> list = map.get(acc);
+                if (list == null) { list = new ArrayList<>(); map.put(acc, list); }
+                list.add(new Entry(c.getLong(0), c.getString(1).trim(), c.getString(2).trim(),
                         c.getString(3).trim(), c.getString(4).trim(), c.getString(5).trim()));
             }
         }
         return map;
     }
 
+    private static String excelSafeId(String value) {
+        if (value == null || value.isEmpty() || value.startsWith("=\"")) return value == null ? "" : value;
+        boolean allDigits = true;
+        for (int i = 0; i < value.length(); i++) {
+            char ch = value.charAt(i);
+            if (ch < '0' || ch > '9') { allDigits = false; break; }
+        }
+        if (allDigits && ((value.length() > 1 && value.charAt(0) == '0') || value.length() >= 12)) {
+            return "=\"" + value + "\"";
+        }
+        return value;
+    }
+
     private static void writeRow(Writer writer, String[] cols) throws IOException {
         for (int i = 0; i < cols.length; i++) {
             if (i > 0) writer.write(',');
+            String val = cols[i] == null ? "" : cols[i];
+            if (i == 1 || i == 3 || i == 4) val = excelSafeId(val);
             writer.write('"');
-            writer.write((cols[i] == null ? "" : cols[i]).replace("\"", "\"\""));
+            writer.write(val.replace("\"", "\"\""));
             writer.write('"');
         }
         writer.write("\r\n");
