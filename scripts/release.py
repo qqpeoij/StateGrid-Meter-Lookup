@@ -248,10 +248,22 @@ def upload_pgyer(apk_path: Path, description: str, signing_dir: Path):
 
     curl_cmd = ["curl.exe", "-sS", "-o", os.devnull, "-w", "%{http_code}"]
     for k, v in params.items():
-        curl_cmd += ["-F", f"{k}={v}"]
-    curl_cmd += ["-F", f"file=@{apk_path}", endpoint]
+        curl_cmd += ["--form-string", f"{k}={v}"]
+    upload_path = apk_path
+    temp_ascii_apk = None
+    try:
+        apk_path.name.encode("ascii")
+    except UnicodeEncodeError:
+        temp_ascii_apk = apk_path.parent / f".upload-{int(time.time())}.apk"
+        shutil.copyfile(apk_path, temp_ascii_apk)
+        upload_path = temp_ascii_apk
+    curl_cmd += ["-F", f"file=@{upload_path}", endpoint]
 
-    res = subprocess.run(curl_cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", check=True)
+    try:
+        res = subprocess.run(curl_cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", check=True)
+    finally:
+        if temp_ascii_apk is not None and temp_ascii_apk.exists():
+            temp_ascii_apk.unlink(missing_ok=True)
     http_code = res.stdout.strip()
     if http_code not in ("200", "201", "204"):
         raise RuntimeError(f"Pgyer COS upload failed: HTTP {http_code}")
