@@ -139,35 +139,129 @@ def build_apk(version: str, code: int, out_dir: Path, tools_dir: Path, signing_d
     return apk
 
 
-def upload_pgyer(apk_path: Path, description: str):
+def load_pgyer_api_key(signing_dir: Path) -> str:
+    """Loads PGYER_API_KEY from env or outside-git signing/pgyer.properties without printing it."""
     api_key = os.environ.get("PGYER_API_KEY", "").strip()
-    if not api_key:
-        raise RuntimeError("Set PGYER_API_KEY env var to upload via Pgyer API v2.")
-    subprocess.run([
-        "curl", "-sS", "-F", f"file=@{apk_path}", "-F", f"_api_key={api_key}",
-        "-F", f"buildUpdateDescription={description}",
-        "https://www.pgyer.com/apiv2/app/upload"
-    ], check=True)
+    if api_key:
+        return api_key
+    props_file = signing_dir / "pgyer.properties"
+    if props_file.exists():
+        for line in props_file.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            if k.strip() == "PGYER_API_KEY" and v.strip():
+                return v.strip()
+    raise RuntimeError("Missing PGYER_API_KEY env var or signing/pgyer.properties")
+
+
+def request_pgyer_cos_token(api_key: str, description: str) -> dict:
+    """Requests a one-time COS upload token from Pgyer official API v2."""
+    import json
+    import urllib.parse
+    import urllib.request
+
+    payload = urllib.parse.urlencode({
+        "_api_key": api_key,
+        "buildType": "android",
+        "buildUpdateDescription": description,
+    }).encode("utf-8")
+    req = urllib.request.Request(
+        "https://www.pgyer.com/apiv2/app/getCOSToken",
+        data=payload,
+        headers={"Content-Type": "application/x-www-form-urlencoded; charset=utf-8"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    if data.get("code") != 0 or "data" not in data:
+        raise RuntimeError(f"Pgyer getCOSToken failed: code={data.get('code')} message={data.get('message')}")
+    return data["data"]
+
+
+def upload_pgyer(apk_path: Path, description: str, signing_dir: Path):
+    """Uploads APK to Pgyer via official API v2 (getCOSToken -> COS multipart POST -> buildInfo poll)."""
+    import json
+    import time
+    import urllib.parse
+    import urllib.request
+
+    if not apk_path.is_file():
+        raise RuntimeError(f"APK not found: {apk_path}")
+    api_key = load_pgyer_api_key(signing_dir)
+    token_data = request_pgyer_cos_token(api_key, description)
+    endpoint = token_data["endpoint"]
+    build_key = token_data["key"]
+    params = token_data["params"]
+
+    curl_cmd = ["curl.exe", "-sS", "-o", os.devnull, "-w", "%{http_code}"]
+    for k, v in params.items():
+        curl_cmd += ["-F", f"{k}={v}"]
+    curl_cmd += ["-F", f"file=@{apk_path}", endpoint]
+
+    res = subprocess.run(curl_cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", check=True)
+    http_code = res.stdout.strip()
+    if http_code not in ("200", "201", "204"):
+        raise RuntimeError(f"Pgyer COS upload failed: HTTP {http_code}")
+
+    print(f"PGYER_COS_UPLOAD_OK http={http_code} polling buildInfo...")
+    deadline = time.time() + 60.0
+    while time.time() < deadline:
+        qs = urllib.parse.urlencode({"_api_key": api_key, "buildKey": build_key})
+        req = urllib.request.Request(f"https://www.pgyer.com/apiv2/app/buildInfo?{qs}", method="GET")
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            info = json.loads(resp.read().decode("utf-8"))
+        code = info.get("code")
+        if code == 0 and isinstance(info.get("data"), dict):
+            d = info["data"]
+            summary = {
+                "buildVersion": d.get("buildVersion", ""),
+                "buildVersionNo": d.get("buildVersionNo", ""),
+                "buildBuildVersion": d.get("buildBuildVersion", ""),
+                "buildShortcutUrl": d.get("buildShortcutUrl", ""),
+                "buildUpdated": d.get("buildUpdated", ""),
+            }
+            print("PGYER_PUBLISH_OK " + json.dumps(summary, ensure_ascii=False))
+            return summary
+        if code in (1246, 1247):
+            time.sleep(2.0)
+            continue
+        raise RuntimeError(f"Pgyer buildInfo failed: code={code} message={info.get('message')}")
+    raise RuntimeError("Pgyer buildInfo polling timed out after 60s")
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--version", required=True)
-    ap.add_argument("--code", type=int, required=True)
+    ap.add_argument("--version", default="")
+    ap.add_argument("--code", type=int, default=0)
     ap.add_argument("--out-dir", default="")
     ap.add_argument("--publish-pgyer", action="store_true")
     ap.add_argument("--description", default="")
+    ap.add_argument("--description-file", default="")
+    ap.add_argument("--upload-only", default="")
     args = ap.parse_args()
 
-    out_dir = Path(args.out_dir) if args.out_dir else ROOT.parent / f"电能表速查-{args.version}"
     tools_dir = Path(os.environ.get("TONGSHI_TOOLS_DIR", str(DEFAULT_TOOLS)))
     signing_dir = Path(os.environ.get("TONGSHI_SIGNING_DIR", str(DEFAULT_SIGNING)))
 
+    desc = args.description
+    if args.description_file:
+        desc = Path(args.description_file).read_text(encoding="utf-8").strip()
+
+    if args.upload_only:
+        upload_pgyer(Path(args.upload_only), desc or "版本更新", signing_dir)
+        return
+
+    if not args.version or args.code <= 0:
+        raise RuntimeError("Provide --version and --code (or use --upload-only <apk_path>).")
+
+    out_dir = Path(args.out_dir) if args.out_dir else ROOT.parent / f"电能表速查-{args.version}"
     sync_version(args.version, args.code)
     apk = build_apk(args.version, args.code, out_dir, tools_dir, signing_dir)
     update_manifest_digest(apk)
     if args.publish_pgyer:
-        upload_pgyer(apk, args.description or f"v{args.version} 更新")
+        upload_pgyer(apk, desc or f"v{args.version} 更新", signing_dir)
 
 
 if __name__ == "__main__":
