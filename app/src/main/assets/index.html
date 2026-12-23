@@ -53,6 +53,7 @@
       <div class="intro"><div><h2>每一户，<span>一搜即达。</span></h2><p>户号、户名、电表、表箱，一搜就有</p></div><div class="database-count"><strong id="header-count">—</strong>条本地数据</div></div>
       <button id="active-database" class="active-database" aria-label="切换当前数据库"><svg aria-hidden="true"><use href="#i-db"/></svg><span id="active-database-name">正在打开数据库</span><svg class="db-arrow" aria-hidden="true"><use href="#i-chevron"/></svg></button>
       <form id="search-form" role="search" autocomplete="off"><div class="search-box"><svg class="search-icon" aria-hidden="true"><use href="#i-search"/></svg><label class="sr-only" for="search-input">搜索户号、户名、电表资产号或表箱资产号</label><input id="search-input" type="search" inputmode="search" enterkeyhint="search" placeholder="户号 / 户名 / 电表资产号 / 表箱资产号" spellcheck="false" autocapitalize="off"><button id="voice-search-btn" type="button" class="voice-search-btn" aria-label="语音搜尾号或户名" title="语音搜尾号">🎤</button><button id="clear-search" type="button" class="clear-search hidden" aria-label="清空搜索"><svg><use href="#i-close"/></svg></button></div></form>
+      <div id="quick-history-bar" class="quick-history-bar hidden" aria-label="最近搜索记录"></div>
       <div class="filters" role="group" aria-label="查询范围"><button class="filter active" data-mode="all" aria-pressed="true">全部</button><button class="filter" data-mode="account" aria-pressed="false">户号</button><button class="filter" data-mode="name" aria-pressed="false">户名</button><button class="filter" data-mode="asset" aria-pressed="false" aria-label="按电表资产号查询">电表</button><button class="filter" data-mode="box" aria-pressed="false" aria-label="按表箱资产号查询">表箱</button><button id="advanced-toggle" type="button" class="advanced-toggle" aria-label="高级筛选" aria-expanded="false" aria-controls="advanced-modal"><svg aria-hidden="true"><use href="#i-filter"/></svg><span>高级</span><span id="advanced-badge" class="advanced-badge hidden">0</span></button></div>
       <div id="advanced-summary" class="advanced-summary hidden" role="status"><span id="advanced-summary-text"></span><button id="advanced-export" type="button" class="advanced-export">导出CSV</button><button id="advanced-clear" type="button" class="advanced-clear">清除筛选</button></div>
       <div id="remote-notice-banner" class="remote-notice hidden" role="status"><div class="remote-notice-body"><strong id="remote-notice-title"></strong><p id="remote-notice-content"></p></div><div class="remote-notice-actions"><button id="remote-notice-link" type="button" class="setting-action-btn hidden">查看</button><button id="remote-notice-close" type="button" class="icon-button" aria-label="关闭公告"><svg><use href="#i-close"/></svg></button></div></div>
@@ -129,6 +130,19 @@
   <main id="view-settings" class="view hidden" aria-label="设置">
     <div class="page-heading"><div><h2>设置</h2><p class="data-subtitle">显示字号、户外扫码反馈与外勤偏好</p></div></div>
     <div class="page-scroll" id="settings-scroll">
+      <section class="settings-group" id="perm-check-card" aria-label="权限状态一键体检">
+        <h3>权限状态一键体检（配机必检）</h3>
+        <p class="setting-sub">首次安装自动索取全部权限；给老同事配机时在下方确认三项全绿即可，户外使用不再弹系统权限框。</p>
+        <div id="perm-status-list" class="perm-status-grid">
+          <span class="perm-badge">📷 相机：检测中</span>
+          <span class="perm-badge">📍 定位：检测中</span>
+          <span class="perm-badge">🎤 麦克风：检测中</span>
+        </div>
+        <div class="setting-inline-actions">
+          <button id="btn-request-missing-perms" type="button" class="setting-action-btn">一键开启缺失权限</button>
+          <button id="btn-open-perm-settings" type="button" class="setting-action-btn">打开系统权限页</button>
+        </div>
+      </section>
       <section class="settings-group" aria-label="显示与长辈关怀">
         <h3>显示与长辈关怀</h3>
         <div class="font-preview-card" aria-label="字号实时预览">
@@ -206,6 +220,37 @@
         <div class="setting-row"><span><strong>切后台 / 锁屏保留页面</strong><small>开启后仅划掉或冷启动才回空首页，切微信看消息不丢现场</small></span><button id="setting-preserve-bg" type="button" class="setting-pill active" aria-pressed="true">保留现场</button></div>
         <div class="setting-row"><span><strong>扫码命中自动记录 GPS 定位</strong><small>扫中电表或表箱条码时后台静默保存高精度坐标（需授予定位权限，自动过滤漂移点）</small></span><button id="setting-auto-scan-gps" type="button" class="setting-pill active" aria-pressed="true">已开启</button></div>
       </section>
+      <section class="settings-group" id="custom-tags-settings-group" aria-label="现场快捷标签自定义">
+        <h3>现场快捷标签自定义（防白跑一趟）</h3>
+        <p class="setting-sub">支持单独新增或删除表箱工具预警、挂载方位、客户上门防扑空三类标签；配置后自动随坚果云同步全班组。</p>
+        <div class="custom-tag-block">
+          <strong>1. 表箱带工具预警标签（同箱共享）</strong>
+          <div id="custom-tags-tool" class="custom-tag-list"></div>
+          <div class="custom-tag-add-row">
+            <input id="add-tag-tool-input" class="modal-input" type="text" maxlength="24" placeholder="新增预警标签，如：需带绝缘手套">
+            <button id="add-tag-tool-btn" type="button" class="setting-action-btn">+ 添加</button>
+          </div>
+        </div>
+        <div class="custom-tag-block">
+          <strong>2. 表箱挂载方位标签（同箱共享）</strong>
+          <div id="custom-tags-mount" class="custom-tag-list"></div>
+          <div class="custom-tag-add-row">
+            <input id="add-tag-mount-input" class="modal-input" type="text" maxlength="24" placeholder="新增方位标签，如：车库门口">
+            <button id="add-tag-mount-btn" type="button" class="setting-action-btn">+ 添加</button>
+          </div>
+        </div>
+        <div class="custom-tag-block">
+          <strong>3. 客户上门防扑空标签（单户备注）</strong>
+          <div id="custom-tags-visit" class="custom-tag-list"></div>
+          <div class="custom-tag-add-row">
+            <input id="add-tag-visit-input" class="modal-input" type="text" maxlength="24" placeholder="新增防扑空标签，如：先联系村电工">
+            <button id="add-tag-visit-btn" type="button" class="setting-action-btn">+ 添加</button>
+          </div>
+        </div>
+        <div class="setting-inline-actions">
+          <button id="reset-custom-tags-btn" type="button" class="setting-action-btn danger">恢复默认快捷标签</button>
+        </div>
+      </section>
       <section class="settings-group" aria-label="班组云同步（坚果云 / WebDAV）">
         <h3>班组云同步（坚果云 / WebDAV）</h3>
         <div class="setting-row"><span><strong>多人扫码 GPS 与备注自动同步</strong><small>仅同步表箱/电表 GPS 坐标与备注/巡检状态（不含户名与地址），全程 AES-256 加密；支持坚果云或家用 NAS</small></span></div>
@@ -266,11 +311,11 @@
         <div class="setting-row"><span><strong>重新查看新手引导</strong><small>3 屏快速了解模板导入、扫码导航与隐私安全</small></span><button id="open-onboarding" type="button" class="setting-action-btn">查看引导</button></div>
       </section>
       <div class="privacy"><svg aria-hidden="true"><use href="#i-shield"/></svg><div><strong>台账留在手机里</strong><br>台账、查询、扫码、拍照与坐标全程保存在本机，绝不上传任何用户个人信息；联网权限仅用于检查新版本与接收远程公告（可在上方关闭）。</div></div>
-      <button id="open-licenses" class="license-button">开源许可</button><div class="app-version">电能表速查 · 3.4.0</div>
+      <button id="open-licenses" class="license-button">开源许可</button><div class="app-version">电能表速查 · 3.5.0</div>
     </div>
   </main>
   <nav class="bottom-nav" aria-label="主导航"><button class="nav-button active" data-tab="query" aria-current="page"><svg aria-hidden="true"><use href="#i-search"/></svg><span>查询</span></button><button class="nav-button" data-tab="history"><svg aria-hidden="true"><use href="#i-clock"/></svg><span>最近</span></button><button class="nav-button" data-tab="data"><svg aria-hidden="true"><use href="#i-db"/></svg><span>数据</span></button><button class="nav-button" data-tab="sponsor"><svg aria-hidden="true"><use href="#i-heart"/></svg><span>赞赏</span></button><button class="nav-button" data-tab="settings"><svg aria-hidden="true"><use href="#i-settings"/></svg><span>设置</span></button></nav>
-  <section id="detail" class="detail-overlay hidden" aria-label="用户详情"><header class="detail-top"><button id="detail-back" class="icon-button" aria-label="返回查询"><svg><use href="#i-back"/></svg></button><strong>用户详情</strong><button id="detail-fav-btn" class="icon-button fav-btn" type="button" aria-label="收藏此户" aria-pressed="false">☆</button></header><div id="detail-content" class="detail-scroll"></div><div class="detail-bottom detail-bottom-3"><button id="copy-brief" class="copy-brief" aria-label="复制用户简要信息" disabled><svg aria-hidden="true"><use href="#i-copy"/></svg>简要</button><button id="copy-verify-summary" class="copy-brief copy-verify" aria-label="复制现场核查摘要" disabled><svg aria-hidden="true"><use href="#i-copy"/></svg>核查摘要</button><button id="copy-all" class="copy-all" aria-label="复制用户全部信息" disabled><svg aria-hidden="true"><use href="#i-copy"/></svg>全部</button></div></section>
+  <section id="detail" class="detail-overlay hidden" aria-label="用户详情"><header class="detail-top"><button id="detail-back" class="icon-button" aria-label="返回查询"><svg><use href="#i-back"/></svg></button><strong>用户详情</strong><div class="detail-top-actions"><button id="detail-edit-toggle" class="detail-edit-toggle" type="button" aria-pressed="false">✏️ 修改</button><button id="detail-fav-btn" class="icon-button fav-btn" type="button" aria-label="收藏此户" aria-pressed="false">☆</button></div></header><div id="detail-content" class="detail-scroll"></div><div class="detail-bottom detail-bottom-3"><button id="copy-brief" class="copy-brief" aria-label="复制用户简要信息" disabled><svg aria-hidden="true"><use href="#i-copy"/></svg>简要</button><button id="copy-verify-summary" class="copy-brief copy-verify" aria-label="复制现场核查摘要" disabled><svg aria-hidden="true"><use href="#i-copy"/></svg>核查摘要</button><button id="copy-all" class="copy-all" aria-label="复制用户全部信息" disabled><svg aria-hidden="true"><use href="#i-copy"/></svg>全部</button></div></section>
   <div id="advanced-modal" class="advanced-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="advanced-title">
     <form id="advanced-form" class="advanced-sheet">
       <div class="advanced-head"><div><h3 id="advanced-title">高级筛选</h3><p id="advanced-subtitle">从当前数据库的列添加条件，多个条件同时满足</p></div><button id="advanced-close" type="button" class="icon-button" aria-label="关闭高级筛选"><svg aria-hidden="true"><use href="#i-close"/></svg></button></div>
@@ -287,7 +332,7 @@
   </div>
   <div id="migrate-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="migrate-title"><div class="modal"><h3 id="migrate-title">迁移旧库本地备注</h3><p id="migrate-desc">按户号 / 资产号自动匹配，把旧数据库记录的备注与备用电话同步到当前数据库（已有新备注的记录不会被覆盖）</p><div id="migrate-list" class="migrate-list"></div><div class="modal-actions"><button id="migrate-cancel" type="button">关闭</button></div></div></div>
   <div id="input-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="input-modal-title"><form id="input-modal-form" class="modal"><h3 id="input-modal-title">输入名称</h3><p id="input-modal-desc"></p><input id="input-modal-field" class="modal-input" type="text" maxlength="80" autocomplete="off"><div class="modal-actions"><button id="input-modal-cancel" type="button">取消</button><button id="input-modal-save" type="submit" class="confirm">保存</button></div></form></div>
-  <div id="note-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="note-modal-title"><form id="note-modal-form" class="modal"><h3 id="note-modal-title">本地备注与巡检状态</h3><p id="note-modal-desc">仅保存在本机，支持导出备份与发给同事</p><label class="modal-field-label">现场巡检状态</label><div id="note-status-group" class="segmented note-status-wrap" style="margin-top:5px" role="group" aria-label="现场巡检状态"><button type="button" class="seg-btn active" data-note-status="">未标记</button><button type="button" class="seg-btn" data-note-status="ok">✓ 已核实</button><button type="button" class="seg-btn" data-note-status="replace">🔄 待换表</button><button type="button" class="seg-btn" data-note-status="fault">⚡ 故障</button><button type="button" class="seg-btn" data-note-status="unreachable">📵 失联</button><button type="button" class="seg-btn" data-note-status="issue">⚠ 待消缺</button></div><label class="modal-field-label" for="note-phone-input">备用电话</label><input id="note-phone-input" class="modal-input" type="tel" maxlength="40" placeholder="可填补充或更新后的手机号" autocomplete="off"><label class="modal-field-label" for="note-remark-input">现场备注（点下方标签单手快填）</label><div class="note-phrases" id="note-phrases"><button type="button" class="phrase-chip" data-phrase="长期空置">长期空置</button><button type="button" class="phrase-chip" data-phrase="电话空号">电话空号</button><button type="button" class="phrase-chip" data-phrase="表箱上锁">表箱上锁</button><button type="button" class="phrase-chip" data-phrase="已换新表">已换新表</button><button type="button" class="phrase-chip" data-phrase="三相动力">三相动力</button><button type="button" class="phrase-chip" data-phrase="光伏户">光伏户</button><button type="button" class="phrase-chip" data-phrase="注意看护犬">注意看护犬</button><button type="button" class="phrase-chip" data-phrase="门卫有钥匙">门卫有钥匙</button></div><textarea id="note-remark-input" class="modal-textarea" maxlength="500" placeholder="例如：表箱在院内东墙、钥匙在门卫"></textarea><div class="modal-actions"><button id="note-modal-cancel" type="button">取消</button><button id="note-modal-clear" type="button">清空</button><button id="note-modal-save" type="submit" class="confirm">保存</button></div></form></div>
+  <div id="note-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="note-modal-title"><form id="note-modal-form" class="modal diff-modal-card"><h3 id="note-modal-title">本地备注与巡检状态</h3><p id="note-modal-desc">自动随坚果云同步给全班组同事</p><label class="modal-field-label">现场巡检状态</label><div id="note-status-group" class="segmented note-status-wrap" style="margin-top:5px" role="group" aria-label="现场巡检状态"><button type="button" class="seg-btn active" data-note-status="">未标记</button><button type="button" class="seg-btn" data-note-status="ok">✓ 已核实</button><button type="button" class="seg-btn" data-note-status="replace">🔄 待换表</button><button type="button" class="seg-btn" data-note-status="fault">⚡ 故障</button><button type="button" class="seg-btn" data-note-status="unreachable">📵 失联</button><button type="button" class="seg-btn" data-note-status="issue">⚠ 待消缺</button></div><label class="modal-field-label" for="note-phone-input">备用电话 / 家属或村电工电话</label><input id="note-phone-input" class="modal-input" type="tel" maxlength="40" placeholder="可填补充或更新后的手机号" autocomplete="off"><label class="modal-field-label">上门防扑空标签（点击切换，可在设置自定义）</label><div class="note-phrases" id="visit-tags-bar"></div><label class="modal-field-label" for="note-remark-input">现场备注（点下方常用词快填）</label><div class="note-phrases" id="note-phrases"><button type="button" class="phrase-chip" data-phrase="表箱上锁">表箱上锁</button><button type="button" class="phrase-chip" data-phrase="已换新表">已换新表</button><button type="button" class="phrase-chip" data-phrase="三相动力">三相动力</button><button type="button" class="phrase-chip" data-phrase="光伏户">光伏户</button><button type="button" class="phrase-chip" data-phrase="门卫有钥匙">门卫有钥匙</button></div><textarea id="note-remark-input" class="modal-textarea" maxlength="500" placeholder="例如：表箱在院内东墙、钥匙在门卫"></textarea><div class="modal-actions"><button id="note-modal-cancel" type="button">取消</button><button id="note-modal-clear" type="button">清空</button><button id="note-modal-save" type="submit" class="confirm">保存</button></div></form></div>
   <div id="diff-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="diff-title"><div class="modal diff-modal-card"><h3 id="diff-title">新旧台账差异对比</h3><p id="diff-desc">选择历史旧库与当前数据库对比新增、减少及换表户</p><label class="modal-field-label" for="diff-old-select">对比旧数据库</label><select id="diff-old-select" class="modal-input" style="margin-top:5px"></select><div id="diff-summary" class="diff-summary"></div><div id="diff-tabs" class="segmented" style="margin-top:8px" role="group"><button type="button" class="seg-btn active" data-diff-tab="added">新增户</button><button type="button" class="seg-btn" data-diff-tab="removed">减少户</button><button type="button" class="seg-btn" data-diff-tab="meterChanged">换表</button><button type="button" class="seg-btn" data-diff-tab="phoneChanged">改号</button></div><div id="diff-list" class="migrate-list" style="max-height:220px"></div><div class="modal-actions"><button id="diff-cancel" type="button">关闭</button><button id="diff-export-csv" type="button" class="confirm">导出差异 CSV</button></div></div></div>
   <div id="confirm-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="confirm-title"><div class="modal"><div class="modal-icon"><svg aria-hidden="true"><use href="#i-trash"/></svg></div><h3 id="confirm-title">清空最近查询？</h3><p>清空后无法恢复。<br>本地用户数据库不受影响。</p><div class="modal-actions"><button id="confirm-cancel">保留记录</button><button id="confirm-clear" class="confirm">确认清空</button></div></div></div>
   <div id="import-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="import-title"><div class="modal"><span class="spinner modal-spinner"></span><h3 id="import-title">正在导入数据库</h3><p id="import-message">正在读取和整理用户数据…</p><p class="import-progress">请保持 App 打开，完成后即可查询</p></div></div>
@@ -431,6 +476,67 @@
         <button id="tail-pad-close" type="button">关闭</button>
         <button id="tail-pad-submit" type="button" class="confirm">立即查表</button>
       </div>
+    </div>
+  </div>
+  <div id="field-edit-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="field-edit-title">
+    <form id="field-edit-form" class="modal diff-modal-card">
+      <h3 id="field-edit-title">修改资料</h3>
+      <p id="field-edit-desc">修改后立即更新本机索引，并自动随坚果云同步给全班组（以最新修改为准）</p>
+      <div id="field-edit-orig-box" class="field-orig-banner hidden">
+        <span id="field-edit-orig-text"></span>
+        <button id="field-edit-revert-btn" type="button" class="field-revert-btn">恢复原值</button>
+      </div>
+      <div id="field-edit-text-wrap" style="margin-top:10px">
+        <input id="field-edit-input" class="modal-input" type="text" maxlength="500" autocomplete="off" style="font-size:16px;height:46px">
+        <button id="field-edit-scan-btn" type="button" class="setting-action-btn hidden" style="width:100%;margin-top:8px;height:42px">📷 扫码 / 拍字OCR直接填入新资产号</button>
+      </div>
+      <div id="field-edit-pos-wrap" class="pos-stepper-wrap hidden">
+        <div class="pos-stepper-row">
+          <span>第</span>
+          <button type="button" id="pos-row-minus" class="pos-step-btn">−</button>
+          <input id="pos-row-input" class="modal-input pos-step-input" type="number" min="1" max="99" inputmode="numeric">
+          <button type="button" id="pos-row-plus" class="pos-step-btn">+</button>
+          <span>行</span>
+        </div>
+        <div class="pos-stepper-row">
+          <span>第</span>
+          <button type="button" id="pos-col-minus" class="pos-step-btn">−</button>
+          <input id="pos-col-input" class="modal-input pos-step-input" type="number" min="1" max="99" inputmode="numeric">
+          <button type="button" id="pos-col-plus" class="pos-step-btn">+</button>
+          <span>列</span>
+        </div>
+      </div>
+      <div class="modal-actions">
+        <button id="field-edit-cancel" type="button">取消</button>
+        <button id="field-edit-save" type="submit" class="confirm">保存修改</button>
+      </div>
+    </form>
+  </div>
+  <div id="box-profile-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="box-profile-title">
+    <form id="box-profile-form" class="modal diff-modal-card">
+      <h3 id="box-profile-title">表箱共享档案（防白跑一趟）</h3>
+      <p id="box-profile-desc">同箱所有电表户自动互通，随坚果云同步全班组</p>
+      <label class="modal-field-label">带工具 / 安全预警（点击多选，可在设置自定义）</label>
+      <div id="box-tool-tags-wrap" class="note-phrases"></div>
+      <label class="modal-field-label">挂载方位（点击多选，可在设置自定义）</label>
+      <div id="box-mount-tags-wrap" class="note-phrases"></div>
+      <label class="modal-field-label" for="box-profile-note-input">现场方位口诀（一句话找表箱）</label>
+      <textarea id="box-profile-note-input" class="modal-textarea" rows="3" maxlength="300" placeholder="例如：村委东第二条胡同北墙、电杆南侧铁皮箱"></textarea>
+      <div class="modal-actions">
+        <button id="box-profile-cancel" type="button">取消</button>
+        <button id="box-profile-clear" type="button">清空</button>
+        <button id="box-profile-save" type="submit" class="confirm">保存共享</button>
+      </div>
+    </form>
+  </div>
+  <div id="box-photo-overlay" class="qr-overlay hidden" role="dialog" aria-modal="true" aria-label="表箱环境实景照">
+    <button id="box-photo-close" class="icon-button" aria-label="关闭大图"><svg><use href="#i-close"/></svg></button>
+    <img id="box-photo-large" alt="表箱位置环境实景照">
+    <p id="box-photo-meta-text">表箱位置环境实景照（已压缩同步班组）</p>
+    <div class="setting-inline-actions" style="max-width:330px;width:100%">
+      <button id="box-photo-retake" type="button" class="save-qr" style="flex:1">重拍</button>
+      <button id="box-photo-repick" type="button" class="save-qr" style="flex:1">换相册图</button>
+      <button id="box-photo-delete" type="button" class="save-qr danger" style="flex:1;background:#602927;color:#ffd5d2">删除</button>
     </div>
   </div>
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>

@@ -32,16 +32,19 @@ import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /** Local-first field lookup app. User records stay strictly on device; HTTPS is used only for update/notice checks. */
 public class MainActivity extends Activity {
     private static final String PAGE="https://tongshi.local/index.html";
-    private static final int IMPORT=41, SCAN=42, SAVE_IMAGE=43, EXPORT=44, EXPORT_NOTES=45, IMPORT_NOTES=46, EXPORT_DIFF=47, CAPTURE_PHOTO=48, EXPORT_TASK_ZIP=49, IMPORT_MERGE=50, VOICE_SEARCH=51;
-    private static final int REQ_LOCATION=201, REQ_CAMERA_PHOTO=202, REQ_NEARBY_LOC=203, REQ_RECORD_AUDIO=204;
+    private static final int IMPORT=41, SCAN=42, SAVE_IMAGE=43, EXPORT=44, EXPORT_NOTES=45, IMPORT_NOTES=46, EXPORT_DIFF=47, CAPTURE_PHOTO=48, EXPORT_TASK_ZIP=49, IMPORT_MERGE=50, VOICE_SEARCH=51, SCAN_EDIT_FIELD=52, CAPTURE_BOX_PHOTO=53, PICK_BOX_PHOTO=54;
+    private static final int REQ_LOCATION=201, REQ_CAMERA_PHOTO=202, REQ_NEARBY_LOC=203, REQ_RECORD_AUDIO=204, REQ_ALL_PERMS=205, REQ_CAMERA_BOX_PHOTO=206;
     private static final String ACTION_QUICK_SCAN="cn.tongshi.lookup.ACTION_QUICK_SCAN";
     private static final String ACTION_QUICK_BATCH_SCAN="cn.tongshi.lookup.ACTION_QUICK_BATCH_SCAN";
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
+    private final ExecutorService searchExecutor=Executors.newSingleThreadExecutor();
     private final ExecutorService networkExecutor=Executors.newFixedThreadPool(2);
+    private final AtomicInteger latestSearchSeq=new AtomicInteger();
     private final AtomicBoolean webDavResyncQueued=new AtomicBoolean(false);
     private String pendingMergeDatasetId;
     private final AtomicBoolean importing=new AtomicBoolean(false);
@@ -68,6 +71,8 @@ public class MainActivity extends Activity {
     private JSONObject pendingRemoteNotice;
     private String pendingPhotoDbId,pendingPhotoAccount,pendingPhotoName,pendingPhotoTail,pendingPhotoBox,pendingPhotoTempName;
     private long pendingPhotoRecordId;
+    private String pendingSharedBoxKey,pendingSharedBoxTempName,pendingPermCallbackId;
+    private boolean permDismissedThisRun,permDialogShowing;
 
     @Override protected void attachBaseContext(Context newBase){
         float raw=newBase.getResources().getConfiguration().fontScale;
@@ -180,6 +185,19 @@ public class MainActivity extends Activity {
                     }
                     return new WebResourceResponse("text/plain","UTF-8",404,"No map",null,new ByteArrayInputStream(new byte[0]));
                 }
+                if(url.startsWith("https://tongshi.local/box-photo?")){
+                    try{
+                        Uri u=Uri.parse(url);
+                        String boxKey=u.getQueryParameter("box");
+                        if(store!=null&&boxKey!=null&&!boxKey.trim().isEmpty()){
+                            byte[] jpeg=store.getBoxPhotoBytes(boxKey.trim());
+                            if(jpeg!=null&&jpeg.length>0){
+                                return new WebResourceResponse("image/jpeg",null,new ByteArrayInputStream(jpeg));
+                            }
+                        }
+                    }catch(Exception ignored){}
+                    return new WebResourceResponse("text/plain","UTF-8",404,"No box photo",null,new ByteArrayInputStream(new byte[0]));
+                }
                 if(url.startsWith("https://tongshi.local/photos/")){
                     String name=url.substring("https://tongshi.local/photos/".length());
                     if(!name.contains("..")&&!name.contains("/")&&!name.contains("\\")){
@@ -218,11 +236,12 @@ public class MainActivity extends Activity {
                 }
             }
         });
-        worker.execute(()->{try{store=new DataStore(getApplicationContext());store.ensureSeed();}catch(Exception|LinkageError e){seedError=message(e);}});
+        worker.execute(()->{try{store=new DataStore(getApplicationContext());store.ensureSeed();searchExecutor.execute(()->{try{if(!destroyed&&store!=null)store.warmSearchIndex();}catch(Throwable ignored){}});}catch(Exception|LinkageError e){seedError=message(e);}});
         web.loadUrl(PAGE);
         if(AppLock.isEnabled(this)){appLockedNow=true;web.setVisibility(View.INVISIBLE);}
         maybeAutoCheckUpdate();
         if(state==null)handleIncomingIntent(getIntent());
+        new Handler(Looper.getMainLooper()).postDelayed(()->runStartupPermissionCheck(false),550);
     }
     private void applyWindowAppearance(boolean dark){
         currentDarkTheme=dark;
@@ -268,7 +287,10 @@ public class MainActivity extends Activity {
             if(lastStoppedAt>0&&System.currentTimeMillis()-lastStoppedAt>=AppLock.timeoutMs(this))appLockedNow=true;
             if(appLockedNow)showAppLockPrompt();
         }
-        if(pageFinished)triggerBackgroundWebDavSync(false,true);
+        if(pageFinished){
+            triggerBackgroundWebDavSync(false,true);
+            try{send("permissionsStatus","",buildPermissionsStatusJson(),null);}catch(JSONException ignored){}
+        }
     }
     @Override protected void onStop(){lastStoppedAt=System.currentTimeMillis();openings.stopped();super.onStop();}
     @Override protected void onNewIntent(Intent intent){
@@ -536,6 +558,7 @@ public class MainActivity extends Activity {
         appLockedNow=false;lockDialogShowing=false;
         if(web!=null)web.setVisibility(View.VISIBLE);
         if(dlg!=null)try{dlg.dismiss();}catch(Exception ignored){}
+        new Handler(Looper.getMainLooper()).postDelayed(()->runStartupPermissionCheck(false),300);
     }
     private void triggerBiometricUnlock(AlertDialog pinDialog){
         if(Build.VERSION.SDK_INT<28)return;
@@ -566,6 +589,22 @@ public class MainActivity extends Activity {
             send(type,id,job.run(),null);
         }catch(Exception|LinkageError e){send(type,id,null,message(e));}});
     }
+    /** Dedicated search fast-lane: never blocked by saveState/diagnostics, automatically drops stale intermediate keystrokes. */
+    private void searchTask(String id,boolean cancellable,Job job){
+        if(destroyed)return;
+        final int seq=cancellable?latestSearchSeq.incrementAndGet():0;
+        searchExecutor.execute(()->{
+            if(destroyed||(cancellable&&seq!=latestSearchSeq.get()))return;
+            try{
+                if(store==null)store=new DataStore(getApplicationContext());
+                store.ensureSeed();seedError=null;
+                if(cancellable&&seq!=latestSearchSeq.get())return;
+                send("search",id,job.run(),null);
+            }catch(Exception|LinkageError e){
+                if(!cancellable||seq==latestSearchSeq.get())send("search",id,null,message(e));
+            }
+        });
+    }
     private String message(Throwable e){String s=e.getMessage();return s==null?"操作未完成，请重试":s;}
     private void requireDatabase(String expected) throws JSONException {
         if(expected==null || expected.isEmpty() || !expected.equals(store.activeDatabaseId()))
@@ -581,11 +620,11 @@ public class MainActivity extends Activity {
     }
     public class Bridge {
         @JavascriptInterface public void search(String q,String mode,int limit,int offset,String databaseId,String id){
-            task("search",id,()->{requireDatabase(databaseId);return store.search(q,mode,Math.min(100,Math.max(1,limit)),Math.max(0,offset));});
+            searchTask(id,offset==0,()->{requireDatabase(databaseId);return store.search(q,mode,Math.min(100,Math.max(1,limit)),Math.max(0,offset));});
         }
         @JavascriptInterface public void searchAdvanced(String q,String mode,int limit,int offset,
                                                         String filtersJson,boolean allFields,String databaseId,String id){
-            task("search",id,()->{requireDatabase(databaseId);return store.searchAdvanced(q,mode,Math.min(100,Math.max(1,limit)),Math.max(0,offset),filtersJson,allFields);});
+            searchTask(id,offset==0,()->{requireDatabase(databaseId);return store.searchAdvanced(q,mode,Math.min(100,Math.max(1,limit)),Math.max(0,offset),filtersJson,allFields);});
         }
         @JavascriptInterface public void countAdvanced(String q,String mode,String filtersJson,boolean allFields,String databaseId,String id){
             task("advCount",id,()->{requireDatabase(databaseId);return store.countAdvanced(q,mode,filtersJson,allFields);});
@@ -644,7 +683,7 @@ public class MainActivity extends Activity {
         }
         @JavascriptInterface public void getStats(String id){task("stats",id,()->store.stats());}
         @JavascriptInterface public void getDatabases(String id){task("databases",id,()->store.listDatabases());}
-        @JavascriptInterface public void switchDatabase(String databaseId,String id){task("switchDatabase",id,()->store.switchDatabase(databaseId));}
+        @JavascriptInterface public void switchDatabase(String databaseId,String id){task("switchDatabase",id,()->{JSONObject st=store.switchDatabase(databaseId);searchExecutor.execute(()->{try{if(!destroyed&&store!=null)store.warmSearchIndex();}catch(Throwable ignored){}});return st;});}
         @JavascriptInterface public void renameDatabase(String databaseId,String newName,String id){task("renameDatabase",id,()->store.renameDatabase(databaseId,newName));}
         @JavascriptInterface public void deleteDatabase(String databaseId,String id){confirmDelete(databaseId,id);}
         @JavascriptInterface public void exportCsv(String databaseId){requestExport(databaseId,false,false,null,null,null,false,null);}
@@ -916,6 +955,97 @@ public class MainActivity extends Activity {
         @JavascriptInterface public void updateEvidencePhotoCaption(long photoId,String caption,String databaseId,String id){
             task("photoCaptionUpdated",id,()->store.updateRecordPhotoCaption(databaseId,photoId,caption));
         }
+        @JavascriptInterface public void getPermissionsStatus(String id){
+            runOnUiThread(()->{
+                try{send("permissionsStatus",id,buildPermissionsStatusJson(),null);}
+                catch(JSONException e){send("permissionsStatus",id,null,message(e));}
+            });
+        }
+        @JavascriptInterface public void requestAllMissingPermissions(String id){
+            runOnUiThread(()->requestOrOpenMissingPermissions(id));
+        }
+        @JavascriptInterface public void openAppPermissionSettings(){
+            runOnUiThread(()->openSystemPermissionSettings());
+        }
+        @JavascriptInterface public void updateRecordField(long recordId,String colKey,String newValue,String databaseId,String id){
+            task("recordFieldUpdated",id,()->{
+                requireDatabase(databaseId);
+                String author=AppSettings.webDavAuthor(MainActivity.this);
+                JSONObject res=store.updateRecordField(recordId,colKey,newValue,author);
+                runOnUiThread(()->triggerBackgroundWebDavSync(true,true));
+                return res;
+            });
+        }
+        @JavascriptInterface public void updateRecordBoxPosition(long recordId,String rowVal,String colVal,String databaseId,String id){
+            task("recordFieldUpdated",id,()->{
+                requireDatabase(databaseId);
+                String author=AppSettings.webDavAuthor(MainActivity.this);
+                JSONObject res=store.updateRecordBoxPosition(recordId,rowVal,colVal,author);
+                runOnUiThread(()->triggerBackgroundWebDavSync(true,true));
+                return res;
+            });
+        }
+        @JavascriptInterface public void revertRecordField(long recordId,String colKey,String databaseId,String id){
+            task("recordFieldUpdated",id,()->{
+                requireDatabase(databaseId);
+                String author=AppSettings.webDavAuthor(MainActivity.this);
+                JSONObject res=store.revertRecordField(recordId,colKey,author);
+                runOnUiThread(()->triggerBackgroundWebDavSync(true,true));
+                return res;
+            });
+        }
+        @JavascriptInterface public void scanForFieldEdit(){
+            runOnUiThread(()->{
+                if(destroyed||launchingScan.get())return;
+                openings.beginTool();
+                Intent scan=new Intent(MainActivity.this,ScannerActivity.class);
+                scan.putExtra("scan_lengths",new int[0]);
+                scan.putExtra("scan_numeric_only",false);
+                scan.putExtra("batch_mode",false);
+                try{startActivityForResult(scan,SCAN_EDIT_FIELD);}
+                catch(ActivityNotFoundException|SecurityException e){openings.launchFailed();toast("扫码页面暂时无法打开");}
+            });
+        }
+        @JavascriptInterface public void saveBoxProfile(String boxKey,String tagsJson,String note,String id){
+            task("boxProfileSaved",id,()->{
+                String author=AppSettings.webDavAuthor(MainActivity.this);
+                JSONObject res=store.saveBoxProfile(boxKey,tagsJson,note,author);
+                runOnUiThread(()->triggerBackgroundWebDavSync(true,true));
+                return res;
+            });
+        }
+        @JavascriptInterface public void getBoxSharedSummary(String boxAsset,String id){
+            task("boxSharedSummary",id,()->store.getBoxSharedSummary(boxAsset));
+        }
+        @JavascriptInterface public void captureBoxPhoto(String boxKey,boolean fromCamera){
+            runOnUiThread(()->requestSharedBoxPhoto(boxKey,fromCamera));
+        }
+        @JavascriptInterface public void deleteBoxPhoto(String boxKey,String id){
+            task("boxPhotoDeleted",id,()->{
+                String author=AppSettings.webDavAuthor(MainActivity.this);
+                JSONObject res=store.deleteBoxPhoto(boxKey,author);
+                runOnUiThread(()->triggerBackgroundWebDavSync(true,true));
+                return res;
+            });
+        }
+        @JavascriptInterface public void recordLiveScanFootprint(String asset,String boxAsset,String id){
+            task("scanFootprintRecorded",id,()->{
+                String author=AppSettings.webDavAuthor(MainActivity.this);
+                JSONObject res=store.recordScanFootprint(asset,boxAsset,author);
+                runOnUiThread(()->triggerBackgroundWebDavSync(true,true));
+                return res;
+            });
+        }
+        @JavascriptInterface public void saveCustomTagsSync(String tagsJson,String id){
+            task("customTagsSaved",id,()->{
+                store.saveCustomTagsSync(tagsJson);
+                runOnUiThread(()->triggerBackgroundWebDavSync(true,true));
+                return new JSONObject().put("ok",true);
+            });
+        }
+        @JavascriptInterface public void loadCustomTagsSync(String id){
+            task("customTagsLoaded",id,()->store.loadCustomTagsSync());
+        }
         @JavascriptInterface public void importMergeCsv(String targetDatabaseId){
             runOnUiThread(()->{
                 if(importing.get()||targetDatabaseId==null||targetDatabaseId.trim().isEmpty())return;
@@ -1125,6 +1255,37 @@ public class MainActivity extends Activity {
                 }catch(Exception e){exportNotePassword=null;send("export","",null,"导出未完成："+message(e));}
                 finally{exporting.set(false);}
             });return;
+        }
+        if(request==SCAN_EDIT_FIELD){
+            openings.toolReturned();
+            if(result==RESULT_OK&&data!=null){
+                String code=data.getStringExtra("barcode");
+                if(code!=null&&!code.trim().isEmpty()){
+                    try{send("fieldEditScanned","",new JSONObject().put("value",code.trim()),null);}
+                    catch(JSONException ignored){}
+                }
+            }
+            return;
+        }
+        if(request==CAPTURE_BOX_PHOTO){
+            openings.toolReturned();
+            final String tmpName=pendingSharedBoxTempName,boxKey=pendingSharedBoxKey;
+            pendingSharedBoxTempName=null;
+            if(result!=RESULT_OK||tmpName==null||boxKey==null){
+                if(tmpName!=null){File tf=new File(new File(getFilesDir(),"photos"),tmpName);if(tf.exists())tf.delete();}
+                return;
+            }
+            File tmp=new File(new File(getFilesDir(),"photos"),tmpName);
+            processAndSaveSharedBoxPhoto(boxKey,Uri.fromFile(tmp),tmp);
+            return;
+        }
+        if(request==PICK_BOX_PHOTO){
+            openings.toolReturned();
+            final String boxKey=pendingSharedBoxKey;
+            if(result==RESULT_OK&&data!=null&&data.getData()!=null&&boxKey!=null){
+                processAndSaveSharedBoxPhoto(boxKey,data.getData(),null);
+            }
+            return;
         }
         if(request==CAPTURE_PHOTO){
             openings.toolReturned();
@@ -2056,7 +2217,190 @@ public class MainActivity extends Activity {
             resolveNearbyBoxes(ok);
         }else if(request==REQ_RECORD_AUDIO){
             openInAppVoiceSearch();
+        }else if(request==REQ_CAMERA_BOX_PHOTO){
+            if(results.length>0&&results[0]==PackageManager.PERMISSION_GRANTED)launchCameraForSharedBoxPhoto();
+            else toast("未授予相机权限，可点“从相册选择”或去设置开启相机权限");
+        }else if(request==REQ_ALL_PERMS){
+            String cb=pendingPermCallbackId;pendingPermCallbackId=null;
+            try{send("permissionsStatus",cb==null?"":cb,buildPermissionsStatusJson(),null);}catch(JSONException ignored){}
+            if(!areAllCorePermissionsGranted()&&!permDismissedThisRun){
+                showMissingPermissionsCard();
+            }else if(areAllCorePermissionsGranted()){
+                toast("全部核心权限已开启，可放心使用所有功能");
+            }
         }
+    }
+
+    private boolean hasCameraPerm(){
+        return checkSelfPermission(Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED;
+    }
+    private boolean hasLocationPerm(){
+        return checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)==PackageManager.PERMISSION_GRANTED
+                ||checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)==PackageManager.PERMISSION_GRANTED;
+    }
+    private boolean hasAudioPerm(){
+        return checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED;
+    }
+    private boolean hasLegacyStoragePerm(){
+        return Build.VERSION.SDK_INT>28
+                ||checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)==PackageManager.PERMISSION_GRANTED;
+    }
+    private boolean areAllCorePermissionsGranted(){
+        return hasCameraPerm()&&hasLocationPerm()&&hasAudioPerm()&&hasLegacyStoragePerm();
+    }
+    private String[] collectMissingPermissions(){
+        List<String> miss=new ArrayList<>();
+        if(!hasCameraPerm())miss.add(Manifest.permission.CAMERA);
+        if(checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)!=PackageManager.PERMISSION_GRANTED){
+            miss.add(Manifest.permission.ACCESS_FINE_LOCATION);
+            miss.add(Manifest.permission.ACCESS_COARSE_LOCATION);
+        }
+        if(!hasAudioPerm())miss.add(Manifest.permission.RECORD_AUDIO);
+        if(!hasLegacyStoragePerm())miss.add(Manifest.permission.WRITE_EXTERNAL_STORAGE);
+        return miss.toArray(new String[0]);
+    }
+    private JSONObject buildPermissionsStatusJson() throws JSONException {
+        boolean cam=hasCameraPerm(),loc=hasLocationPerm(),aud=hasAudioPerm(),sto=hasLegacyStoragePerm();
+        return new JSONObject()
+                .put("camera",cam)
+                .put("location",loc)
+                .put("audio",aud)
+                .put("storage",sto)
+                .put("allGranted",cam&&loc&&aud&&sto);
+    }
+    private void runStartupPermissionCheck(boolean forcePrompt){
+        if(destroyed||isFinishing()||appLockedNow)return;
+        if(areAllCorePermissionsGranted())return;
+        String[] miss=collectMissingPermissions();
+        if(miss.length==0)return;
+        if(!AppSettings.isInitialPermPromptDone(this)){
+            AppSettings.setInitialPermPromptDone(this,true);
+            try{requestPermissions(miss,REQ_ALL_PERMS);}catch(RuntimeException ignored){}
+            return;
+        }
+        if(forcePrompt||!permDismissedThisRun){
+            showMissingPermissionsCard();
+        }
+    }
+    private void showMissingPermissionsCard(){
+        if(destroyed||isFinishing()||permDialogShowing||areAllCorePermissionsGranted())return;
+        permDialogShowing=true;
+        boolean cam=hasCameraPerm(),loc=hasLocationPerm(),aud=hasAudioPerm(),sto=hasLegacyStoragePerm();
+        StringBuilder sb=new StringBuilder();
+        sb.append("为方便户外直接扫码、自动记表箱位置与语音查表，建议一次性开启以下权限：\n\n");
+        sb.append(cam?"✓ 相机权限：已开启\n":"✗ 相机权限：未开启（扫码、拍字OCR、现场拍照需要）\n");
+        sb.append(loc?"✓ 定位权限：已开启\n":"✗ 定位权限：未开启（扫码自动记坐标、附近表箱导航需要）\n");
+        sb.append(aud?"✓ 麦克风权限：已开启":"✗ 麦克风权限：未开启（语音报尾号查表需要）");
+        if(Build.VERSION.SDK_INT<=28&&!sto){
+            sb.append("\n✗ 存储权限：未开启（保存分享二维码需要）");
+        }
+        AlertDialog dlg=dialogBuilder()
+                .setTitle("权限未全部开启")
+                .setMessage(sb.toString())
+                .setCancelable(true)
+                .setPositiveButton("一键开启缺失权限",(d,w)->requestOrOpenMissingPermissions(""))
+                .setNeutralButton("系统权限页",(d,w)->openSystemPermissionSettings())
+                .setNegativeButton("本次暂不开启",(d,w)->permDismissedThisRun=true)
+                .create();
+        dlg.setOnDismissListener(d->permDialogShowing=false);
+        dlg.show();
+    }
+    private void requestOrOpenMissingPermissions(String callbackId){
+        String[] miss=collectMissingPermissions();
+        if(miss.length==0){
+            try{send("permissionsStatus",callbackId,buildPermissionsStatusJson(),null);}catch(JSONException ignored){}
+            toast("全部核心权限均已开启 ✓");
+            return;
+        }
+        boolean anyCanPrompt=!AppSettings.isInitialPermPromptDone(this);
+        for(String p:miss){
+            if(shouldShowRequestPermissionRationale(p))anyCanPrompt=true;
+        }
+        AppSettings.setInitialPermPromptDone(this,true);
+        if(anyCanPrompt){
+            pendingPermCallbackId=callbackId;
+            try{requestPermissions(miss,REQ_ALL_PERMS);return;}catch(RuntimeException ignored){}
+        }
+        // Try requesting once if never blocked, else jump to system permission settings if user locked "Don't ask again"
+        boolean triedBefore=AppSettings.prefs(this).getBoolean("perm_settings_fallback_v1",false);
+        if(!triedBefore){
+            AppSettings.prefs(this).edit().putBoolean("perm_settings_fallback_v1",true).apply();
+            pendingPermCallbackId=callbackId;
+            try{requestPermissions(miss,REQ_ALL_PERMS);return;}catch(RuntimeException ignored){}
+        }
+        openSystemPermissionSettings();
+    }
+    private void openSystemPermissionSettings(){
+        try{
+            openings.beginTool();
+            Intent i=new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+getPackageName()));
+            startActivity(i);
+            toast("请在「权限管理」中将相机、定位、麦克风设为允许");
+        }catch(Exception e){
+            openings.launchFailed();
+            toast("请在手机系统设置 → 应用管理中开启本应用权限");
+        }
+    }
+
+    private void requestSharedBoxPhoto(String boxKey,boolean fromCamera){
+        if(boxKey==null||boxKey.trim().isEmpty()){toast("缺少表箱或电表标识");return;}
+        pendingSharedBoxKey=boxKey.trim();
+        if(fromCamera){
+            if(!hasCameraPerm()){
+                requestPermissions(new String[]{Manifest.permission.CAMERA},REQ_CAMERA_BOX_PHOTO);
+                return;
+            }
+            launchCameraForSharedBoxPhoto();
+        }else{
+            Intent pick=new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*");
+            pick.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            openings.beginTool();
+            try{startActivityForResult(pick,PICK_BOX_PHOTO);}
+            catch(Exception e){openings.launchFailed();toast("无法打开相册："+message(e));}
+        }
+    }
+    private void launchCameraForSharedBoxPhoto(){
+        try{
+            File dir=new File(getFilesDir(),"photos");
+            if(!dir.isDirectory())dir.mkdirs();
+            String tmp="boxtmp-"+System.currentTimeMillis()+".jpg";
+            pendingSharedBoxTempName=tmp;
+            Uri outUri=LocalFileProvider.uriFor("photos",tmp);
+            Intent intent=new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
+            intent.putExtra(MediaStore.EXTRA_OUTPUT,outUri);
+            intent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION|Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            openings.beginTool();
+            startActivityForResult(intent,CAPTURE_BOX_PHOTO);
+        }catch(Exception e){
+            openings.launchFailed();pendingSharedBoxTempName=null;
+            toast("无法打开相机："+message(e));
+        }
+    }
+    private void processAndSaveSharedBoxPhoto(String boxKey,Uri uri,File cleanupTmp){
+        worker.execute(()->{
+            android.graphics.Bitmap bmp=null;
+            try{
+                if(store==null){store=new DataStore(getApplicationContext());store.ensureSeed();}
+                bmp=PhotoBarcodeDecoder.loadUprightBitmap(getContentResolver(),uri,960);
+                int[] qualities={72,58,46,35};
+                byte[] jpeg=null;
+                for(int q:qualities){
+                    ByteArrayOutputStream bos=new ByteArrayOutputStream();
+                    bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG,q,bos);
+                    jpeg=bos.toByteArray();
+                    if(jpeg.length<=68_000)break;
+                }
+                String author=AppSettings.webDavAuthor(MainActivity.this);
+                JSONObject meta=store.saveBoxPhoto(boxKey,jpeg,author);
+                runOnUiThread(()->triggerBackgroundWebDavSync(true,true));
+                send("boxPhotoSaved","",meta,null);
+            }catch(Exception e){
+                send("boxPhotoSaved","",null,"保存表箱环境照失败："+message(e));
+            }finally{
+                if(bmp!=null&&!bmp.isRecycled())bmp.recycle();
+                if(cleanupTmp!=null&&cleanupTmp.exists())cleanupTmp.delete();
+            }
+        });
     }
     private void openInAppVoiceSearch(){
         VoiceInputHelper.showVoiceDialog(this,"语音搜尾号 / 户名",false,new VoiceInputHelper.Callback(){
@@ -2105,5 +2449,5 @@ public class MainActivity extends Activity {
     }
     @Override protected void onPause(){super.onPause();if(web!=null)web.evaluateJavascript("window.persistState && window.persistState()",null);}
     @Override protected void onDestroy(){destroyed=true;if(web!=null){web.removeJavascriptInterface("Android");web.destroy();web=null;}
-        worker.execute(()->{if(store!=null)store.close();});worker.shutdown();networkExecutor.shutdownNow();super.onDestroy();}
+        searchExecutor.shutdownNow();worker.execute(()->{if(store!=null)store.close();});worker.shutdown();networkExecutor.shutdownNow();super.onDestroy();}
 }

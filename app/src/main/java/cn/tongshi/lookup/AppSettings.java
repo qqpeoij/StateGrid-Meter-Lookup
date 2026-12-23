@@ -398,4 +398,12 @@ public final class AppSettings {
                 .apply();
         return toJson(context);
     }
+
+    public static boolean isInitialPermPromptDone(Context context) {
+        return prefs(context).getBoolean("initial_perm_prompt_done_v1", false);
+    }
+
+    public static void setInitialPermPromptDone(Context context, boolean done) {
+        prefs(context).edit().putBoolean("initial_perm_prompt_done_v1", done).apply();
+    }
 }

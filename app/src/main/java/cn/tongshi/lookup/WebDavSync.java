@@ -377,13 +377,82 @@ public final class WebDavSync {
                 }
             }
         }
+        JSONArray boxProfiles = new JSONArray();
+        try (Cursor c = db.rawQuery(
+                "SELECT boxAsset,tags,note,updatedAt,COALESCE(author,'') FROM box_profiles ORDER BY updatedAt DESC", null)) {
+            while (c.moveToNext()) {
+                boxProfiles.put(new JSONObject()
+                        .put("boxAsset", c.getString(0))
+                        .put("tags", c.getString(1))
+                        .put("note", c.getString(2))
+                        .put("updatedAt", c.getLong(3))
+                        .put("author", c.getString(4)));
+            }
+        } catch (RuntimeException ignored) {}
+
+        JSONArray footprints = new JSONArray();
+        try (Cursor c = db.rawQuery(
+                "SELECT target_key,scannedAt,COALESCE(author,'') FROM scan_footprints ORDER BY scannedAt DESC LIMIT 5000", null)) {
+            while (c.moveToNext()) {
+                footprints.put(new JSONObject()
+                        .put("targetKey", c.getString(0))
+                        .put("scannedAt", c.getLong(1))
+                        .put("author", c.getString(2)));
+            }
+        } catch (RuntimeException ignored) {}
+
+        JSONArray boxPhotoIndex = new JSONArray();
+        try (Cursor c = db.rawQuery(
+                "SELECT boxAsset,sha1,updatedAt,COALESCE(author,'') FROM box_photos ORDER BY updatedAt DESC", null)) {
+            while (c.moveToNext()) {
+                boxPhotoIndex.put(new JSONObject()
+                        .put("boxAsset", c.getString(0))
+                        .put("sha1", c.getString(1))
+                        .put("updatedAt", c.getLong(2))
+                        .put("author", c.getString(3)));
+            }
+        } catch (RuntimeException ignored) {}
+
+        JSONArray overrides = new JSONArray();
+        if (datasetId != null && !datasetId.isEmpty()) {
+            try (Cursor c = db.rawQuery(
+                    "SELECT anchor_acc,anchor_ass,col_key,col_index,orig_value,new_value,reverted,updatedAt,COALESCE(author,'') "
+                            + "FROM field_overrides WHERE dataset_id=? ORDER BY updatedAt ASC",
+                    new String[]{datasetId})) {
+                while (c.moveToNext()) {
+                    overrides.put(new JSONObject()
+                            .put("anchorAcc", c.getString(0))
+                            .put("anchorAss", c.getString(1))
+                            .put("colKey", c.getString(2))
+                            .put("colIndex", c.getInt(3))
+                            .put("origValue", c.getString(4))
+                            .put("newValue", c.getString(5))
+                            .put("reverted", c.getInt(6) == 1)
+                            .put("updatedAt", c.getLong(7))
+                            .put("author", c.getString(8)));
+                }
+            } catch (RuntimeException ignored) {}
+        }
+
+        JSONObject customTagsSync = null;
+        try (Cursor c = db.rawQuery("SELECT value FROM meta WHERE key='customTagsSync'", null)) {
+            if (c.moveToFirst() && c.getString(0) != null && !c.getString(0).isEmpty()) {
+                customTagsSync = new JSONObject(c.getString(0));
+            }
+        } catch (Exception ignored) {}
+
         JSONObject root = new JSONObject()
                 .put("schema", SCHEMA_SYNC)
                 .put("deviceId", deviceId == null ? "" : deviceId)
                 .put("exportedAt", System.currentTimeMillis())
                 .put("boxLocations", locs)
                 .put("deletedLocations", deletedLocs)
-                .put("notes", notes);
+                .put("notes", notes)
+                .put("boxProfiles", boxProfiles)
+                .put("scanFootprints", footprints)
+                .put("boxPhotoIndex", boxPhotoIndex)
+                .put("fieldOverrides", overrides);
+        if (customTagsSync != null) root.put("customTagsSync", customTagsSync);
         byte[] plain = root.toString().getBytes(StandardCharsets.UTF_8);
         return NoteBackup.encryptEnvelope(plain, envPassword).getBytes(StandardCharsets.UTF_8);
     }
@@ -405,7 +474,9 @@ public final class WebDavSync {
             throw new IOException("无效的同步包格式");
         }
 
-        int locMerged = 0, notesMerged = 0, locDeleted = 0;
+        int locMerged = 0, notesMerged = 0, locDeleted = 0, profilesMerged = 0, footprintsMerged = 0, overridesMerged = 0, photosDeleted = 0;
+        JSONArray pendingPhotos = new JSONArray();
+        boolean customTagsMerged = false;
         Map<String, Long> localLocTs = new HashMap<>();
         try (Cursor c = db.rawQuery("SELECT boxAsset,updatedAt FROM box_locations", null)) {
             while (c.moveToNext()) localLocTs.put(c.getString(0).trim().toLowerCase(Locale.ROOT), c.getLong(1));
@@ -481,56 +552,210 @@ public final class WebDavSync {
                 }
             }
 
-            // 3. Merge remote notes with author attribution
+            // 3. Merge remote notes with author attribution (avoid scanning 35k+ records when few/no notes need merging)
             JSONArray notes = root.optJSONArray("notes");
             if (notes != null && notes.length() > 0 && datasetId != null && !datasetId.isEmpty()) {
-                Map<String, Long> byComposite = new HashMap<>();
-                Map<String, Long> byAccount = new HashMap<>();
-                Map<String, Long> byAsset = new HashMap<>();
-                try (Cursor c = db.rawQuery("SELECT id,account,asset FROM records WHERE dataset_id=?",
-                        new String[]{datasetId})) {
-                    while (c.moveToNext()) {
-                        long id = c.getLong(0);
-                        String acc = c.getString(1).trim().toLowerCase(Locale.ROOT);
-                        String ass = c.getString(2).trim().toLowerCase(Locale.ROOT);
-                        if (!acc.isEmpty() && !ass.isEmpty()) byComposite.putIfAbsent(acc + '\u0001' + ass, id);
-                        if (!acc.isEmpty() && !byAccount.containsKey(acc)) byAccount.put(acc, id);
-                        if (!ass.isEmpty() && !byAsset.containsKey(ass)) byAsset.put(ass, id);
-                    }
-                }
                 Map<Long, Long> localNoteTs = new HashMap<>();
                 try (Cursor c = db.rawQuery("SELECT record_id,updatedAt FROM notes WHERE dataset_id=?",
                         new String[]{datasetId})) {
                     while (c.moveToNext()) localNoteTs.put(c.getLong(0), c.getLong(1));
                 }
-                try (SQLiteStatement st = db.compileStatement(
-                        "INSERT OR REPLACE INTO notes(dataset_id,record_id,phone,remark,status,updatedAt,author) VALUES(?,?,?,?,?,?,?)")) {
-                    for (int i = 0; i < notes.length(); i++) {
-                        JSONObject no = notes.optJSONObject(i);
-                        if (no == null) continue;
-                        String acc = no.optString("account", "").trim().toLowerCase(Locale.ROOT);
-                        String ass = no.optString("asset", "").trim().toLowerCase(Locale.ROOT);
-                        long remoteTs = no.optLong("updatedAt", 0L);
-                        Long targetId = (!acc.isEmpty() && !ass.isEmpty()) ? byComposite.get(acc + '\u0001' + ass) : null;
-                        if (targetId == null && !ass.isEmpty()) targetId = byAsset.get(ass);
-                        if (targetId == null && !acc.isEmpty()) targetId = byAccount.get(acc);
-                        if (targetId == null) continue;
-                        Long curTs = localNoteTs.get(targetId);
-                        if (curTs != null && curTs >= remoteTs) continue;
-                        st.clearBindings();
-                        st.bindString(1, datasetId);
-                        st.bindLong(2, targetId);
-                        st.bindString(3, trimMax(no.optString("phone", ""), 40));
-                        st.bindString(4, trimMax(no.optString("remark", ""), 500));
-                        st.bindString(5, NoteBackup.normalizeStatus(no.optString("status", "")));
-                        st.bindLong(6, remoteTs);
-                        st.bindString(7, trimMax(no.optString("author", ""), 24));
-                        st.executeInsert();
-                        localNoteTs.put(targetId, remoteTs);
-                        notesMerged++;
+                if (notes.length() <= 40) {
+                    try (SQLiteStatement st = db.compileStatement(
+                            "INSERT OR REPLACE INTO notes(dataset_id,record_id,phone,remark,status,updatedAt,author) VALUES(?,?,?,?,?,?,?)")) {
+                        for (int i = 0; i < notes.length(); i++) {
+                            JSONObject no = notes.optJSONObject(i);
+                            if (no == null) continue;
+                            String acc = no.optString("account", "").trim();
+                            String ass = no.optString("asset", "").trim();
+                            long remoteTs = no.optLong("updatedAt", 0L);
+                            Long targetId = resolveTargetRecordIdIndexed(db, datasetId, acc, ass);
+                            if (targetId == null) continue;
+                            Long curTs = localNoteTs.get(targetId);
+                            if (curTs != null && curTs >= remoteTs) continue;
+                            st.clearBindings();
+                            st.bindString(1, datasetId);
+                            st.bindLong(2, targetId);
+                            st.bindString(3, trimMax(no.optString("phone", ""), 40));
+                            st.bindString(4, trimMax(no.optString("remark", ""), 500));
+                            st.bindString(5, NoteBackup.normalizeStatus(no.optString( "status", "")));
+                            st.bindLong(6, remoteTs);
+                            st.bindString(7, trimMax(no.optString("author", ""), 24));
+                            st.executeInsert();
+                            localNoteTs.put(targetId, remoteTs);
+                            notesMerged++;
+                        }
+                    }
+                } else {
+                    Map<String, Long> byComposite = new HashMap<>();
+                    Map<String, Long> byAccount = new HashMap<>();
+                    Map<String, Long> byAsset = new HashMap<>();
+                    try (Cursor c = db.rawQuery("SELECT id,account,asset FROM records WHERE dataset_id=?",
+                            new String[]{datasetId})) {
+                        while (c.moveToNext()) {
+                            long id = c.getLong(0);
+                            String acc = c.getString(1).trim().toLowerCase(Locale.ROOT);
+                            String ass = c.getString(2).trim().toLowerCase(Locale.ROOT);
+                            if (!acc.isEmpty() && !ass.isEmpty()) byComposite.putIfAbsent(acc + '\u0001' + ass, id);
+                            if (!acc.isEmpty() && !byAccount.containsKey(acc)) byAccount.put(acc, id);
+                            if (!ass.isEmpty() && !byAsset.containsKey(ass)) byAsset.put(ass, id);
+                        }
+                    }
+                    try (SQLiteStatement st = db.compileStatement(
+                            "INSERT OR REPLACE INTO notes(dataset_id,record_id,phone,remark,status,updatedAt,author) VALUES(?,?,?,?,?,?,?)")) {
+                        for (int i = 0; i < notes.length(); i++) {
+                            JSONObject no = notes.optJSONObject(i);
+                            if (no == null) continue;
+                            String acc = no.optString("account", "").trim().toLowerCase(Locale.ROOT);
+                            String ass = no.optString("asset", "").trim().toLowerCase(Locale.ROOT);
+                            long remoteTs = no.optLong("updatedAt", 0L);
+                            Long targetId = (!acc.isEmpty() && !ass.isEmpty()) ? byComposite.get(acc + '\u0001' + ass) : null;
+                            if (targetId == null && !ass.isEmpty()) targetId = byAsset.get(ass);
+                            if (targetId == null && !acc.isEmpty()) targetId = byAccount.get(acc);
+                            if (targetId == null) continue;
+                            Long curTs = localNoteTs.get(targetId);
+                            if (curTs != null && curTs >= remoteTs) continue;
+                            st.clearBindings();
+                            st.bindString(1, datasetId);
+                            st.bindLong(2, targetId);
+                            st.bindString(3, trimMax(no.optString("phone", ""), 40));
+                            st.bindString(4, trimMax(no.optString("remark", ""), 500));
+                            st.bindString(5, NoteBackup.normalizeStatus(no.optString("status", "")));
+                            st.bindLong(6, remoteTs);
+                            st.bindString(7, trimMax(no.optString("author", ""), 24));
+                            st.executeInsert();
+                            localNoteTs.put(targetId, remoteTs);
+                            notesMerged++;
+                        }
                     }
                 }
             }
+            // 4. Merge shared box profiles (tool warnings + location mnemonics, latest wins)
+            JSONArray bps = root.optJSONArray("boxProfiles");
+            if (bps != null && bps.length() > 0) {
+                Map<String, Long> localBpTs = new HashMap<>();
+                try (Cursor c = db.rawQuery("SELECT boxAsset,updatedAt FROM box_profiles", null)) {
+                    while (c.moveToNext()) localBpTs.put(c.getString(0).trim().toLowerCase(Locale.ROOT), c.getLong(1));
+                } catch (RuntimeException ignored) {}
+                try (SQLiteStatement st = db.compileStatement(
+                        "INSERT OR REPLACE INTO box_profiles(boxAsset,tags,note,updatedAt,author) VALUES(?,?,?,?,?)")) {
+                    for (int i = 0; i < bps.length(); i++) {
+                        JSONObject bp = bps.optJSONObject(i);
+                        if (bp == null) continue;
+                        String box = bp.optString("boxAsset", "").trim();
+                        long rTs = bp.optLong("updatedAt", 0L);
+                        if (box.isEmpty() || rTs <= 0L) continue;
+                        String low = box.toLowerCase(Locale.ROOT);
+                        Long curTs = localBpTs.get(low);
+                        if (curTs != null && curTs >= rTs) continue;
+                        st.clearBindings();
+                        st.bindString(1, box);
+                        st.bindString(2, trimMax(bp.optString("tags", "[]"), 1200));
+                        st.bindString(3, trimMax(bp.optString("note", ""), 300));
+                        st.bindLong(4, rTs);
+                        st.bindString(5, trimMax(bp.optString("author", ""), 24));
+                        st.executeInsert();
+                        localBpTs.put(low, rTs);
+                        profilesMerged++;
+                    }
+                } catch (RuntimeException ignored) {}
+            }
+
+            // 5. Merge live scan footprints ("who verified this meter/box recently")
+            JSONArray fps = root.optJSONArray("scanFootprints");
+            if (fps != null && fps.length() > 0) {
+                Map<String, Long> localFpTs = new HashMap<>();
+                try (Cursor c = db.rawQuery("SELECT target_key,scannedAt FROM scan_footprints", null)) {
+                    while (c.moveToNext()) localFpTs.put(c.getString(0).trim().toLowerCase(Locale.ROOT), c.getLong(1));
+                } catch (RuntimeException ignored) {}
+                try (SQLiteStatement st = db.compileStatement(
+                        "INSERT OR REPLACE INTO scan_footprints(target_key,scannedAt,author) VALUES(?,?,?)")) {
+                    for (int i = 0; i < fps.length(); i++) {
+                        JSONObject fp = fps.optJSONObject(i);
+                        if (fp == null) continue;
+                        String tk = fp.optString("targetKey", "").trim().toLowerCase(Locale.ROOT);
+                        long rTs = fp.optLong("scannedAt", 0L);
+                        if (tk.isEmpty() || rTs <= 0L) continue;
+                        Long curTs = localFpTs.get(tk);
+                        if (curTs != null && curTs >= rTs) continue;
+                        st.clearBindings();
+                        st.bindString(1, tk);
+                        st.bindLong(2, rTs);
+                        st.bindString(3, trimMax(fp.optString("author", ""), 24));
+                        st.executeInsert();
+                        localFpTs.put(tk, rTs);
+                        footprintsMerged++;
+                    }
+                } catch (RuntimeException ignored) {}
+            }
+
+            // 6. Merge box environment photo index (deletion tombstones applied immediately; newer blobs queued for download)
+            JSONArray pIdx = root.optJSONArray("boxPhotoIndex");
+            if (pIdx != null && pIdx.length() > 0) {
+                Map<String, long[]> localPh = new HashMap<>();
+                Map<String, String> localSha = new HashMap<>();
+                try (Cursor c = db.rawQuery("SELECT boxAsset,updatedAt,sha1 FROM box_photos", null)) {
+                    while (c.moveToNext()) {
+                        String k = c.getString(0).trim().toLowerCase(Locale.ROOT);
+                        localPh.put(k, new long[]{c.getLong(1)});
+                        localSha.put(k, c.getString(2));
+                    }
+                } catch (RuntimeException ignored) {}
+                for (int i = 0; i < pIdx.length(); i++) {
+                    JSONObject pi = pIdx.optJSONObject(i);
+                    if (pi == null) continue;
+                    String box = pi.optString("boxAsset", "").trim();
+                    String sha = pi.optString("sha1", "").trim();
+                    long rTs = pi.optLong("updatedAt", 0L);
+                    String auth = trimMax(pi.optString("author", ""), 24);
+                    if (box.isEmpty() || rTs <= 0L) continue;
+                    String low = box.toLowerCase(Locale.ROOT);
+                    long curTs = localPh.containsKey(low) ? localPh.get(low)[0] : 0L;
+                    if (curTs >= rTs) continue;
+                    if (sha.isEmpty()) {
+                        try (SQLiteStatement st = db.compileStatement(
+                                "INSERT OR REPLACE INTO box_photos(boxAsset,sha1,jpeg_b64,updatedAt,author) VALUES(?,'','',?,?)")) {
+                            st.bindString(1, box);
+                            st.bindLong(2, rTs);
+                            st.bindString(3, auth);
+                            st.executeInsert();
+                            localPh.put(low, new long[]{rTs});
+                            localSha.put(low, "");
+                            photosDeleted++;
+                        } catch (RuntimeException ignored) {}
+                    } else if (!sha.equals(localSha.get(low))) {
+                        pendingPhotos.put(new JSONObject()
+                                .put("boxAsset", box)
+                                .put("sha1", sha)
+                                .put("updatedAt", rTs)
+                                .put("author", auth));
+                    }
+                }
+            }
+
+            // 7. Merge custom quick tags configured in Settings (latest wins)
+            JSONObject rTags = root.optJSONObject("customTagsSync");
+            if (rTags != null && rTags.optJSONObject("tags") != null) {
+                long rTs = rTags.optLong("updatedAt", 0L);
+                long lTs = 0L;
+                try (Cursor c = db.rawQuery("SELECT value FROM meta WHERE key='customTagsSync'", null)) {
+                    if (c.moveToFirst()) lTs = new JSONObject(c.getString(0)).optLong("updatedAt", 0L);
+                } catch (Exception ignored) {}
+                if (rTs > lTs) {
+                    try (SQLiteStatement st = db.compileStatement("INSERT OR REPLACE INTO meta(key,value) VALUES('customTagsSync',?)")) {
+                        st.bindString(1, rTags.toString());
+                        st.executeInsert();
+                        customTagsMerged = true;
+                    } catch (RuntimeException ignored) {}
+                }
+            }
+
+            // 8. Merge record field overrides (whoever edited latest wins)
+            JSONArray ovs = root.optJSONArray("fieldOverrides");
+            if (ovs != null && ovs.length() > 0 && datasetId != null && !datasetId.isEmpty()) {
+                overridesMerged += mergeRemoteFieldOverrides(db, datasetId, ovs);
+            }
+
             db.setTransactionSuccessful();
         } finally {
             db.endTransaction();
@@ -538,7 +763,38 @@ public final class WebDavSync {
         return new JSONObject()
                 .put("locationsMerged", locMerged)
                 .put("notesMerged", notesMerged)
-                .put("locationsDeleted", locDeleted);
+                .put("locationsDeleted", locDeleted)
+                .put("profilesMerged", profilesMerged)
+                .put("footprintsMerged", footprintsMerged)
+                .put("overridesMerged", overridesMerged)
+                .put("photosDeleted", photosDeleted)
+                .put("customTagsMerged", customTagsMerged)
+                .put("pendingPhotos", pendingPhotos);
+    }
+
+    private static Long resolveTargetRecordIdIndexed(SQLiteDatabase db, String datasetId, String acc, String ass) {
+        if (!acc.isEmpty() && !ass.isEmpty()) {
+            try (Cursor c = db.rawQuery(
+                    "SELECT id FROM records WHERE dataset_id=? AND account=? COLLATE NOCASE AND asset=? COLLATE NOCASE ORDER BY id LIMIT 1",
+                    new String[]{datasetId, acc, ass})) {
+                if (c.moveToFirst()) return c.getLong(0);
+            }
+        }
+        if (!ass.isEmpty()) {
+            try (Cursor c = db.rawQuery(
+                    "SELECT id FROM records WHERE dataset_id=? AND asset=? COLLATE NOCASE ORDER BY id LIMIT 1",
+                    new String[]{datasetId, ass})) {
+                if (c.moveToFirst()) return c.getLong(0);
+            }
+        }
+        if (!acc.isEmpty()) {
+            try (Cursor c = db.rawQuery(
+                    "SELECT id FROM records WHERE dataset_id=? AND account=? COLLATE NOCASE ORDER BY id LIMIT 1",
+                    new String[]{datasetId, acc})) {
+                if (c.moveToFirst()) return c.getLong(0);
+            }
+        }
+        return null;
     }
 
     public static JSONObject testConnection(String rawUrl, String user, String pass) throws IOException, JSONException {
@@ -595,7 +851,10 @@ public final class WebDavSync {
             throw new IOException("坚果云账号或应用密码不正确（HTTP " + mk.status + "）");
         }
 
-        // 1. Upload own encrypted incremental snapshot
+        // 1. Upload any local shared box environment photos not yet uploaded
+        uploadLocalBoxPhotos(store, url, u, p, envPwd);
+
+        // 2. Upload own encrypted incremental snapshot
         byte[] myPayload = store.exportSyncBytes(datasetId, deviceId, envPwd);
         Map<String, String> putHeaders = new LinkedHashMap<>();
         putHeaders.put("Content-Type", "application/json; charset=utf-8");
@@ -607,7 +866,7 @@ public final class WebDavSync {
             throw new IOException("上传同步包失败（HTTP " + putResp.status + "）");
         }
 
-        // 2. List all peer .tsync files and merge newer records
+        // 3. List all peer .tsync files and merge newer records
         Map<String, String> pfHeaders = new LinkedHashMap<>();
         pfHeaders.put("Depth", "1");
         pfHeaders.put("Content-Type", "application/xml; charset=utf-8");
@@ -618,8 +877,12 @@ public final class WebDavSync {
         if (pf.status != 207 && pf.status != 200) {
             throw new IOException("读取同步目录失败（HTTP " + pf.status + "）");
         }
-        List<String> files = parsePropfindTsyncFiles(new String(pf.body, StandardCharsets.UTF_8));
+        String propXml = new String(pf.body, StandardCharsets.UTF_8);
+        List<String> files = parsePropfindTsyncFiles(propXml);
         int peersDownloaded = 0, locMerged = 0, notesMerged = 0, locDeleted = 0, decryptErrors = 0;
+        int profilesMerged = 0, footprintsMerged = 0, overridesMerged = 0, photosMerged = 0, photosDeleted = 0;
+        boolean customTagsMerged = false;
+        Map<String, JSONObject> latestPhotoWanted = new LinkedHashMap<>();
         for (String name : files) {
             if (ownFile.equalsIgnoreCase(name)) continue;
             HttpResponse getResp = request("GET", url + name, u, p, Collections.emptyMap(), null);
@@ -629,10 +892,32 @@ public final class WebDavSync {
                     locMerged += merged.optInt("locationsMerged", 0);
                     notesMerged += merged.optInt("notesMerged", 0);
                     locDeleted += merged.optInt("locationsDeleted", 0);
+                    profilesMerged += merged.optInt("profilesMerged", 0);
+                    footprintsMerged += merged.optInt("footprintsMerged", 0);
+                    overridesMerged += merged.optInt("overridesMerged", 0);
+                    photosDeleted += merged.optInt("photosDeleted", 0);
+                    if (merged.optBoolean("customTagsMerged", false)) customTagsMerged = true;
+                    JSONArray pend = merged.optJSONArray("pendingPhotos");
+                    if (pend != null) {
+                        for (int i = 0; i < pend.length(); i++) {
+                            JSONObject pi = pend.optJSONObject(i);
+                            if (pi == null) continue;
+                            String bk = pi.optString("boxAsset", "").trim().toLowerCase(Locale.ROOT);
+                            JSONObject prev = latestPhotoWanted.get(bk);
+                            if (prev == null || pi.optLong("updatedAt", 0L) > prev.optLong("updatedAt", 0L)) {
+                                latestPhotoWanted.put(bk, pi);
+                            }
+                        }
+                    }
                     peersDownloaded++;
                 } catch (IOException ignored) {
                     decryptErrors++;
                 }
+            }
+        }
+        for (JSONObject pi : latestPhotoWanted.values()) {
+            if (downloadAndSavePeerBoxPhoto(store, url, u, p, envPwd, pi)) {
+                photosMerged++;
             }
         }
         long now = System.currentTimeMillis();
@@ -643,8 +928,287 @@ public final class WebDavSync {
                 .put("locationsMerged", locMerged)
                 .put("notesMerged", notesMerged)
                 .put("locationsDeleted", locDeleted)
+                .put("profilesMerged", profilesMerged)
+                .put("footprintsMerged", footprintsMerged)
+                .put("overridesMerged", overridesMerged)
+                .put("photosMerged", photosMerged)
+                .put("photosDeleted", photosDeleted)
+                .put("customTagsMerged", customTagsMerged)
                 .put("decryptErrors", decryptErrors)
                 .put("syncedAt", now);
+    }
+
+    private static String boxImageRemoteName(String boxAsset) {
+        return "boximg-" + DataStore.sha1Hex(boxAsset.trim().toLowerCase(Locale.ROOT).getBytes(StandardCharsets.UTF_8)) + ".tsimg";
+    }
+
+    private static void uploadLocalBoxPhotos(DataStore store, String url, String u, String p, String envPwd) {
+        List<String[]> toUpload = new ArrayList<>();
+        synchronized (store) {
+            SQLiteDatabase db = store.rawDbForSyncLocked();
+            Map<String, String> uploadedSha = new HashMap<>();
+            try (Cursor c = db.rawQuery("SELECT key,value FROM meta WHERE key LIKE 'uploadedBoxImg:%'", null)) {
+                while (c.moveToNext()) uploadedSha.put(c.getString(0), c.getString(1));
+            } catch (RuntimeException ignored) {}
+            try (Cursor c = db.rawQuery("SELECT boxAsset,sha1,jpeg_b64 FROM box_photos WHERE sha1<>'' AND jpeg_b64<>''", null)) {
+                while (c.moveToNext()) {
+                    String box = c.getString(0);
+                    String sha = c.getString(1);
+                    String metaKey = "uploadedBoxImg:" + box.trim().toLowerCase(Locale.ROOT);
+                    if (!sha.equals(uploadedSha.get(metaKey))) {
+                        toUpload.add(new String[]{box, sha, c.getString(2), metaKey});
+                    }
+                }
+            } catch (RuntimeException ignored) {}
+        }
+        Map<String, String> hdrs = new LinkedHashMap<>();
+        hdrs.put("Content-Type", "application/json; charset=utf-8");
+        for (String[] item : toUpload) {
+            try {
+                JSONObject payload = new JSONObject()
+                        .put("boxAsset", item[0])
+                        .put("sha1", item[1])
+                        .put("jpegB64", item[2]);
+                byte[] enc = NoteBackup.encryptEnvelope(payload.toString().getBytes(StandardCharsets.UTF_8), envPwd)
+                        .getBytes(StandardCharsets.UTF_8);
+                HttpResponse resp = request("PUT", url + boxImageRemoteName(item[0]), u, p, hdrs, enc);
+                if (resp.status >= 200 && resp.status < 300) {
+                    synchronized (store) {
+                        SQLiteDatabase db = store.rawDbForSyncLocked();
+                        try (SQLiteStatement st = db.compileStatement("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)")) {
+                            st.bindString(1, item[3]);
+                            st.bindString(2, item[1]);
+                            st.executeInsert();
+                        }
+                    }
+                }
+            } catch (Exception ignored) {}
+        }
+    }
+
+    private static boolean downloadAndSavePeerBoxPhoto(DataStore store, String url, String u, String p,
+                                                       String envPwd, JSONObject pi) {
+        String box = pi.optString("boxAsset", "").trim();
+        String expectedSha = pi.optString("sha1", "").trim();
+        long rTs = pi.optLong("updatedAt", 0L);
+        String author = trimMax(pi.optString("author", ""), 24);
+        if (box.isEmpty() || expectedSha.isEmpty()) return false;
+        try {
+            HttpResponse get = request("GET", url + boxImageRemoteName(box), u, p, Collections.emptyMap(), null);
+            if (get.status < 200 || get.status >= 300 || get.body.length == 0) return false;
+            JSONObject env = new JSONObject(new String(get.body, StandardCharsets.UTF_8).trim());
+            byte[] dec = NoteBackup.decryptEnvelope(env, envPwd);
+            JSONObject obj = new JSONObject(new String(dec, StandardCharsets.UTF_8));
+            String b64 = obj.optString("jpegB64", "");
+            if (b64.isEmpty()) return false;
+            byte[] bytes = Base64.getDecoder().decode(b64);
+            String actualSha = DataStore.sha1Hex(bytes);
+            if (!expectedSha.equals(actualSha)) return false;
+            synchronized (store) {
+                SQLiteDatabase db = store.rawDbForSyncLocked();
+                try (SQLiteStatement st = db.compileStatement(
+                        "INSERT OR REPLACE INTO box_photos(boxAsset,sha1,jpeg_b64,updatedAt,author) VALUES(?,?,?,?,?)")) {
+                    st.bindString(1, box);
+                    st.bindString(2, actualSha);
+                    st.bindString(3, b64);
+                    st.bindLong(4, rTs);
+                    st.bindString(5, author);
+                    st.executeInsert();
+                }
+                try (SQLiteStatement mst = db.compileStatement("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)")) {
+                    mst.bindString(1, "uploadedBoxImg:" + box.toLowerCase(Locale.ROOT));
+                    mst.bindString(2, actualSha);
+                    mst.executeInsert();
+                }
+            }
+            return true;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private static int mergeRemoteFieldOverrides(SQLiteDatabase db, String datasetId, JSONArray ovs) throws JSONException {
+        List<String> headerLabels = new ArrayList<>();
+        try (Cursor hc = db.rawQuery("SELECT headers FROM datasets WHERE id=?", new String[]{datasetId})) {
+            if (!hc.moveToFirst()) return 0;
+            JSONArray hArr = new JSONArray(hc.getString(0));
+            for (int i = 0; i < hArr.length(); i++) headerLabels.add(hArr.optString(i, ""));
+        }
+        int accCol = CsvParser.findColumn(headerLabels, "account", "custno", "户号", "用户编号", "客户编号", "客户号", "用户号", "电力户号");
+        int nameCol = CsvParser.findColumn(headerLabels, "户名", "custname", "用户名称", "客户名称", "用户名", "客户姓名", "用户姓名");
+        int assetCol = CsvParser.findColumn(headerLabels, "asset", "资产号", "资产编号", "电表资产号", "表计资产号", "电能表资产号", "assetno", "assetnumber", "资产编码");
+        int areaCol = CsvParser.findColumn(headerLabels, "台区", "台区名称", "tgname", "台区名", "供电台区");
+        int stdCol = CsvParser.findStandardAreaColumn(headerLabels);
+        int addrCol = CsvParser.findAddressColumn(headerLabels);
+        int areaCodeCol = CsvParser.findAreaCodeColumn(headerLabels);
+        int boxCol = CsvParser.findBoxAssetColumn(headerLabels);
+        int rowCol = CsvParser.findBoxRowColumn(headerLabels);
+        int colCol = CsvParser.findBoxColumnColumn(headerLabels);
+        int phoneCol = -1;
+        for (int i = 0; i < headerLabels.size(); i++) {
+            String low = headerLabels.get(i).toLowerCase(Locale.ROOT);
+            if (low.contains("手机") || low.contains("电话") || low.contains("联系")
+                    || low.contains("phone") || low.contains("mobile") || low.contains("tel")) {
+                phoneCol = i;
+                break;
+            }
+        }
+
+        int applied = 0;
+        for (int i = 0; i < ovs.length(); i++) {
+            JSONObject ov = ovs.optJSONObject(i);
+            if (ov == null) continue;
+            String aAcc = ov.optString("anchorAcc", "").trim();
+            String aAss = ov.optString("anchorAss", "").trim();
+            String key = ov.optString("colKey", "").trim();
+            String newVal = ov.optString("newValue", "");
+            String origVal = ov.optString("origValue", "");
+            boolean reverted = ov.optBoolean("reverted", false);
+            long rTs = ov.optLong("updatedAt", 0L);
+            String author = trimMax(ov.optString("author", ""), 24);
+            if (key.isEmpty() || rTs <= 0L) continue;
+
+            Long recId = findAnchoredRecordId(db, datasetId, aAcc, aAss);
+            if (recId == null) continue;
+
+            long localTs = 0L;
+            try (Cursor lc = db.rawQuery(
+                    "SELECT updatedAt FROM field_overrides WHERE dataset_id=? AND record_id=? AND col_key=?",
+                    new String[]{datasetId, String.valueOf(recId), key})) {
+                if (lc.moveToFirst()) localTs = lc.getLong(0);
+            }
+            if (localTs >= rTs) continue;
+
+            String acc, nm, ass, ar, ph, bx, br, bc, ac, sa, ad, rawStr;
+            try (Cursor rc = db.rawQuery(
+                    "SELECT account,name,asset,area,phone,boxAsset,boxRow,boxColumn,areaCode,standardArea,address,raw "
+                            + "FROM records WHERE dataset_id=? AND id=?",
+                    new String[]{datasetId, String.valueOf(recId)})) {
+                if (!rc.moveToFirst()) continue;
+                acc = rc.getString(0); nm = rc.getString(1); ass = rc.getString(2); ar = rc.getString(3);
+                ph = rc.getString(4); bx = rc.getString(5); br = rc.getString(6); bc = rc.getString(7);
+                ac = rc.getString(8); sa = rc.getString(9); ad = rc.getString(10); rawStr = rc.getString(11);
+            }
+            try (SQLiteStatement anc = db.compileStatement(
+                    "INSERT OR IGNORE INTO record_anchors(dataset_id,record_id,orig_account,orig_asset) VALUES(?,?,?,?)")) {
+                anc.bindString(1, datasetId);
+                anc.bindLong(2, recId);
+                anc.bindString(3, aAcc.isEmpty() ? acc : aAcc);
+                anc.bindString(4, aAss.isEmpty() ? ass : aAss);
+                anc.executeInsert();
+            }
+
+            JSONArray rawArr = new JSONArray(rawStr);
+            String valToSet = reverted ? origVal : newVal;
+            int targetRawCol = -1;
+            if (key.startsWith("raw:")) {
+                try { targetRawCol = Integer.parseInt(key.substring(4)); } catch (NumberFormatException ignored) {}
+                if (targetRawCol < 0 || targetRawCol >= headerLabels.size()) continue;
+                while (rawArr.length() <= targetRawCol) rawArr.put("");
+                rawArr.put(targetRawCol, valToSet);
+                if (targetRawCol == accCol) acc = CsvParser.normalizeIdentifier(valToSet);
+                if (targetRawCol == nameCol) nm = valToSet;
+                if (targetRawCol == assetCol) ass = CsvParser.normalizeIdentifier(valToSet);
+                if (targetRawCol == areaCol) ar = valToSet;
+                if (targetRawCol == stdCol) { sa = valToSet; if (areaCol < 0) ar = valToSet; }
+                if (targetRawCol == addrCol) ad = valToSet;
+                if (targetRawCol == areaCodeCol) ac = CsvParser.normalizeIdentifier(valToSet);
+                if (targetRawCol == boxCol) bx = CsvParser.normalizeIdentifier(valToSet);
+                if (targetRawCol == rowCol) br = valToSet;
+                if (targetRawCol == colCol) bc = valToSet;
+                if (targetRawCol == phoneCol) {
+                    List<String> extracted = PhoneNumbers.extractAll(valToSet);
+                    ph = extracted.isEmpty() ? valToSet.replaceAll("[^0-9+]", "") : extracted.get(0);
+                }
+            } else {
+                switch (key) {
+                    case "account": acc = CsvParser.normalizeIdentifier(valToSet); targetRawCol = accCol; break;
+                    case "name": nm = valToSet; targetRawCol = nameCol; break;
+                    case "asset": ass = CsvParser.normalizeIdentifier(valToSet); targetRawCol = assetCol; break;
+                    case "area":
+                        ar = valToSet; targetRawCol = areaCol >= 0 ? areaCol : stdCol;
+                        if (areaCol < 0 && stdCol >= 0) sa = valToSet;
+                        break;
+                    case "phone":
+                        List<String> extracted = PhoneNumbers.extractAll(valToSet);
+                        ph = extracted.isEmpty() ? valToSet.replaceAll("[^0-9+]", "") : extracted.get(0);
+                        targetRawCol = phoneCol;
+                        break;
+                    case "boxAsset": bx = CsvParser.normalizeIdentifier(valToSet); targetRawCol = boxCol; break;
+                    case "boxRow": br = valToSet; targetRawCol = rowCol; break;
+                    case "boxColumn": bc = valToSet; targetRawCol = colCol; break;
+                    case "address": ad = valToSet; targetRawCol = addrCol; break;
+                    default: continue;
+                }
+                if (targetRawCol >= 0 && targetRawCol < headerLabels.size()) {
+                    while (rawArr.length() <= targetRawCol) rawArr.put("");
+                    rawArr.put(targetRawCol, valToSet);
+                }
+            }
+
+            String namePy = PinyinHelper.initials(nm);
+            String areaForPy = !ar.trim().isEmpty() ? ar.trim() : sa.trim();
+            String areaPy = PinyinHelper.initials(areaForPy);
+            String tail5 = ass.trim().length() >= 5
+                    ? ass.trim().substring(ass.trim().length() - 5).toLowerCase(Locale.ROOT)
+                    : ass.trim().toLowerCase(Locale.ROOT);
+
+            try (SQLiteStatement up = db.compileStatement(
+                    "UPDATE records SET account=?,name=?,asset=?,area=?,phone=?,boxAsset=?,boxRow=?,boxColumn=?,"
+                            + "areaCode=?,standardArea=?,address=?,namePinyin=?,areaPinyin=?,assetTail5=?,raw=? "
+                            + "WHERE dataset_id=? AND id=?")) {
+                up.bindString(1, acc); up.bindString(2, nm); up.bindString(3, ass); up.bindString(4, ar);
+                up.bindString(5, ph); up.bindString(6, bx); up.bindString(7, br); up.bindString(8, bc);
+                up.bindString(9, ac); up.bindString(10, sa); up.bindString(11, ad);
+                up.bindString(12, namePy); up.bindString(13, areaPy); up.bindString(14, tail5);
+                up.bindString(15, rawArr.toString());
+                up.bindString(16, datasetId); up.bindLong(17, recId);
+                up.executeUpdateDelete();
+            }
+            try (SQLiteStatement ovSt = db.compileStatement(
+                    "INSERT OR REPLACE INTO field_overrides(dataset_id,record_id,anchor_acc,anchor_ass,col_key,col_index,orig_value,new_value,reverted,updatedAt,author) "
+                            + "VALUES(?,?,?,?,?,?,?,?,?,?,?)")) {
+                ovSt.bindString(1, datasetId);
+                ovSt.bindLong(2, recId);
+                ovSt.bindString(3, aAcc);
+                ovSt.bindString(4, aAss);
+                ovSt.bindString(5, key);
+                ovSt.bindLong(6, targetRawCol);
+                ovSt.bindString(7, origVal);
+                ovSt.bindString(8, valToSet);
+                ovSt.bindLong(9, reverted ? 1 : 0);
+                ovSt.bindLong(10, rTs);
+                ovSt.bindString(11, author);
+                ovSt.executeInsert();
+            }
+            applied++;
+        }
+        return applied;
+    }
+
+    private static Long findAnchoredRecordId(SQLiteDatabase db, String datasetId, String aAcc, String aAss) {
+        if (!aAcc.isEmpty() && !aAss.isEmpty()) {
+            try (Cursor c = db.rawQuery(
+                    "SELECT record_id FROM record_anchors WHERE dataset_id=? AND orig_account=? COLLATE NOCASE AND orig_asset=? COLLATE NOCASE LIMIT 1",
+                    new String[]{datasetId, aAcc, aAss})) {
+                if (c.moveToFirst()) return c.getLong(0);
+            }
+        }
+        if (!aAss.isEmpty()) {
+            try (Cursor c = db.rawQuery(
+                    "SELECT record_id FROM record_anchors WHERE dataset_id=? AND orig_asset=? COLLATE NOCASE LIMIT 1",
+                    new String[]{datasetId, aAss})) {
+                if (c.moveToFirst()) return c.getLong(0);
+            }
+        }
+        if (!aAcc.isEmpty()) {
+            try (Cursor c = db.rawQuery(
+                    "SELECT record_id FROM record_anchors WHERE dataset_id=? AND orig_account=? COLLATE NOCASE LIMIT 1",
+                    new String[]{datasetId, aAcc})) {
+                if (c.moveToFirst()) return c.getLong(0);
+            }
+        }
+        return resolveTargetRecordIdIndexed(db, datasetId, aAcc, aAss);
     }
 
     static final class HttpResponse {

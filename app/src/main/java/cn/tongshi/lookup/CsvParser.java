@@ -547,7 +547,7 @@ public final class CsvParser {
     }
 
     static int findBoxAssetColumn(List<String> headers) {
-        return findColumn(headers, mergeAliases("boxAsset", "表箱资产号", "表箱资产编号", "表箱编号", "表箱号", "boxasset", "boxassetno", "boxassetnumber", "meterboxassetno"));
+        return findColumn(headers, mergeAliases("boxAsset", "表箱资产号", "电表箱资产号", "表箱资产编号", "电表箱资产编号", "表箱编号", "电表箱编号", "表箱号", "boxasset", "boxassetno", "boxassetnumber", "meterboxassetno"));
     }
 
     static int findBoxRowColumn(List<String> headers) {
