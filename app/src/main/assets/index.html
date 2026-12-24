@@ -5,6 +5,8 @@
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,maximum-scale=2">
   <meta name="theme-color" content="#f6f8f5">
   <title>电能表速查</title>
+  <link rel="stylesheet" href="shared/tokens.css">
+  <link rel="stylesheet" href="shared/ui.css">
   <link rel="stylesheet" href="app.css">
 </head>
 <body>
@@ -27,6 +29,7 @@
   <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21v-2a8 8 0 0 1 16 0v2"/></symbol>
   <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
   <symbol id="i-heart" viewBox="0 0 24 24"><path d="M20.8 4.6a5.4 5.4 0 0 0-7.6 0L12 5.8l-1.2-1.2a5.4 5.4 0 0 0-7.6 7.6L12 21l8.8-8.8a5.4 5.4 0 0 0 0-7.6Z"/></symbol>
+  <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="7" height="7" rx="1.8"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.8"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.8"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.8"/></symbol>
   <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/></symbol>
   <symbol id="i-phone" viewBox="0 0 24 24"><path d="M5.5 3h3l1.7 4.6-2.1 1.7a14 14 0 0 0 6.6 6.6l1.7-2.1 4.6 1.7v3a2.5 2.5 0 0 1-2.7 2.5A18 18 0 0 1 3 5.7 2.5 2.5 0 0 1 5.5 3Z"/></symbol>
   <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5a8.5 8.5 0 1 0 11 11Z"/></symbol>
@@ -35,7 +38,7 @@
   <symbol id="i-up" viewBox="0 0 24 24"><path d="m12 19V5m-6 6 6-6 6 6"/></symbol>
   <symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></symbol>
 </svg>
-<div id="app">
+<div id="app" class="ts-v4-compact">
   <div id="topbar-wrap" class="chrome-collapse"><header class="topbar chrome-collapse-inner"><div class="brand"><div class="brand-mark"><svg aria-hidden="true"><use href="#i-scan"/></svg></div><div><h1>电能表速查</h1><p>让每次查找，都更简单</p></div></div><div class="topbar-right"><div class="status"><span class="status-dot"></span>离线可用</div></div></header></div>
   <div id="compact-bar" class="compact-bar hidden" role="region" aria-label="快速搜索栏" aria-hidden="true">
     <div class="compact-bar-inner">
@@ -89,7 +92,7 @@
       <section class="import-card"><div class="import-title"><svg aria-hidden="true"><use href="#i-upload"/></svg>添加数据库</div><p class="import-description">支持直接选择 Excel（.xlsx）或 CSV 文件（多工作表 Excel 可选导入哪一页），也支持微信/QQ 用其他应用直接打开导入。每次导入都会新增并切换到一份数据库，旧库和各自记录保留。<span class="import-columns">可新增“手机号码”列，也支持同栏填写多个斜杠或换行分隔号码，导入后均可直接拨号。</span><span class="import-columns">还可增加“表箱资产号”列，同箱电表扫码即可查看整箱宫格；没有此列也能正常使用。</span></p><div id="import-feedback" class="error-note hidden" role="status"></div><button id="import-button" class="import-button"><svg aria-hidden="true"><use href="#i-upload"/></svg>导入 CSV / Excel 文件</button></section>
       <section class="diag-card" id="team-bundle-card" aria-label="班组扫码一键导入">
         <div class="diag-head"><h3>班组扫码一键导入（配置 + 加密台账）</h3><span class="diag-sub">仅限同事线下当面分享</span></div>
-        <p class="box-loc-note" style="margin:0 0 8px">扫码自动配置坚果云、高德 Key、软件设置并解密导入数据库；二维码不含密码，需验证同事当面告知的分享密码。</p>
+        <p class="box-loc-note" style="margin:0 0 8px">扫码自动配置坚果云、高德 Key、软件设置与可选小工具/OCR配置，并解密导入数据库；二维码不含分享密码。</p>
         <div class="setting-inline-actions">
           <button id="data-scan-bundle-btn" type="button" class="setting-action-btn">扫码导入配置与数据库</button>
           <button id="data-pack-bundle-btn" type="button" class="setting-action-btn">打包上传班组分享包</button>
@@ -116,11 +119,17 @@
         <div class="diag-head"><h3>台账体检与台区分布</h3><span id="diag-status" class="diag-sub">实时统计</span></div>
         <div id="diag-body"><div class="database-loading">正在分析当前数据库…</div></div>
       </section>
+      <div id="v4-core-stats" class="ts-arch-card"><strong>v4.0 内核状态</strong> · 正在读取相机镜头、磁盘媒体与配置架构…</div>
     </div>
   </main>
-  <main id="view-sponsor" class="view hidden" aria-label="赞赏作者">
-    <div class="page-heading sponsor-heading"><div><h2>赞赏作者</h2><p>感谢每一个愿意支持的小伙伴</p></div></div>
+  <main id="view-sponsor" class="view hidden" aria-label="小工具">
+    <div class="page-heading sponsor-heading"><div><h2>小工具</h2><p>现场作业工具集 · 向下滑动可支持作者</p></div></div>
     <div class="page-scroll" id="sponsor-scroll">
+      <section class="toolbox-section" aria-label="现场小工具">
+        <div class="toolbox-head"><h3>常用工具</h3><span id="toolbox-count" class="toolbox-count">1 个可用</span></div>
+        <div id="toolbox-grid" class="toolbox-grid"></div>
+      </section>
+      <div class="toolbox-divider"><span>支持作者 · 自愿赞赏</span></div>
       <section class="sponsor-intro"><div class="sponsor-eyebrow">一点心意 · 一份鼓励</div><h3>让好用，<span>继续下去。</span></h3><p>从扫码到查找，每一个小功能都需要反复调试。<strong>开发不易，Token 太贵。</strong>如果它帮到了你，欢迎随心赞赏，支持后续改进。</p></section>
       <div class="sponsor-picker" role="group" aria-label="选择赞赏方式"><button class="sponsor-choice active" data-provider="wechat" aria-pressed="true"><span class="provider-dot"></span>微信</button><button class="sponsor-choice" data-provider="alipay" aria-pressed="false"><span class="provider-dot alipay"></span>支付宝</button></div>
       <section class="sponsor-qr-card"><h3 id="sponsor-provider-title">微信收款码</h3><img id="sponsor-qr" class="sponsor-qr" src="https://tongshi.local/sponsor-wechat.jpg" alt="开发者微信收款码，长按保存图片" draggable="false" role="button" tabindex="0" aria-label="查看微信收款码大图，长按可保存到相册"><p class="qr-hint">点图片可放大 · 长按可保存到相册</p><button id="save-sponsor" class="save-qr"><svg aria-hidden="true"><use href="#i-download"/></svg>保存收款码</button></section>
@@ -130,6 +139,12 @@
   <main id="view-settings" class="view hidden" aria-label="设置">
     <div class="page-heading"><div><h2>设置</h2><p class="data-subtitle">显示字号、户外扫码反馈与外勤偏好</p></div></div>
     <div class="page-scroll" id="settings-scroll">
+      <div class="ts-cmdk-bar" role="search">
+        <svg aria-hidden="true"><use href="#i-search"/></svg>
+        <input id="settings-cmdk-input" type="search" placeholder="快速搜索设置：字号 / 语音 / 坚果云 / 长焦 / 权限…" autocomplete="off">
+        <button id="settings-cmdk-clear" type="button" class="ts-cmdk-clear hidden" aria-label="清空设置搜索">×</button>
+      </div>
+      <div id="settings-cmdk-empty" class="ts-cmdk-empty hidden">未找到匹配的设置项，换个关键词试试</div>
       <section class="settings-group" id="perm-check-card" aria-label="权限状态一键体检">
         <h3>权限状态一键体检（配机必检）</h3>
         <p class="setting-sub">首次安装自动索取全部权限；给老同事配机时在下方确认三项全绿即可，户外使用不再弹系统权限框。</p>
@@ -311,10 +326,10 @@
         <div class="setting-row"><span><strong>重新查看新手引导</strong><small>3 屏快速了解模板导入、扫码导航与隐私安全</small></span><button id="open-onboarding" type="button" class="setting-action-btn">查看引导</button></div>
       </section>
       <div class="privacy"><svg aria-hidden="true"><use href="#i-shield"/></svg><div><strong>台账留在手机里</strong><br>台账、查询、扫码、拍照与坐标全程保存在本机，绝不上传任何用户个人信息；联网权限仅用于检查新版本与接收远程公告（可在上方关闭）。</div></div>
-      <button id="open-licenses" class="license-button">开源许可</button><div class="app-version">电能表速查 · 3.5.0</div>
+      <button id="open-licenses" class="license-button">开源许可</button><div class="app-version">电能表速查 · 4.0.0</div>
     </div>
   </main>
-  <nav class="bottom-nav" aria-label="主导航"><button class="nav-button active" data-tab="query" aria-current="page"><svg aria-hidden="true"><use href="#i-search"/></svg><span>查询</span></button><button class="nav-button" data-tab="history"><svg aria-hidden="true"><use href="#i-clock"/></svg><span>最近</span></button><button class="nav-button" data-tab="data"><svg aria-hidden="true"><use href="#i-db"/></svg><span>数据</span></button><button class="nav-button" data-tab="sponsor"><svg aria-hidden="true"><use href="#i-heart"/></svg><span>赞赏</span></button><button class="nav-button" data-tab="settings"><svg aria-hidden="true"><use href="#i-settings"/></svg><span>设置</span></button></nav>
+  <nav class="bottom-nav" aria-label="主导航"><button class="nav-button active" data-tab="query" aria-current="page"><svg aria-hidden="true"><use href="#i-search"/></svg><span>查询</span></button><button class="nav-button" data-tab="history"><svg aria-hidden="true"><use href="#i-clock"/></svg><span>最近</span></button><button class="nav-button" data-tab="data"><svg aria-hidden="true"><use href="#i-db"/></svg><span>数据</span></button><button class="nav-button" data-tab="sponsor"><svg aria-hidden="true"><use href="#i-grid"/></svg><span>小工具</span></button><button class="nav-button" data-tab="settings"><svg aria-hidden="true"><use href="#i-settings"/></svg><span>设置</span></button></nav>
   <section id="detail" class="detail-overlay hidden" aria-label="用户详情"><header class="detail-top"><button id="detail-back" class="icon-button" aria-label="返回查询"><svg><use href="#i-back"/></svg></button><strong>用户详情</strong><div class="detail-top-actions"><button id="detail-edit-toggle" class="detail-edit-toggle" type="button" aria-pressed="false">✏️ 修改</button><button id="detail-fav-btn" class="icon-button fav-btn" type="button" aria-label="收藏此户" aria-pressed="false">☆</button></div></header><div id="detail-content" class="detail-scroll"></div><div class="detail-bottom detail-bottom-3"><button id="copy-brief" class="copy-brief" aria-label="复制用户简要信息" disabled><svg aria-hidden="true"><use href="#i-copy"/></svg>简要</button><button id="copy-verify-summary" class="copy-brief copy-verify" aria-label="复制现场核查摘要" disabled><svg aria-hidden="true"><use href="#i-copy"/></svg>核查摘要</button><button id="copy-all" class="copy-all" aria-label="复制用户全部信息" disabled><svg aria-hidden="true"><use href="#i-copy"/></svg>全部</button></div></section>
   <div id="advanced-modal" class="advanced-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="advanced-title">
     <form id="advanced-form" class="advanced-sheet">
@@ -541,6 +556,11 @@
   </div>
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 </div>
+<script src="shared/toast.js"></script>
+<script src="shared/modal-stack.js"></script>
+<script src="shared/number-flow.js"></script>
+<script src="shared/bridge.js"></script>
+<script src="shared/theme-sync.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

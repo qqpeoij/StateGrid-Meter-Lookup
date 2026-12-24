@@ -41,6 +41,10 @@ public final class LocalFileProvider extends ContentProvider {
         if ("updates".equals(cat)) base = new File(ctx.getCacheDir(), "updates");
         else if ("photos".equals(cat)) base = new File(ctx.getFilesDir(), "photos");
         else if ("crash-logs".equals(cat)) base = new File(ctx.getFilesDir(), "crash-logs");
+        else if ("mc-crops".equals(cat)) base = new File(ctx.getFilesDir(), "mc-crops");
+        else if ("mc-photos".equals(cat)) base = new File(ctx.getFilesDir(), "mc-photos");
+        else if ("mc-exports".equals(cat)) base = new File(ctx.getCacheDir(), "mc-exports");
+        else if ("mc-tmp".equals(cat)) base = new File(ctx.getCacheDir(), "mc-tmp");
         else throw new FileNotFoundException("Unknown category");
         try {
             File target = new File(base, name).getCanonicalFile();

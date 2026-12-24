@@ -151,6 +151,7 @@ public final class DataStore {
             upgradeNotesStatus();
             upgradeV320Columns();
             upgradeAssetTailIndex();
+            cn.tongshi.lookup.core.db.SchemaMigrations.runPostOpenMigrations(context, db);
             db.setVersion(4);
             db.setTransactionSuccessful();
         } finally { db.endTransaction(); }
@@ -2796,6 +2797,141 @@ public final class DataStore {
         return out.put("totalAreas", list.size()).put("items", items);
     }
 
+    /**
+     * Read-only snapshot export of one district/area for the integrated MeterCheck module.
+     * Automatically maps meter phase (单相/三相/DD/DT) and PV flags (光伏/分布式) from headers + raw columns.
+     */
+    public synchronized JSONArray exportAreaRowsForMeterCheck(String databaseId, String areaName) throws JSONException {
+        requireReady();
+        String target = (databaseId == null || databaseId.isEmpty()) ? activeId : databaseId;
+        JSONArray out = new JSONArray();
+        if (target.isEmpty() || areaName == null || areaName.trim().isEmpty()) return out;
+        String wanted = areaName.trim();
+
+        JSONArray headers = new JSONArray();
+        try (Cursor hc = db.rawQuery("SELECT headers FROM datasets WHERE id=?", new String[]{target})) {
+            if (hc.moveToFirst()) headers = new JSONArray(hc.getString(0));
+        }
+        int phaseCol = -1, modelCol = -1, pvCol = -1, typeCol = -1, voltCol = -1;
+        for (int i = 0; i < headers.length(); i++) {
+            String h = headers.optString(i, "").replaceAll("\\s+", "");
+            if (phaseCol < 0 && (h.contains("相别") || h.contains("相数") || h.contains("单三相") || h.contains("接线"))) phaseCol = i;
+            if (typeCol < 0 && (h.contains("表型") || h.contains("表类型") || h.contains("计量方式") || h.contains("用电类别") || h.contains("用户类型"))) typeCol = i;
+            if (modelCol < 0 && (h.contains("型号") || h.contains("表型号"))) modelCol = i;
+            if (voltCol < 0 && (h.contains("电压") || h.contains("供电电压"))) voltCol = i;
+            if (pvCol < 0 && (h.contains("光伏") || h.contains("分布式") || h.contains("并网") || h.contains("发电") || h.contains("双向"))) pvCol = i;
+        }
+
+        try (Cursor c = db.rawQuery(
+                "SELECT asset,account,name,address,boxAsset,"
+                        + "CASE WHEN TRIM(area)<>'' THEN TRIM(area) ELSE TRIM(standardArea) END,raw "
+                        + "FROM records WHERE dataset_id=? ORDER BY boxAsset,boxRow,boxColumn,id",
+                new String[]{target})) {
+            while (c.moveToNext()) {
+                String a = c.getString(5);
+                if (a == null || a.isEmpty()) a = "未填台区";
+                if (!wanted.equals(a)) continue;
+                String asset = c.getString(0) == null ? "" : c.getString(0).trim();
+                if (asset.isEmpty()) continue;
+                String account = c.getString(1) == null ? "" : c.getString(1).trim();
+                String name = c.getString(2) == null ? "" : c.getString(2).trim();
+                String addr = c.getString(3) == null ? "" : c.getString(3).trim();
+                String box = cn.tongshi.lookup.core.repo.BoxAssetSanitizer.cleanBoxAsset(c.getString(4));
+                String rawJson = c.getString(6) == null ? "[]" : c.getString(6);
+
+                String phaseVal = "", modelVal = "", typeVal = "", pvVal = "", voltVal = "";
+                try {
+                    JSONArray raw = new JSONArray(rawJson);
+                    if (phaseCol >= 0) phaseVal = raw.optString(phaseCol, "");
+                    if (modelCol >= 0) modelVal = raw.optString(modelCol, "");
+                    if (typeCol >= 0) typeVal = raw.optString(typeCol, "");
+                    if (voltCol >= 0) voltVal = raw.optString(voltCol, "");
+                    if (pvCol >= 0) pvVal = raw.optString(pvCol, "");
+                } catch (Exception ignored) {}
+
+                String phase = cn.tongshi.lookup.core.repo.BoxAssetSanitizer.resolveMeterPhase(
+                        phaseVal, typeVal, modelVal, voltVal);
+                boolean isPv = cn.tongshi.lookup.metercheck.AssetNoRules.parseIsPv(
+                        pvVal, pvCol >= 0, typeVal, addr, name, phaseVal);
+
+                out.put(new JSONObject()
+                        .put("assetNo", asset)
+                        .put("accountNo", account)
+                        .put("customerName", name)
+                        .put("address", addr)
+                        .put("boxAssetNo", box)
+                        .put("districtName", a)
+                        .put("meterPhase", phase)
+                        .put("isPv", isPv)
+                        .put("validLength", asset.length() == 22 && cn.tongshi.lookup.metercheck.AssetNoRules.isAsciiDigits(asset))
+                        .put("needsReview", !(asset.length() == 22 && cn.tongshi.lookup.metercheck.AssetNoRules.isAsciiDigits(asset)))
+                        .put("lowConfIndices", "")
+                        .put("warning", "")
+                        .put("extraJson", buildExtraJson(headers, rawJson, asset)));
+            }
+        }
+        return out;
+    }
+
+    private static String buildExtraJson(JSONArray headers, String rawJson, String asset) {
+        try {
+            JSONArray raw = new JSONArray(rawJson);
+            JSONObject obj = new JSONObject();
+            for (int i = 0; i < headers.length(); i++) {
+                String h = headers.optString(i, "").trim();
+                String v = raw.optString(i, "").trim();
+                if (h.isEmpty() || v.isEmpty() || v.equals(asset)) continue;
+                obj.put(h, v);
+            }
+            return obj.toString();
+        } catch (Exception e) {
+            return "{}";
+        }
+    }
+
+    /** Resolves a meter's boxAsset in the active lookup DB so MeterCheck GPS writes to the exact shared box key. */
+    public synchronized String findBoxAssetByMeterAsset(String assetNo) {
+        if (!ready || activeId.isEmpty() || assetNo == null || assetNo.trim().isEmpty()) return "";
+        try (Cursor c = db.rawQuery(
+                "SELECT TRIM(boxAsset) FROM records WHERE dataset_id=? AND asset=? COLLATE NOCASE LIMIT 1",
+                new String[]{activeId, assetNo.trim()})) {
+            if (c.moveToFirst() && c.getString(0) != null) return c.getString(0).trim();
+        } catch (Exception ignored) {}
+        return "";
+    }
+
+    /** Finds a record id in the active lookup DB by meter asset number (or account number fallback). */
+    public synchronized JSONObject findRecordForJump(String assetNo, String accountNo) {
+        if (!ready || activeId.isEmpty()) return null;
+        String asset = assetNo == null ? "" : assetNo.trim();
+        String acc = accountNo == null ? "" : accountNo.trim();
+        try {
+            if (!asset.isEmpty()) {
+                try (Cursor c = db.rawQuery(
+                        "SELECT id,asset,account,name,boxAsset FROM records WHERE dataset_id=? AND asset=? COLLATE NOCASE LIMIT 1",
+                        new String[]{activeId, asset})) {
+                    if (c.moveToFirst()) {
+                        return new JSONObject().put("id", c.getLong(0)).put("asset", c.getString(1))
+                                .put("account", c.getString(2)).put("name", c.getString(3))
+                                .put("boxAsset", c.getString(4));
+                    }
+                }
+            }
+            if (!acc.isEmpty()) {
+                try (Cursor c = db.rawQuery(
+                        "SELECT id,asset,account,name,boxAsset FROM records WHERE dataset_id=? AND account=? COLLATE NOCASE LIMIT 1",
+                        new String[]{activeId, acc})) {
+                    if (c.moveToFirst()) {
+                        return new JSONObject().put("id", c.getLong(0)).put("asset", c.getString(1))
+                                .put("account", c.getString(2)).put("name", c.getString(3))
+                                .put("boxAsset", c.getString(4));
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
+        return null;
+    }
+
     // --- Streaming GZIP local snapshots & incremental merge import ---
     private static final int MAX_SNAPSHOTS = 3;
 
@@ -4259,7 +4395,12 @@ public final class DataStore {
         if (key.isEmpty()) throw new IllegalArgumentException("表箱标识不能为空");
         if (jpegBytes == null || jpegBytes.length == 0) throw new IllegalArgumentException("图片内容为空");
         String sha1 = sha1Hex(jpegBytes);
-        String b64 = java.util.Base64.getEncoder().encodeToString(jpegBytes);
+        String storedMarker;
+        try {
+            storedMarker = cn.tongshi.lookup.core.media.MediaStoreManager.saveBytes(context, sha1, jpegBytes);
+        } catch (IOException ioe) {
+            storedMarker = java.util.Base64.getEncoder().encodeToString(jpegBytes);
+        }
         String cleanAuthor = author == null ? "" : author.trim();
         if (cleanAuthor.length() > 24) cleanAuthor = cleanAuthor.substring(0, 24);
         long now = System.currentTimeMillis();
@@ -4267,7 +4408,7 @@ public final class DataStore {
                 "INSERT OR REPLACE INTO box_photos(boxAsset,sha1,jpeg_b64,updatedAt,author) VALUES(?,?,?,?,?)")) {
             st.bindString(1, key);
             st.bindString(2, sha1);
-            st.bindString(3, b64);
+            st.bindString(3, storedMarker);
             st.bindLong(4, now);
             st.bindString(5, cleanAuthor);
             st.executeInsert();
@@ -4317,11 +4458,7 @@ public final class DataStore {
                 "SELECT jpeg_b64 FROM box_photos WHERE boxAsset=? COLLATE NOCASE",
                 new String[]{boxKey.trim()})) {
             if (!c.moveToFirst()) return null;
-            String b64 = c.getString(0);
-            if (b64 == null || b64.isEmpty()) return null;
-            return java.util.Base64.getDecoder().decode(b64);
-        } catch (IllegalArgumentException ignored) {
-            return null;
+            return cn.tongshi.lookup.core.media.MediaStoreManager.readPayload(context, c.getString(0));
         }
     }
 

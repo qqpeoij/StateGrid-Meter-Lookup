@@ -20,6 +20,7 @@ import android.text.InputType;
 import android.view.*;
 import android.view.inputmethod.InputMethodManager;
 import android.webkit.*;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
@@ -41,6 +42,13 @@ public class MainActivity extends Activity {
     private static final int REQ_LOCATION=201, REQ_CAMERA_PHOTO=202, REQ_NEARBY_LOC=203, REQ_RECORD_AUDIO=204, REQ_ALL_PERMS=205, REQ_CAMERA_BOX_PHOTO=206;
     private static final String ACTION_QUICK_SCAN="cn.tongshi.lookup.ACTION_QUICK_SCAN";
     private static final String ACTION_QUICK_BATCH_SCAN="cn.tongshi.lookup.ACTION_QUICK_BATCH_SCAN";
+    public static final String EXTRA_OPEN_ASSET_NO="cn.tongshi.lookup.EXTRA_OPEN_ASSET_NO";
+    public static final String EXTRA_OPEN_ACCOUNT_NO="cn.tongshi.lookup.EXTRA_OPEN_ACCOUNT_NO";
+    private static volatile MainActivity activeInstance;
+    public static void triggerTeamSyncIfActive(){
+        MainActivity inst=activeInstance;
+        if(inst!=null&&!inst.destroyed)inst.runOnUiThread(()->inst.triggerBackgroundWebDavSync(true,true));
+    }
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private final ExecutorService searchExecutor=Executors.newSingleThreadExecutor();
     private final ExecutorService networkExecutor=Executors.newFixedThreadPool(2);
@@ -51,6 +59,8 @@ public class MainActivity extends Activity {
     private volatile boolean destroyed;
     private WebView web;
     private DataStore store;
+    private static volatile DataStore activeDataStore;
+    public static DataStore getActiveDataStore() { return activeDataStore; }
     private String seedError;
     private String pendingProvider;
     private final AtomicBoolean savingImage=new AtomicBoolean(false);
@@ -64,6 +74,9 @@ public class MainActivity extends Activity {
     private final AtomicBoolean webDavSyncing = new AtomicBoolean(false);
     private volatile long lastAutoSyncCheckAt;
     private AppOpenTracker openings=new AppOpenTracker(0);
+    private cn.tongshi.lookup.core.bridge.BridgeRouter coreBridge;
+    private String currentFontScale="normal";
+    private boolean currentHighContrast=false;
     private boolean pageFinished,homeRequested,dialReturnPending,updateCheckedThisRun,appLockedNow,lockDialogShowing;
     private long lastStoppedAt,openingSequence;
     private float rawSystemFontScale=1.0f;
@@ -85,6 +98,7 @@ public class MainActivity extends Activity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        activeInstance=this;
         CrashReporter.install(this);
         CsvParser.applyRemoteAliases(AppSettings.remoteHeaderAliases(this));
         if(state!=null){
@@ -117,6 +131,15 @@ public class MainActivity extends Activity {
         settings.setBlockNetworkLoads(true); settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         settings.setTextZoom(100); settings.setJavaScriptCanOpenWindowsAutomatically(false); settings.setSupportMultipleWindows(false);
         web.addJavascriptInterface(new Bridge(),"Android");
+        coreBridge=new cn.tongshi.lookup.core.bridge.BridgeRouter(this,web)
+                .register("system.info",params->new JSONObject()
+                        .put("version","4.0.0")
+                        .put("schemaVersion",cn.tongshi.lookup.core.db.SchemaMigrations.TARGET_SCHEMA_VERSION)
+                        .put("sdkInt",Build.VERSION.SDK_INT))
+                .register("media.stats",params->cn.tongshi.lookup.core.media.MediaStoreManager.getStorageStats(MainActivity.this))
+                .register("camera.lenses",params->cn.tongshi.lookup.core.camera.Camera2LensProbe.probeSummaryJson(MainActivity.this))
+                .register("settings.schema",params->cn.tongshi.lookup.core.config.SettingsRegistry.describeSchema(MainActivity.this));
+        web.addJavascriptInterface(coreBridge,"TSCoreBridge");
         web.setWebViewClient(new WebViewClient(){
             @Override public WebResourceResponse shouldInterceptRequest(WebView view,WebResourceRequest request){
                 String url=request.getUrl().toString();
@@ -209,6 +232,16 @@ public class MainActivity extends Activity {
                     }
                     return new WebResourceResponse("text/plain","UTF-8",404,"Not found",null,new ByteArrayInputStream(new byte[0]));
                 }
+                if(url.startsWith("https://tongshi.local/shared/")){
+                    String rel=url.substring("https://tongshi.local/shared/".length());
+                    int qIdx=rel.indexOf('?');if(qIdx>=0)rel=rel.substring(0,qIdx);
+                    if(!rel.contains("..")&&!rel.contains("\\")&&!rel.isEmpty()){
+                        String mime=rel.endsWith(".css")?"text/css":rel.endsWith(".js")?"application/javascript":"text/plain";
+                        try{return new WebResourceResponse(mime,"UTF-8",getAssets().open("shared/"+rel));}
+                        catch(IOException ignored){}
+                    }
+                    return new WebResourceResponse("text/plain","UTF-8",404,"Shared asset missing",null,new ByteArrayInputStream(new byte[0]));
+                }
                 String asset=PAGE.equals(url)?"index.html":
                     ("https://tongshi.local/app.css".equals(url)?"app.css":
                     ("https://tongshi.local/app.js".equals(url)?"app.js":
@@ -236,7 +269,7 @@ public class MainActivity extends Activity {
                 }
             }
         });
-        worker.execute(()->{try{store=new DataStore(getApplicationContext());store.ensureSeed();searchExecutor.execute(()->{try{if(!destroyed&&store!=null)store.warmSearchIndex();}catch(Throwable ignored){}});}catch(Exception|LinkageError e){seedError=message(e);}});
+        worker.execute(()->{try{store=new DataStore(getApplicationContext());store.ensureSeed();activeDataStore=store;searchExecutor.execute(()->{try{if(!destroyed&&store!=null)store.warmSearchIndex();}catch(Throwable ignored){}});}catch(Exception|LinkageError e){seedError=message(e);}});
         web.loadUrl(PAGE);
         if(AppLock.isEnabled(this)){appLockedNow=true;web.setVisibility(View.INVISIBLE);}
         maybeAutoCheckUpdate();
@@ -310,6 +343,26 @@ public class MainActivity extends Activity {
         String action=intent.getAction();
         if(ACTION_QUICK_SCAN.equals(action)){launchScanner(false,null);return;}
         if(ACTION_QUICK_BATCH_SCAN.equals(action)){launchScanner(true,null);return;}
+        String openAsset=intent.getStringExtra(EXTRA_OPEN_ASSET_NO);
+        String openAcc=intent.getStringExtra(EXTRA_OPEN_ACCOUNT_NO);
+        if((openAsset!=null&&!openAsset.trim().isEmpty())||(openAcc!=null&&!openAcc.trim().isEmpty())){
+            intent.removeExtra(EXTRA_OPEN_ASSET_NO);
+            intent.removeExtra(EXTRA_OPEN_ACCOUNT_NO);
+            final String fa=openAsset==null?"":openAsset.trim();
+            final String fac=openAcc==null?"":openAcc.trim();
+            worker.execute(()->{
+                try{
+                    if(store==null)store=new DataStore(getApplicationContext());
+                    store.ensureSeed();
+                    activeDataStore=store;
+                    JSONObject found=store.findRecordForJump(fa,fac);
+                    JSONObject payload=new JSONObject().put("assetNo",fa).put("accountNo",fac);
+                    if(found!=null)payload.put("record",found);
+                    send("openDetailByAsset","",payload,null);
+                }catch(Exception ignored){}
+            });
+            return;
+        }
         Uri parsed=null;
         if(Intent.ACTION_VIEW.equals(action))parsed=intent.getData();
         else if(Intent.ACTION_SEND.equals(action))parsed=intent.getParcelableExtra(Intent.EXTRA_STREAM);
@@ -951,6 +1004,27 @@ public class MainActivity extends Activity {
         }
         @JavascriptInterface public void listAreaStats(String databaseId,String query,String id){
             task("areaStats",id,()->store.listAreaStats(databaseId,query));
+        }
+        @JavascriptInterface public void syncUiAppearance(boolean dark,boolean highContrast,String fontScale){
+            runOnUiThread(()->{
+                currentDarkTheme=dark;
+                currentHighContrast=highContrast;
+                currentFontScale=(fontScale==null||fontScale.trim().isEmpty())?"normal":fontScale.trim();
+            });
+        }
+        @JavascriptInterface public void openMeterCheck(String areaName,String databaseId){
+            runOnUiThread(()->{
+                if(store!=null)activeDataStore=store;
+                Intent it=new Intent(MainActivity.this,cn.tongshi.lookup.metercheck.MeterCheckActivity.class);
+                it.putExtra("mc_theme",currentDarkTheme?"dark":"light");
+                it.putExtra("mc_contrast",currentHighContrast?"high":"normal");
+                it.putExtra("mc_font",currentFontScale);
+                if(areaName!=null&&!areaName.trim().isEmpty()){
+                    it.putExtra(cn.tongshi.lookup.metercheck.MeterCheckActivity.EXTRA_PULL_AREA_NAME,areaName.trim());
+                    it.putExtra(cn.tongshi.lookup.metercheck.MeterCheckActivity.EXTRA_PULL_DATABASE_ID,databaseId==null?"":databaseId);
+                }
+                startActivity(it);
+            });
         }
         @JavascriptInterface public void updateEvidencePhotoCaption(long photoId,String caption,String databaseId,String id){
             task("photoCaptionUpdated",id,()->store.updateRecordPhotoCaption(databaseId,photoId,caption));
@@ -1682,16 +1756,43 @@ public class MainActivity extends Activity {
         final EditText input=new EditText(this);
         input.setHint("请设置分享密码（至少 4 位，仅当面告知同事）");
         input.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        final CheckBox cbTool=new CheckBox(this);
+        cbTool.setText("一并打包小工具/核表设置（前缀、语音、拍照/GPS）");
+        cbTool.setChecked(true);
+        final boolean hasBaiduKeys=!cn.tongshi.lookup.metercheck.MeterCheckSettings.getBaiduApiKey(this).isEmpty()
+                &&!cn.tongshi.lookup.metercheck.MeterCheckSettings.getBaiduSecretKey(this).isEmpty();
+        final CheckBox cbCloudKeys=new CheckBox(this);
+        cbCloudKeys.setText(hasBaiduKeys
+                ?"一并分享百度云 OCR 密钥（多人共用个人免费额度）"
+                :"一并分享百度云 OCR 密钥（本机尚未填写）");
+        cbCloudKeys.setChecked(false);
+        cbCloudKeys.setEnabled(hasBaiduKeys);
+        cbTool.setOnCheckedChangeListener((b,checked)->{
+            if(!checked)cbCloudKeys.setChecked(false);
+            cbCloudKeys.setEnabled(checked&&hasBaiduKeys);
+        });
         int p=dp(16);
         LinearLayout wrap=new LinearLayout(this);wrap.setOrientation(LinearLayout.VERTICAL);wrap.setPadding(p,dp(8),p,0);
         wrap.addView(input);
+        wrap.addView(cbTool);
+        wrap.addView(cbCloudKeys);
+        if(hasBaiduKeys){
+            TextView tip=new TextView(this);
+            tip.setText("提示：个人表格V2/高精度含位置版免费额度为 500 次/月，班组多人共用易提前耗尽。");
+            tip.setTextSize(12);
+            tip.setTextColor(0xFF7A6A46);
+            tip.setPadding(dp(8),dp(2),0,0);
+            wrap.addView(tip);
+        }
         new AlertDialog.Builder(this)
                 .setTitle("打包加密班组分享包")
-                .setMessage("将把【当前数据库 + 高德 Key + 全部软件设置】使用您设置的密码进行 AES-256 加密并上传到坚果云，二维码不包含密码。")
+                .setMessage("将把【当前数据库 + 高德 Key + 软件设置】使用您设置的密码进行 AES-256 加密并上传到坚果云，二维码不包含密码。")
                 .setView(wrap)
                 .setPositiveButton("加密并上传",(d,w)->{
                     String pwd=input.getText()==null?"":input.getText().toString().trim();
                     if(pwd.length()<4){toast("分享密码至少需要 4 位字符");return;}
+                    final boolean packTool=cbTool.isChecked();
+                    final boolean packCloudKeys=packTool&&cbCloudKeys.isChecked();
                     final TextView[] tvHolder=new TextView[1];
                     final AlertDialog prog=createProgressDialog("正在打包上传","1/2 正在导出并 AES-256 加密当前库与设置…",tvHolder);
                     networkExecutor.execute(()->{
@@ -1704,14 +1805,21 @@ public class MainActivity extends Activity {
                             if(uiSettingsJson!=null&&!uiSettingsJson.trim().isEmpty()){
                                 try{uiPrefs=new JSONObject(uiSettingsJson);}catch(JSONException ignored){}
                             }
-                            byte[] packed=WebDavSync.packEncryptedBundle(dsName,csv,amapKey,nativePrefs,uiPrefs,pwd);
+                            JSONObject mcPrefs=packTool
+                                    ?cn.tongshi.lookup.metercheck.MeterCheckSettings.toBundleJson(MainActivity.this,packCloudKeys)
+                                    :null;
+                            byte[] packed=WebDavSync.packEncryptedBundle(dsName,csv,amapKey,nativePrefs,uiPrefs,mcPrefs,pwd);
                             runOnUiThread(()->{if(tvHolder[0]!=null)tvHolder[0].setText("2/2 正在上传加密分享包到坚果云…");});
                             JSONObject up=WebDavSync.uploadTeamBundle(
                                     AppSettings.webDavUrl(MainActivity.this),
                                     AppSettings.webDavUser(MainActivity.this),
                                     AppSettings.webDavPass(MainActivity.this),
                                     WebDavSync.DEFAULT_BUNDLE_FILE,packed);
-                            up.put("datasetName",dsName).put("hasAmapKey",!amapKey.isEmpty()).put("hasSettings",true);
+                            up.put("datasetName",dsName)
+                                    .put("hasAmapKey",!amapKey.isEmpty())
+                                    .put("hasSettings",true)
+                                    .put("hasMeterCheck",mcPrefs!=null)
+                                    .put("hasCloudOcrKeys",mcPrefs!=null&&mcPrefs.optBoolean("cloudKeysIncluded",false));
                             runOnUiThread(()->{try{prog.dismiss();}catch(Exception ignored){}send("teamBundlePacked",id,up,null);});
                         }catch(Exception e){
                             runOnUiThread(()->{try{prog.dismiss();}catch(Exception ignored){}send("teamBundlePacked",id,null,message(e));});
@@ -1778,12 +1886,22 @@ public class MainActivity extends Activity {
                                 AppSettings.updateFromJson(MainActivity.this,bundle.getJSONObject("nativeSettings").toString());
                                 settingsImported=true;
                             }
+                            boolean meterCheckImported=false;
+                            boolean cloudOcrKeysImported=false;
+                            if(bundle.has("meterCheckSettings")&&!bundle.isNull("meterCheckSettings")){
+                                cloudOcrKeysImported=cn.tongshi.lookup.metercheck.MeterCheckSettings.applyBundleJson(
+                                        MainActivity.this,bundle.getJSONObject("meterCheckSettings"));
+                                meterCheckImported=true;
+                                settingsImported=true;
+                            }
                             JSONObject out=new JSONObject()
                                     .put("databaseId",newDbId)
                                     .put("datasetName",imp.optString("databaseName",dsName))
                                     .put("importedRows",imp.optInt("count",0))
                                     .put("migratedNotes",migratedNotes)
                                     .put("amapKeyImported",amapImported)
+                                    .put("meterCheckImported",meterCheckImported)
+                                    .put("cloudOcrKeysImported",cloudOcrKeysImported)
                                     .put("forceCloudSettings",true)
                                     .put("settingsImported",settingsImported)
                                     .put("settings",buildNativeSettingsJson());
@@ -2448,6 +2566,6 @@ public class MainActivity extends Activity {
         web.evaluateJavascript("window.handleBack ? window.handleBack() : false",handled->{if(!"true".equals(handled))moveTaskToBack(true);});
     }
     @Override protected void onPause(){super.onPause();if(web!=null)web.evaluateJavascript("window.persistState && window.persistState()",null);}
-    @Override protected void onDestroy(){destroyed=true;if(web!=null){web.removeJavascriptInterface("Android");web.destroy();web=null;}
+    @Override protected void onDestroy(){destroyed=true;if(activeInstance==this)activeInstance=null;if(activeDataStore==store)activeDataStore=null;if(coreBridge!=null){coreBridge.shutdown();coreBridge=null;}if(web!=null){web.removeJavascriptInterface("TSCoreBridge");web.removeJavascriptInterface("Android");web.destroy();web=null;}
         searchExecutor.shutdownNow();worker.execute(()->{if(store!=null)store.close();});worker.shutdown();networkExecutor.shutdownNow();super.onDestroy();}
 }

@@ -1,0 +1,62 @@
+/* Shared Design Tokens v4.0 — single source of truth for 电能表速查 & 台区核表 & all future mini-tools */
+:root {
+  --ts-bg: #f6f8f5;
+  --ts-surface: #ffffff;
+  --ts-ink: #153d36;
+  --ts-text: #243f38;
+  --ts-sub: #4c665d;
+  --ts-muted: #74857d;
+  --ts-line: #e4ebe5;
+  --ts-teal: #167463;
+  --ts-teal-dark: #0f5649;
+  --ts-soft: #e9f2ec;
+  --ts-green: #16a34a;
+  --ts-green-soft: #dcfce7;
+  --ts-amber: #d97706;
+  --ts-amber-soft: #fef3c7;
+  --ts-red: #dc2626;
+  --ts-red-soft: #fee2e2;
+  --ts-radius-sm: 10px;
+  --ts-radius-md: 14px;
+  --ts-radius-lg: 18px;
+  --ts-radius-xl: 21px;
+  --ts-shadow-sm: 0 2px 8px rgba(21, 61, 54, 0.05);
+  --ts-shadow-md: 0 8px 26px rgba(21, 61, 54, 0.09);
+  --ts-font-scale: 1;
+}
+
+[data-theme="dark"] {
+  --ts-bg: #0f1916;
+  --ts-surface: #162420;
+  --ts-ink: #d8eee4;
+  --ts-text: #dcebe3;
+  --ts-sub: #a8c4b8;
+  --ts-muted: #8ca69b;
+  --ts-line: #243a33;
+  --ts-teal: #43c2a2;
+  --ts-teal-dark: #259e81;
+  --ts-soft: #1c322c;
+  --ts-green-soft: #163827;
+  --ts-amber-soft: #3b2d12;
+  --ts-red-soft: #3f1d1d;
+  --ts-shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.25);
+  --ts-shadow-md: 0 8px 30px rgba(0, 0, 0, 0.4);
+}
+
+[data-contrast="high"] {
+  --ts-muted: #465750;
+  --ts-line: #b4c8bc;
+  --ts-teal: #0b5c4d;
+}
+
+[data-theme="dark"][data-contrast="high"] {
+  --ts-muted: #b8d0c5;
+  --ts-line: #496e62;
+  --ts-teal: #5ce0be;
+}
+
+[data-font="compact"] { --ts-font-scale: 0.92; }
+[data-font="normal"]  { --ts-font-scale: 1; }
+[data-font="medium"]  { --ts-font-scale: 1.08; }
+[data-font="large"]   { --ts-font-scale: 1.16; }
+[data-font="xlarge"]  { --ts-font-scale: 1.26; }

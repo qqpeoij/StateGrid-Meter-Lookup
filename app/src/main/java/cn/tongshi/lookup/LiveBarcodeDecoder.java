@@ -23,9 +23,9 @@ import java.util.concurrent.CancellationException;
 import java.util.function.BooleanSupplier;
 
 /** Reused by one camera worker. Fast meter-label rows first; broad recovery is infrequent. */
-final class LiveBarcodeDecoder {
-    static final float GUIDE_CENTER_Y = .44f;
-    static final float GUIDE_SIDE_MARGIN = .09f;
+public final class LiveBarcodeDecoder {
+    public static final float GUIDE_CENTER_Y = .44f;
+    public static final float GUIDE_SIDE_MARGIN = .09f;
     private static final int FALLBACK_INTERVAL = 4;
     private final ScanRules rules;
     private final Map<DecodeHintType, Object> fastHints = new EnumMap<>(DecodeHintType.class);
@@ -42,7 +42,7 @@ final class LiveBarcodeDecoder {
     private int rotatedPixels;
     private BooleanSupplier cancelled = () -> false;
 
-    LiveBarcodeDecoder(ScanRules rules) {
+    public LiveBarcodeDecoder(ScanRules rules) {
         this.rules = rules;
         fastHints.put(DecodeHintType.POSSIBLE_FORMATS,
                 Arrays.asList(BarcodeFormat.CODE_128, BarcodeFormat.ITF));
@@ -61,12 +61,12 @@ final class LiveBarcodeDecoder {
         multipleReader = new GenericMultipleBarcodeReader(broadReader);
     }
 
-    void setRegion(int[] value) { region = value == null ? null : value.clone(); }
-    boolean lastUsedFallback() { return usedFallback; }
-    int lastFastPixels() { return fastPixels; }
-    int lastRotatedPixels() { return rotatedPixels; }
+    public void setRegion(int[] value) { region = value == null ? null : value.clone(); }
+    public boolean lastUsedFallback() { return usedFallback; }
+    public int lastFastPixels() { return fastPixels; }
+    public int lastRotatedPixels() { return rotatedPixels; }
 
-    String decode(byte[] frame, int width, int height, int displayOrientation,
+    public String decode(byte[] frame, int width, int height, int displayOrientation,
                   boolean forceFallback, BooleanSupplier isCancelled) {
         usedFallback = false;
         fastPixels = rotatedPixels = 0;
@@ -226,12 +226,12 @@ final class LiveBarcodeDecoder {
         }
     }
 
-    static float guideHalfHeight(int viewHeight, float density) {
+    public static float guideHalfHeight(int viewHeight, float density) {
         return Math.min(105f * density, viewHeight * .14f);
     }
 
     /** Inverse of the exact center-cropped, rotated camera preview used by ScannerActivity. */
-    static int[] roiForPreview(int frameW, int frameH, int orientation,
+    public static int[] roiForPreview(int frameW, int frameH, int orientation,
                               int viewW, int viewH, float density) {
         boolean portrait = orientation == 90 || orientation == 270;
         int previewW = portrait ? frameH : frameW, previewH = portrait ? frameW : frameH;

@@ -197,6 +197,15 @@ public final class WebDavSync {
                                              JSONObject nativeSettings, JSONObject uiSettings,
                                              String sharePassword)
             throws IOException, JSONException {
+        return packEncryptedBundle(datasetName, csvUtf8, amapKey, nativeSettings, uiSettings, null, sharePassword);
+    }
+
+    /** Packs dataset CSV (GZIP) + optional AMap Key + software settings + optional MeterCheck/tool settings. */
+    public static byte[] packEncryptedBundle(String datasetName, byte[] csvUtf8, String amapKey,
+                                             JSONObject nativeSettings, JSONObject uiSettings,
+                                             JSONObject meterCheckSettings,
+                                             String sharePassword)
+            throws IOException, JSONException {
         String pwd = sharePassword == null ? "" : sharePassword.trim();
         if (pwd.length() < 4) throw new IllegalArgumentException("分享密码至少需要 4 位字符");
         if (csvUtf8 == null || csvUtf8.length == 0) throw new IllegalArgumentException("数据库内容为空");
@@ -220,6 +229,9 @@ public final class WebDavSync {
         }
         if (uiSettings != null) {
             root.put("uiSettings", uiSettings);
+        }
+        if (meterCheckSettings != null) {
+            root.put("meterCheckSettings", meterCheckSettings);
         }
         byte[] plain = root.toString().getBytes(StandardCharsets.UTF_8);
         return NoteBackup.encryptEnvelope(plain, pwd).getBytes(StandardCharsets.UTF_8);

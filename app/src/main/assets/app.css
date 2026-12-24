@@ -575,3 +575,30 @@
 #app[data-theme="dark"] .box-shared-note,#app[data-theme="dark"] .box-env-photo-wrap{background:#12201c;border-color:#253e35}
 #app[data-theme="dark"] .field-orig-banner{background:#332813;border-color:#5e481e;color:#f5d487}
 #app[data-theme="dark"] .field-revert-btn{background:#221b0d;border-color:#735825;color:#f5d487}
+.toolbox-section{margin-bottom:6px}
+.toolbox-head{display:flex;align-items:center;justify-content:space-between;margin:0 2px 11px}
+.toolbox-head h3{margin:0;font-size:15px;font-weight:700;color:var(--ink)}
+.toolbox-count{font-size:11px;color:var(--muted);padding:3px 9px;border-radius:999px;background:var(--soft)}
+.toolbox-grid{display:grid;grid-template-columns:1fr;gap:10px}
+.tool-card{display:flex;align-items:center;gap:13px;width:100%;text-align:left;padding:15px 15px;border-radius:18px;background:var(--surface);border:1px solid var(--line);box-shadow:var(--shadow);transition:transform .12s,border-color .15s,background .15s}
+.tool-card:active{transform:scale(.99);border-color:var(--teal);background:var(--soft)}
+.tool-card-icon{width:44px;height:44px;border-radius:14px;background:linear-gradient(135deg,#153d36,#1d7c6a);color:#e6f7ef;display:grid;place-items:center;flex-shrink:0;box-shadow:0 4px 10px #153d3622}
+.tool-card-icon svg{width:22px;height:22px}
+.tool-card-body{flex:1;min-width:0}
+.tool-card-title-row{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.tool-card-title-row strong{font-size:15.5px;color:var(--ink);font-weight:700}
+.tool-card-badge{font-size:10px;font-weight:650;padding:2px 7px;border-radius:999px;background:#e4f3eb;color:#176b57}
+.tool-card-body p{margin:4px 0 0;font-size:12px;color:var(--muted);line-height:1.45}
+.tool-card-arrow{width:17px;height:17px;color:#93a89d;flex-shrink:0}
+.tool-card-placeholder{display:flex;align-items:center;gap:12px;padding:13px 15px;border-radius:16px;border:1.5px dashed #cfe0d5;background:#f4f8f4;color:var(--muted);font-size:12px}
+.tool-card-placeholder-icon{width:38px;height:38px;border-radius:12px;background:#e7f0e9;color:#628574;display:grid;place-items:center;font-size:20px;font-weight:500;flex-shrink:0}
+.tool-card-placeholder strong{display:block;font-size:13px;color:#4f6d60;font-weight:650}
+.tool-card-placeholder small{display:block;font-size:11px;color:#82978c;margin-top:2px}
+.toolbox-divider{display:flex;align-items:center;gap:10px;margin:22px 2px 15px;color:#8fa096;font-size:11px;letter-spacing:.8px}
+.toolbox-divider:before,.toolbox-divider:after{content:"";flex:1;height:1px;background:var(--line)}
+#app[data-theme="dark"] .tool-card-badge{background:#1b3e33;color:#7de2c4}
+#app[data-theme="dark"] .tool-card-placeholder{border-color:#2a453c;background:#13211d;color:#8aa59a}
+#app[data-theme="dark"] .tool-card-placeholder-icon{background:#1b3029;color:#7bb8a4}
+#app[data-theme="dark"] .tool-card-placeholder strong{color:#a8c7bb}
+#app[data-theme="dark"] .tool-card-placeholder small{color:#769287}
+#app[data-theme="dark"] .toolbox-count{background:#1c322c;color:#93b6a9}

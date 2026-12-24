@@ -50,6 +50,11 @@ public final class RapidOcrHelper {
         return engine;
     }
 
+    /** Exposes the shared lazy-loaded PP-OCRv3 singleton to secondary modules (e.g., MeterCheck). */
+    public static synchronized OcrEngine sharedEngine(Context context) {
+        return getOrInit(context);
+    }
+
     public static synchronized ScanOutcome recognizeBitmap(Context context, Bitmap source, ScanRules rules) {
         long start = SystemClock.uptimeMillis();
         if (source == null || source.isRecycled()) {

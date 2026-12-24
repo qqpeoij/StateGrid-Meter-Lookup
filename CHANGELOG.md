@@ -1,6 +1,34 @@
 # 更新日志（Changelog）
 
-完整记录从初始版本 **1.0.0** 到最新 **3.5.0** 的演进历程。
+完整记录从初始版本 **1.0.0** 到最新 **4.0.0** 的演进历程。
+
+## [4.0.0] - 2026-12-24 (`versionCode 40`)
+- **共享 UI 底座与设计令牌（`assets/shared/`）**：抽出 `tokens.css`、`ui.css`、`toast.js`（Sonner 堆叠气泡）、`modal-stack.js`、`number-flow.js`、`bridge.js`（Promise 化 RPC）、`theme-sync.js`，深色/户外高对比/5 档字号跨主程序与「台区核表」自动同步。
+- **界面效率升级**：首页紧凑化（`ts-v4-compact`）首屏多露出 1 张用户卡；【设置】页新增 `cmdk` 实时搜索框快速筛选设置分组；【数据】页新增 `v4.0 内核状态` 实时诊断卡（Camera2 镜头、磁盘图片占用、Schema v4）。
+- **内核解耦重构（`cn.tongshi.lookup.core.*`）**：新增 `BridgeRouter` 类型化路由（`TSCoreBridge`）、`SettingsRegistry` 三级敏感度配置体系、`SchemaMigrations` 显式迁移协调器、`BoxAssetSanitizer` 数据清洗器与 `MediaStoreManager` 统一磁盘媒体库。
+- **消除 SQLite Base64 图片膨胀**：`box_photos` 新增照片全部落盘为 `filesDir/box_photos/<sha1>.jpg`（库内仅存 `file:<sha1>.jpg` 标记），启动时自动无损迁移历史 Base64 行，读取向下兼容。
+- **Camera2 多摄探测与扫码引擎**：新增 `Camera2LensProbe` 与 `Camera2ScannerEngine`（API 30+ 自动启用 `CONTROL_ZOOM_RATIO` 平滑融合超广/主摄/长焦、连续对焦、定点 `1.5s` 自动解锁、暗屏重对焦与 `C2` 补拍），遇异常自动回退 Camera1。
+- **真实数据规则完善**：过滤空表箱占位符（`#N/A` / `N/A` / `null` / `-` / `无`），从「电压等级」自动推断单三相（`交流220V→SINGLE`、`交流380V/10kV→THREE`）。
+
+## [3.7.1] - 2026-12-24 (`versionCode 38`)
+- **底部导航「赞赏」升级为「小工具」**：原底栏「赞赏」更名为「小工具」（四宫格图标），顶部为可扩展工具注册表（`TOOL_REGISTRY`，内置「台区核表」+ 更多工具预留位），向下滑动仍保留完整的自愿赞赏打赏界面；移除【数据】页中重复的「台区核表」按钮，保留「全部台区进度看板」每行一键「核表」直达入口。
+- **班组扫码一键导入支持小工具与可选云端 OCR 密钥**：加密班组分享包（`WebDavSync` AES-256-GCM）新增可选 `meterCheckSettings` 字段；打包弹窗提供两个独立勾选框——默认打包小工具/核表设置（前缀规则、语音播报顺序、自动留照/GPS、双帧防乱码），百度云 OCR 密钥默认**不勾选**（按需勾选，并提示个人 500 次/月额度风险）。
+
+## [3.7.0] - 2026-12-24 (`versionCode 37`)
+- **现场对焦与长焦修复（1A + 2A）**：移除定时 `autoFocus()` 锁焦陷阱，改用纯 `CONTINUOUS_PICTURE` + 点击定点后 `1.5s` 自动 `cancelAutoFocus()` 恢复连续对焦；新增暗屏/口袋取出自动重对焦与 `↻对焦` 按钮；接入 `CameraManager` 物理多摄探测与 `⇄切镜头` 按钮、补齐 `1×/2×/3×/5×` 档位并在切倍率后重置对焦避开微距锁死。
+- **全列保留与 OCR 户名/相别增强（3A）**：`MeterCheckDb` 无损升级至 `v4`（`meters.extra_json` 保留全部导入原列、`districts.prefix_override`）；`TableOcrCluster.parsePage` 与 `parseBaiduTable` 均自动提取 `户名`（跳过脱敏 `*` 列）、`单相/三相/光伏` 及全部扩展列；详情弹窗展示保留原列 KV 表格。
+- **混合自动留照（4C）**：扫码命中瞬间从 `1920×1080` NV21 预览帧零卡顿保存水印照片（`mc-photos`），结果条新增「高清补拍」按钮，设置页提供照片占用统计与一键清理。
+- **自定义语音播报（5A）**：设置页支持勾选并 `↑/↓` 调序播报字段（户名 / 相别 / 光伏 / 尾号 / 地址 / 表箱 / 自定义导入列）及试听预览。
+- **前缀白名单防乱码 + 双帧一致校验（6A）**：支持全局与单台区多前缀（逗号分隔 + 按主流前缀自动填入），非匹配前缀拒录并播报「条码模糊」（`1.5s` 冷却）；扫码页提供临时放行开关；支持双帧一致校验过滤半截码。
+- **深度打通「电能表速查」（复制 + 快捷气泡直达详情 + 自动记录 GPS）**：核表卡片均支持一键复制与「速查详情 ›」跳转；扫码命中在右下角弹出不遮挡取景框的快捷气泡直达速查详情；扫码自动后台获取 GPS 写入速查库共享 `box_locations`（无表箱号自动用 `meter:<asset>`）、记录扫码足迹并触发坚果云同步。
+
+## [3.6.0] - 2026-12-24 (`versionCode 36`)
+- **无损并入「台区核表」现场盘点工具（零膨胀、零新增权限）**：
+  - 独立子包 `cn.tongshi.lookup.metercheck` + 独立数据库 `metercheck-local.db` + 独立前端目录 `assets/metercheck/`，绝不污染主库 `tongshi-local.db`、`FastSearchIndex` 与坚果云 `.tsync`；
+  - 复用主包已有 RapidOCR 1.3.0 单例（`RapidOcrHelper.sharedEngine`）、`LiveBarcodeDecoder`、`ZoomSteps` 与 `LocalFileProvider`（新增 `mc-crops/mc-photos/mc-exports/mc-tmp` 隔离目录），包体仅增约 0.5 MB；
+  - 【数据】页与「全部台区进度看板」每行均新增 **「核表」** 入口，可**一键拉取该台区全部电表**（自动携带户号/户名/表箱/单三相/光伏标识），无需重复导 Excel 或拍照；
+  - 核表内保留离线识表 + 可选个人百度云（`高精度全页` / `表格V2` 分列），并**升级修复**：兼容解析百度 `表格V2` 的 `cell_location` 四点数组恢复单格原图切片与精准列框，异常行自动送 `accurate_basic` 复核（上限 10 条保护免费额度）；
+  - `scripts/release.py` 安全扫描补充百度 Key 赋值正则防误提交，内置零云密钥。
 
 ## [3.5.0] - 2026-12-23 (`versionCode 35`)
 - **权限前置统一申请 + 每次启动自动体检（配机防遗漏）**：

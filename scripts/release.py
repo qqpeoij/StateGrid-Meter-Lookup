@@ -28,6 +28,7 @@ SECRET_PATTERNS = [
     ("GitHub classic token", re.compile(r"ghp_[A-Za-z0-9]{20,}")),
     ("GitHub fine-grained token", re.compile(r"github_pat_[A-Za-z0-9_]{20,}")),
     ("Tencent SecretId", re.compile(r"AKID[A-Za-z0-9]{20,}")),
+    ("Baidu API/Secret Key assignment", re.compile(r"(?i)(baidu[_-]?(api|secret)[_-]?key)\s*[:=]\s*['\"]?[A-Za-z0-9]{16,}")),
 ]
 
 
