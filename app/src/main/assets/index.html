@@ -90,12 +90,6 @@
         <div id="trash-list" class="migrate-list"></div>
       </section>
       <section class="import-card"><div class="import-title"><svg aria-hidden="true"><use href="#i-upload"/></svg>添加数据库</div><p class="import-description">支持直接选择 Excel（.xlsx）或 CSV 文件（多工作表 Excel 可选导入哪一页），也支持微信/QQ 用其他应用直接打开导入。每次导入都会新增并切换到一份数据库，旧库和各自记录保留。<span class="import-columns">可新增“手机号码”列，也支持同栏填写多个斜杠或换行分隔号码，导入后均可直接拨号。</span><span class="import-columns">还可增加“表箱资产号”列，同箱电表扫码即可查看整箱宫格；没有此列也能正常使用。</span></p><div id="import-feedback" class="error-note hidden" role="status"></div><button id="import-button" class="import-button"><svg aria-hidden="true"><use href="#i-upload"/></svg>导入 CSV / Excel 文件</button></section>
-      <section class="diag-card" id="ovital-shortcut-card" aria-label="奥维地图互联">
-        <div class="diag-head"><h3>奥维地图互联（KML / KMZ）</h3><span class="diag-sub">推荐配「天地图影像」零偏移</span></div>
-        <div class="setting-inline-actions">
-          <button id="open-ovital-data" type="button" class="setting-action-btn" style="font-weight:700">🗺 一键推送至奥维地图</button>
-        </div>
-      </section>
       <details class="ts-acc">
         <summary>高级运维：班组分享 / 备份 / 对比 / 体检</summary>
         <div class="ts-acc-body">
@@ -155,8 +149,44 @@
         <input id="settings-cmdk-input" type="search" placeholder="快速搜索设置：字号 / 语音 / 坚果云 / 长焦 / 权限…" autocomplete="off">
         <button id="settings-cmdk-clear" type="button" class="ts-cmdk-clear hidden" aria-label="清空设置搜索">×</button>
       </div>
+      <div id="settings-sub-bar" class="settings-sub-bar hidden">
+        <button id="settings-sub-back" type="button" class="settings-sub-back" aria-label="返回设置分类">‹ 返回</button>
+        <strong id="settings-sub-title">设置</strong>
+      </div>
+      <div id="settings-cat-menu" class="settings-cat-menu" role="navigation" aria-label="设置分类">
+        <button type="button" class="settings-cat-card" data-open-set-cat="custom">
+          <span class="settings-cat-ico">🎨</span>
+          <span class="settings-cat-body"><strong>界面与标签自定义</strong><small>首页标签 · 详情按钮 · 区块顺序 · 任务标签</small></span>
+          <svg class="tool-card-arrow" aria-hidden="true"><use href="#i-chevron"/></svg>
+        </button>
+        <button type="button" class="settings-cat-card" data-open-set-cat="display">
+          <span class="settings-cat-ico">🔤</span>
+          <span class="settings-cat-body"><strong>显示与长辈关怀</strong><small>5档字号 · 夜间深色 · 强光高对比 · 顶部收起</small></span>
+          <svg class="tool-card-arrow" aria-hidden="true"><use href="#i-chevron"/></svg>
+        </button>
+        <button type="button" class="settings-cat-card" data-open-set-cat="scan">
+          <span class="settings-cat-ico">📷</span>
+          <span class="settings-cat-body"><strong>户外扫码与反馈</strong><small>提示音 · 闹钟外放 · 语音播报 · 震动 · 补光/2×防虚焦</small></span>
+          <svg class="tool-card-arrow" aria-hidden="true"><use href="#i-chevron"/></svg>
+        </button>
+        <button type="button" class="settings-cat-card" data-open-set-cat="field">
+          <span class="settings-cat-ico">🧭</span>
+          <span class="settings-cat-body"><strong>查询与外勤偏好</strong><small>全表搜索 · 拨号提醒 · 自动GPS · 现场快捷标签</small></span>
+          <svg class="tool-card-arrow" aria-hidden="true"><use href="#i-chevron"/></svg>
+        </button>
+        <button type="button" class="settings-cat-card" data-open-set-cat="sync">
+          <span class="settings-cat-ico">☁</span>
+          <span class="settings-cat-body"><strong>同步、地图与权限</strong><small>权限体检 · 坚果云 WebDAV · 高德地图 Key</small></span>
+          <svg class="tool-card-arrow" aria-hidden="true"><use href="#i-chevron"/></svg>
+        </button>
+        <button type="button" class="settings-cat-card" data-open-set-cat="about">
+          <span class="settings-cat-ico">🛡</span>
+          <span class="settings-cat-body"><strong>安全、更新与维护</strong><small>应用锁 PIN · 隐私政策 · 检查更新 · 反馈与重置</small></span>
+          <svg class="tool-card-arrow" aria-hidden="true"><use href="#i-chevron"/></svg>
+        </button>
+      </div>
       <div id="settings-cmdk-empty" class="ts-cmdk-empty hidden">未找到匹配的设置项，换个关键词试试</div>
-      <section class="settings-group" id="perm-check-card" aria-label="权限状态一键体检">
+      <section class="settings-group" data-settings-cat="sync" id="perm-check-card" aria-label="权限状态一键体检">
         <h3>权限状态一键体检（配机必检）</h3>
         <p class="setting-sub">首次安装自动索取全部权限；给老同事配机时在下方确认三项全绿即可，户外使用不再弹系统权限框。</p>
         <div id="perm-status-list" class="perm-status-grid">
@@ -169,7 +199,7 @@
           <button id="btn-open-perm-settings" type="button" class="setting-action-btn">打开系统权限页</button>
         </div>
       </section>
-      <section class="settings-group" aria-label="显示与长辈关怀">
+      <section class="settings-group" data-settings-cat="display" aria-label="显示与长辈关怀">
         <h3>显示与长辈关怀</h3>
         <div class="font-preview-card" aria-label="字号实时预览">
           <div class="font-preview-head"><span class="record-name">示例住户</span><span class="record-account"><small>户号</small>000100000001</span></div>
@@ -188,7 +218,7 @@
         <div class="setting-row"><span><strong>户外强光高对比模式</strong><small>烈日下加深辅助文字与卡片边框，看表箱更清楚</small></span><button id="setting-high-contrast" type="button" class="setting-pill" aria-pressed="false">标准对比</button></div>
         <div class="setting-row"><span><strong>首页上滑自动收起搜索框</strong><small>关闭后可固定保留顶部搜索栏和扫码按钮</small></span><button id="setting-auto-collapse" type="button" class="setting-pill active" aria-pressed="true">已开启</button></div>
       </section>
-      <section class="settings-group" aria-label="户外扫码与反馈">
+      <section class="settings-group" data-settings-cat="scan" aria-label="户外扫码与反馈">
         <h3>户外扫码与反馈</h3>
         <div class="setting-row"><span><strong>扫码成功提示音</strong><small>双音清脆“嘀-哒”声（重复码为低沉“噔-噔”提醒）</small></span><button id="setting-beep" type="button" class="setting-pill active" aria-pressed="true">已开启</button></div>
         <div id="sound-muted-warn" class="setting-warn hidden" role="status"><span id="sound-muted-text">检测到当前提示音通道音量为 0，请按手机侧面“音量+”调大后再试听。</span><button id="switch-alarm-stream" type="button" class="setting-warn-btn">改用闹钟强提醒（静音也能响）</button></div>
@@ -239,14 +269,14 @@
           <button type="button" class="seg-btn" data-cooldown="3000">3.0 秒(防重)</button>
         </div>
       </section>
-      <section class="settings-group" aria-label="查询与外勤偏好">
+      <section class="settings-group" data-settings-cat="field" aria-label="查询与外勤偏好">
         <h3>查询与外勤偏好</h3>
         <div class="setting-row"><span><strong>搜索框默认匹配全部字段</strong><small>开启后无需进高级筛选，输入关键词直接搜台区/地址/线路等</small></span><button id="setting-default-all" type="button" class="setting-pill" aria-pressed="false">仅核心字段</button></div>
         <div class="setting-row"><span><strong>拨号返回后提醒补充备注</strong><small>挂断电话回到详情页时出现温和提示条，便于顺手记备注</small></span><button id="setting-dial-nudge" type="button" class="setting-pill active" aria-pressed="true">已开启</button></div>
         <div class="setting-row"><span><strong>切后台 / 锁屏保留页面</strong><small>开启后仅划掉或冷启动才回空首页，切微信看消息不丢现场</small></span><button id="setting-preserve-bg" type="button" class="setting-pill active" aria-pressed="true">保留现场</button></div>
         <div class="setting-row"><span><strong>扫码命中自动记录 GPS 定位</strong><small>扫中电表或表箱条码时后台静默保存高精度坐标（需授予定位权限，自动过滤漂移点）</small></span><button id="setting-auto-scan-gps" type="button" class="setting-pill active" aria-pressed="true">已开启</button></div>
       </section>
-      <section class="settings-group" id="ui-customizer-group" aria-label="界面与标签自定义">
+      <section class="settings-group" data-settings-cat="custom" id="ui-customizer-group" aria-label="界面与标签自定义">
         <h3>界面与标签自定义</h3>
         <p class="setting-sub">统一管理首页标签、详情页顶部按钮与区块顺序、任务类型标签（已预留新功能扩展插槽）。</p>
         <div class="ts-cust-tabs" role="tablist">
@@ -282,7 +312,7 @@
           </div>
         </div>
       </section>
-      <section class="settings-group" id="custom-tags-settings-group" aria-label="现场快捷标签自定义">
+      <section class="settings-group" data-settings-cat="field" id="custom-tags-settings-group" aria-label="现场快捷标签自定义">
         <h3>现场快捷标签自定义（防白跑一趟）</h3>
         <p class="setting-sub">支持单独新增或删除表箱工具预警、挂载方位、客户上门防扑空三类标签；配置后自动随坚果云同步全班组。</p>
         <div class="custom-tag-block">
@@ -313,7 +343,7 @@
           <button id="reset-custom-tags-btn" type="button" class="setting-action-btn danger">恢复默认快捷标签</button>
         </div>
       </section>
-      <section class="settings-group" aria-label="班组云同步（坚果云 / WebDAV）">
+      <section class="settings-group" data-settings-cat="sync" aria-label="班组云同步（坚果云 / WebDAV）">
         <h3>班组云同步（坚果云 / WebDAV）</h3>
         <div class="setting-row"><span><strong>多人扫码 GPS 与备注自动同步</strong><small>仅同步表箱/电表 GPS 坐标与备注/巡检状态（不含户名与地址），全程 AES-256 加密；支持坚果云或家用 NAS</small></span></div>
         <div id="webdav-status" class="font-sys-note" role="status">当前未配置同步（使用纯本机离线模式）</div>
@@ -335,7 +365,7 @@
           <p class="box-loc-note">同事打开本软件点击【扫码导入配置】或直接主界面扫码，即可一键接入同一坚果云同步目录（含应用密码，请勿公开截图）。</p>
         </div>
       </section>
-      <section class="settings-group" aria-label="高德地图增强（选填）">
+      <section class="settings-group" data-settings-cat="sync" aria-label="高德地图增强（选填）">
         <h3>高德地图增强（选填）</h3>
         <div class="setting-row"><span><strong>自带高德 Web 服务 Key</strong><small>不填也能离线纠偏并唤起高德/百度导航；填写个人免费 Key 后解锁“中文地标水印、地址精准编码、表箱静态小地图”（仅传坐标/公共地址，绝不传户名电话）</small></span></div>
         <div id="amap-key-status" class="font-sys-note" role="status">当前未配置 Key（使用默认离线纠偏导航模式）</div>
@@ -348,13 +378,13 @@
         </div>
         <p class="box-loc-note">免费申请步骤：打开高德开放平台（lbs.amap.com）→ 控制台创建应用 → 添加 Key 选择“Web 服务”。</p>
       </section>
-      <section class="settings-group" aria-label="安全与隐私">
+      <section class="settings-group" data-settings-cat="about" aria-label="安全与隐私">
         <h3>安全与隐私</h3>
         <div class="setting-row"><span><strong>应用锁（PIN 密码保护）</strong><small>防止手机借出或遗失时泄露本地台账与电话</small></span><button id="setting-app-lock" type="button" class="setting-pill" aria-pressed="false">未开启</button></div>
         <div class="setting-row hidden" id="row-lock-bio"><span><strong>指纹 / 面容快捷解锁</strong><small>Android 9+ 支持调用系统生物识别解锁</small></span><button id="setting-lock-bio" type="button" class="setting-pill active" aria-pressed="true">已开启</button></div>
         <div class="setting-row"><span><strong>隐私政策与权限说明</strong><small>透明说明全部权限用途与数据不出本机承诺</small></span><button id="open-privacy" type="button" class="setting-action-btn">查看政策</button></div>
       </section>
-      <section class="settings-group" aria-label="维护与说明">
+      <section class="settings-group" data-settings-cat="about" aria-label="维护与说明">
         <h3>维护、反馈与更新</h3>
         <div class="setting-row"><span><strong>启动时自动检查新版本</strong><small>优先国内 Gitee/CDN 镜像，支持应用内更新或跳转蒲公英</small></span><button id="setting-auto-update" type="button" class="setting-pill active" aria-pressed="true">已开启</button></div>
         <div class="setting-row"><span><strong>软件更新（蒲公英分发）</strong><small>可手动检查新版或直接打开蒲公英下载页</small></span></div>
@@ -373,7 +403,7 @@
         <div class="setting-row"><span><strong>重新查看新手引导</strong><small>3 屏快速了解模板导入、扫码导航与隐私安全</small></span><button id="open-onboarding" type="button" class="setting-action-btn">查看引导</button></div>
       </section>
       <div class="privacy"><svg aria-hidden="true"><use href="#i-shield"/></svg><div><strong>台账留在手机里</strong><br>台账、查询、扫码、拍照与坐标全程保存在本机，绝不上传任何用户个人信息；联网权限仅用于检查新版本与接收远程公告（可在上方关闭）。</div></div>
-      <button id="open-licenses" class="license-button">开源许可</button><div class="app-version">电能表速查 · 4.2.1</div>
+      <button id="open-licenses" class="license-button">开源许可</button><div class="app-version">电能表速查 · 4.2.2</div>
     </div>
   </main>
   <nav class="bottom-nav" aria-label="主导航"><button class="nav-button active" data-tab="query" aria-current="page"><svg aria-hidden="true"><use href="#i-search"/></svg><span>查询</span></button><button class="nav-button" data-tab="history"><svg aria-hidden="true"><use href="#i-clock"/></svg><span>最近</span></button><button class="nav-button" data-tab="data"><svg aria-hidden="true"><use href="#i-db"/></svg><span>数据</span></button><button class="nav-button" data-tab="sponsor"><svg aria-hidden="true"><use href="#i-grid"/></svg><span>小工具</span></button><button class="nav-button" data-tab="settings"><svg aria-hidden="true"><use href="#i-settings"/></svg><span>设置</span></button></nav>

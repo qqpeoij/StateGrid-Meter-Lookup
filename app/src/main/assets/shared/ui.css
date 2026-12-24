@@ -237,6 +237,37 @@ details.ts-acc > .ts-acc-body { padding: 12px 14px 14px; }
 [data-theme="dark"] .ts-mini-btn, [data-theme="dark"] .ts-state-seg { background: #1a2d27; border-color: #2b4a3f; color: #d6ebe2; }
 [data-theme="dark"] .ts-state-seg button.active { background: #2c7a66; color: #fff; }
 [data-theme="dark"] .detail-gps-card { background: #162420; border-color: #243a33; }
+/* --- v4.2.2 Settings Category Hub & Sub-Page Bar --- */
+.settings-cat-menu { display: flex; flex-direction: column; gap: 9px; margin-bottom: 12px; }
+.settings-cat-card {
+  display: flex; align-items: center; gap: 12px; width: 100%; text-align: left;
+  padding: 13px 14px; border-radius: 16px;
+  border: 1px solid var(--ts-line); background: var(--ts-surface);
+  box-shadow: var(--ts-shadow-sm);
+}
+.settings-cat-card:active { background: var(--ts-soft); transform: scale(0.99); }
+.settings-cat-ico {
+  width: 40px; height: 40px; border-radius: 12px; flex-shrink: 0;
+  display: grid; place-items: center; font-size: 20px;
+  background: var(--ts-soft); border: 1px solid var(--ts-line);
+}
+.settings-cat-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.settings-cat-body strong { font-size: 14.5px; color: var(--ts-ink); }
+.settings-cat-body small { font-size: 11.5px; color: var(--ts-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.settings-sub-bar {
+  display: flex; align-items: center; gap: 10px;
+  margin: 0 0 10px; padding: 6px 2px;
+}
+.settings-sub-back {
+  padding: 6px 12px; border-radius: 10px;
+  border: 1px solid var(--ts-line); background: var(--ts-surface);
+  color: var(--ts-ink); font-size: 13px; font-weight: 700;
+}
+.settings-sub-back:active { background: var(--ts-soft); }
+.settings-sub-bar strong { font-size: 15px; color: var(--ts-ink); }
+[data-theme="dark"] .settings-cat-card { background: #162420; border-color: #243a33; }
+[data-theme="dark"] .settings-cat-ico { background: #1c322c; border-color: #2a473f; }
+[data-theme="dark"] .settings-sub-back { background: #162420; border-color: #243a33; color: #d8eee4; }
 
 .ts-cat-row { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 12px; }
 .ts-cat-btn {

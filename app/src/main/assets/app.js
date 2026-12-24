@@ -1241,30 +1241,59 @@
       el.innerHTML='<strong>v4.0 内核状态</strong> · '+esc(e.message||'读取中');
     }
   }
-  function filterSettingsCmdk(){
-    const inp=$('settings-cmdk-input'),clr=$('settings-cmdk-clear'),empty=$('settings-cmdk-empty');
-    if(!inp)return;
-    const q=String(inp.value||'').trim().toLowerCase();
-    if(clr)clr.classList.toggle('hidden',!q);
-    let shown=0;
-    document.querySelectorAll('#view-settings .settings-group').forEach(grp=>{
-      const rows=grp.querySelectorAll('.setting-row');
-      const headHit=!q||String((grp.querySelector('h3')||{}).textContent||'').toLowerCase().includes(q);
-      let rowHits=0;
-      rows.forEach(r=>{
-        const hit=!q||headHit||String(r.textContent||'').toLowerCase().includes(q);
-        r.classList.toggle('hidden',!hit);
-        if(hit)rowHits++;
+  const SETTINGS_CAT_TITLES={custom:'界面与标签自定义',display:'显示与长辈关怀',scan:'户外扫码与反馈',field:'查询与外勤偏好',sync:'同步、地图与权限',about:'安全、更新与维护'};
+  let activeSettingsCat='';
+  function syncSettingsView(){
+    const inp=$('settings-cmdk-input'),menu=$('settings-cat-menu'),subBar=$('settings-sub-bar'),subTitle=$('settings-sub-title'),empty=$('settings-cmdk-empty');
+    const q=inp?String(inp.value||'').trim().toLowerCase():'';
+    if($('settings-cmdk-clear'))$('settings-cmdk-clear').classList.toggle('hidden',!q);
+    if(q){
+      if(menu)menu.classList.add('hidden');
+      if(subBar)subBar.classList.add('hidden');
+      let shown=0;
+      document.querySelectorAll('#view-settings .settings-group').forEach(grp=>{
+        const rows=grp.querySelectorAll('.setting-row');
+        const headHit=String((grp.querySelector('h3')||{}).textContent||'').toLowerCase().includes(q);
+        let rowHits=0;
+        rows.forEach(r=>{
+          const hit=headHit||String(r.textContent||'').toLowerCase().includes(q);
+          r.classList.toggle('hidden',!hit);
+          if(hit)rowHits++;
+        });
+        const grpHit=headHit||rowHits>0||String(grp.textContent||'').toLowerCase().includes(q);
+        grp.classList.toggle('hidden',!grpHit);
+        if(grpHit)shown++;
       });
-      const grpHit=!q||headHit||rowHits>0||String(grp.textContent||'').toLowerCase().includes(q);
-      grp.classList.toggle('hidden',!grpHit);
-      if(grpHit)shown++;
-    });
-    if(empty)empty.classList.toggle('hidden',!q||shown>0);
+      if(empty)empty.classList.toggle('hidden',shown>0);
+      return;
+    }
+    if(empty)empty.classList.add('hidden');
+    if(!activeSettingsCat){
+      if(menu)menu.classList.remove('hidden');
+      if(subBar)subBar.classList.add('hidden');
+      document.querySelectorAll('#view-settings .settings-group').forEach(grp=>{
+        grp.classList.add('hidden');
+        grp.querySelectorAll('.setting-row').forEach(r=>r.classList.remove('hidden'));
+      });
+    }else{
+      if(menu)menu.classList.add('hidden');
+      if(subBar)subBar.classList.remove('hidden');
+      if(subTitle)subTitle.textContent=SETTINGS_CAT_TITLES[activeSettingsCat]||'设置';
+      document.querySelectorAll('#view-settings .settings-group').forEach(grp=>{
+        const show=grp.dataset.settingsCat===activeSettingsCat;
+        grp.classList.toggle('hidden',!show);
+        grp.querySelectorAll('.setting-row').forEach(r=>r.classList.remove('hidden'));
+      });
+      const scroller=$('settings-scroll');
+      if(scroller)scroller.scrollTop=0;
+    }
   }
+  function filterSettingsCmdk(){syncSettingsView();}
   if($('settings-cmdk-input'))$('settings-cmdk-input').addEventListener('input',filterSettingsCmdk);
   if($('settings-cmdk-clear'))$('settings-cmdk-clear').onclick=()=>{$('settings-cmdk-input').value='';filterSettingsCmdk();$('settings-cmdk-input').focus();};
-  function switchTab(tab){if(busy())return;if(!['query','history','data','sponsor','settings'].includes(tab))tab='query';if(homeChromeCollapsed||chromeAnimating){if(tab==='query')$('results-scroll').scrollTop=0;setHomeChromeCollapsed(false,true)}state.tab=tab;['query','history','data','sponsor','settings'].forEach(t=>$('view-'+t).classList.toggle('hidden',t!==tab));document.querySelectorAll('[data-tab]').forEach(el=>{const active=el.dataset.tab===tab;el.classList.toggle('active',active);if(active)el.setAttribute('aria-current','page');else el.removeAttribute('aria-current')});if(tab!=='query')$('search-input').blur();updateBackToTop();save();if(ready&&tab==='history')refreshHistory();if(tab==='data'){if(ready){refreshStats();refreshDiagnostics();}refreshDatabases();refreshCoreStatusCard();}if(tab==='sponsor')renderToolbox();if(tab==='settings'){if(ready){refreshNativeSettings();send('getPermissionsStatus',[]);}renderCustomTagsSettings();renderDetailAndTaskPrefs();syncSettingsUI();}}
+  document.querySelectorAll('[data-open-set-cat]').forEach(btn=>btn.onclick=()=>{activeSettingsCat=btn.dataset.openSetCat||'';syncSettingsView();});
+  if($('settings-sub-back'))$('settings-sub-back').onclick=()=>{activeSettingsCat='';syncSettingsView();};
+  function switchTab(tab){if(busy())return;if(!['query','history','data','sponsor','settings'].includes(tab))tab='query';if(homeChromeCollapsed||chromeAnimating){if(tab==='query')$('results-scroll').scrollTop=0;setHomeChromeCollapsed(false,true)}state.tab=tab;['query','history','data','sponsor','settings'].forEach(t=>$('view-'+t).classList.toggle('hidden',t!==tab));document.querySelectorAll('[data-tab]').forEach(el=>{const active=el.dataset.tab===tab;el.classList.toggle('active',active);if(active)el.setAttribute('aria-current','page');else el.removeAttribute('aria-current')});if(tab!=='query')$('search-input').blur();updateBackToTop();save();if(ready&&tab==='history')refreshHistory();if(tab==='data'){if(ready){refreshStats();refreshDiagnostics();}refreshDatabases();refreshCoreStatusCard();}if(tab==='sponsor')renderToolbox();if(tab==='settings'){if($('settings-cmdk-input'))$('settings-cmdk-input').value='';activeSettingsCat='';if(ready){refreshNativeSettings();send('getPermissionsStatus',[]);}renderCustomTagsSettings();renderDetailAndTaskPrefs();syncSettingsUI();syncSettingsView();}}
   function openInputModal(opts,onConfirm){
     modalReturnFocus=document.activeElement;
     inputModalHandler=onConfirm;
@@ -2037,7 +2066,7 @@
   window.onScanAvailable=function(){if(ready&&!busy()){if(pendingBarcode)drainPendingBarcode();else if(Array.isArray(pendingBatch)&&pendingBatch.length)drainPendingBatch();else native('consumeScan')}};
   window.persistState=function(){if(state.query.trim()&&total>0)pushRecentQuery(state.query,state.mode);state.scroll=$('results-scroll').scrollTop;saveNow()};
   window.onAfterDial=function(){if(state.dialNudge&&!$('detail').classList.contains('hidden')&&currentDetail){dialNudgeActive=true;renderDetail(currentDetail);}};
-  window.handleBack=function(){if(busy())return true;if($('cat-tags-modal')&&!$('cat-tags-modal').classList.contains('hidden')){$('cat-tags-modal').classList.add('hidden');return true}if($('task-add-modal')&&!$('task-add-modal').classList.contains('hidden')){$('task-add-modal').classList.add('hidden');return true}if($('detail-more-menu')&&!$('detail-more-menu').classList.contains('hidden')){$('detail-more-menu').classList.add('hidden');if($('detail-more-btn'))$('detail-more-btn').setAttribute('aria-expanded','false');return true}if($('box-photo-overlay')&&!$('box-photo-overlay').classList.contains('hidden')){$('box-photo-overlay').classList.add('hidden');return true}if($('photo-overlay')&&!$('photo-overlay').classList.contains('hidden')){$('photo-overlay').classList.add('hidden');return true}if($('field-edit-modal')&&!$('field-edit-modal').classList.contains('hidden')){$('field-edit-modal').classList.add('hidden');activeFieldEdit=null;return true}if($('box-profile-modal')&&!$('box-profile-modal').classList.contains('hidden')){$('box-profile-modal').classList.add('hidden');return true}if($('tail-keypad-modal')&&!$('tail-keypad-modal').classList.contains('hidden')){$('tail-keypad-modal').classList.add('hidden');return true}if($('sms-template-modal')&&!$('sms-template-modal').classList.contains('hidden')){$('sms-template-modal').classList.add('hidden');return true}if($('area-stats-modal')&&!$('area-stats-modal').classList.contains('hidden')){$('area-stats-modal').classList.add('hidden');return true}if($('snapshots-modal')&&!$('snapshots-modal').classList.contains('hidden')){$('snapshots-modal').classList.add('hidden');return true}if($('task-import-modal')&&!$('task-import-modal').classList.contains('hidden')){$('task-import-modal').classList.add('hidden');return true}if($('nearby-modal')&&!$('nearby-modal').classList.contains('hidden')){$('nearby-modal').classList.add('hidden');return true}if($('privacy-modal')&&!$('privacy-modal').classList.contains('hidden')){$('privacy-modal').classList.add('hidden');return true}if($('tasks-modal')&&!$('tasks-modal').classList.contains('hidden')){$('tasks-modal').classList.add('hidden');return true}if($('onboarding-modal')&&!$('onboarding-modal').classList.contains('hidden')){finishOnboarding();return true}if($('diff-modal')&&!$('diff-modal').classList.contains('hidden')){$('diff-modal').classList.add('hidden');return true}if(!$('migrate-modal').classList.contains('hidden')){closeMigrateModal();return true}if(!$('note-modal').classList.contains('hidden')){closeNoteModal();return true}if(!$('input-modal').classList.contains('hidden')){closeInputModal();return true}if(!$('advanced-modal').classList.contains('hidden')){closeAdvanced(false);return true}if(!$('qr-overlay').classList.contains('hidden')){$('qr-overlay').classList.add('hidden');return true;}if(!$('confirm-modal').classList.contains('hidden')){$('confirm-modal').classList.add('hidden');return true}if(!$('detail').classList.contains('hidden')){closeDetail();return true}if(state.tab!=='query'){switchTab('query');return true}if(state.query.trim()){if(total>0)pushRecentQuery(state.query,state.mode);state.query='';if(state.mode==='scan'||state.mode==='boxExact')state.mode='all';$('search-input').value='';searchInputFocused=false;$('search-input').blur();updateFilters();search(false);return true}window.persistState();return false};
+  window.handleBack=function(){if(busy())return true;if($('cat-tags-modal')&&!$('cat-tags-modal').classList.contains('hidden')){$('cat-tags-modal').classList.add('hidden');return true}if($('task-add-modal')&&!$('task-add-modal').classList.contains('hidden')){$('task-add-modal').classList.add('hidden');return true}if($('detail-more-menu')&&!$('detail-more-menu').classList.contains('hidden')){$('detail-more-menu').classList.add('hidden');if($('detail-more-btn'))$('detail-more-btn').setAttribute('aria-expanded','false');return true}if($('box-photo-overlay')&&!$('box-photo-overlay').classList.contains('hidden')){$('box-photo-overlay').classList.add('hidden');return true}if($('photo-overlay')&&!$('photo-overlay').classList.contains('hidden')){$('photo-overlay').classList.add('hidden');return true}if($('field-edit-modal')&&!$('field-edit-modal').classList.contains('hidden')){$('field-edit-modal').classList.add('hidden');activeFieldEdit=null;return true}if($('box-profile-modal')&&!$('box-profile-modal').classList.contains('hidden')){$('box-profile-modal').classList.add('hidden');return true}if($('tail-keypad-modal')&&!$('tail-keypad-modal').classList.contains('hidden')){$('tail-keypad-modal').classList.add('hidden');return true}if($('sms-template-modal')&&!$('sms-template-modal').classList.contains('hidden')){$('sms-template-modal').classList.add('hidden');return true}if($('area-stats-modal')&&!$('area-stats-modal').classList.contains('hidden')){$('area-stats-modal').classList.add('hidden');return true}if($('snapshots-modal')&&!$('snapshots-modal').classList.contains('hidden')){$('snapshots-modal').classList.add('hidden');return true}if($('task-import-modal')&&!$('task-import-modal').classList.contains('hidden')){$('task-import-modal').classList.add('hidden');return true}if($('nearby-modal')&&!$('nearby-modal').classList.contains('hidden')){$('nearby-modal').classList.add('hidden');return true}if($('privacy-modal')&&!$('privacy-modal').classList.contains('hidden')){$('privacy-modal').classList.add('hidden');return true}if($('tasks-modal')&&!$('tasks-modal').classList.contains('hidden')){$('tasks-modal').classList.add('hidden');return true}if($('onboarding-modal')&&!$('onboarding-modal').classList.contains('hidden')){finishOnboarding();return true}if($('diff-modal')&&!$('diff-modal').classList.contains('hidden')){$('diff-modal').classList.add('hidden');return true}if(!$('migrate-modal').classList.contains('hidden')){closeMigrateModal();return true}if(!$('note-modal').classList.contains('hidden')){closeNoteModal();return true}if(!$('input-modal').classList.contains('hidden')){closeInputModal();return true}if(!$('advanced-modal').classList.contains('hidden')){closeAdvanced(false);return true}if(!$('qr-overlay').classList.contains('hidden')){$('qr-overlay').classList.add('hidden');return true;}if(!$('confirm-modal').classList.contains('hidden')){$('confirm-modal').classList.add('hidden');return true}if(!$('detail').classList.contains('hidden')){closeDetail();return true}if(state.tab!=='query'){if(state.tab==='settings'&&activeSettingsCat){activeSettingsCat='';syncSettingsView();return true}switchTab('query');return true}if(state.query.trim()){if(total>0)pushRecentQuery(state.query,state.mode);state.query='';if(state.mode==='scan'||state.mode==='boxExact')state.mode='all';$('search-input').value='';searchInputFocused=false;$('search-input').blur();updateFilters();search(false);return true}window.persistState();return false};
   $('search-input').value=state.query;updateFilters();switchTab(state.tab);
   $('search-input').addEventListener('compositionstart',()=>{isComposing=true});
   $('search-input').addEventListener('compositionend',e=>{isComposing=false;state.query=e.target.value;queueSearch()});
