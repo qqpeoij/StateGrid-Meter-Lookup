@@ -38,7 +38,9 @@ import java.util.concurrent.atomic.AtomicInteger;
 /** Local-first field lookup app. User records stay strictly on device; HTTPS is used only for update/notice checks. */
 public class MainActivity extends Activity {
     private static final String PAGE="https://tongshi.local/index.html";
-    private static final int IMPORT=41, SCAN=42, SAVE_IMAGE=43, EXPORT=44, EXPORT_NOTES=45, IMPORT_NOTES=46, EXPORT_DIFF=47, CAPTURE_PHOTO=48, EXPORT_TASK_ZIP=49, IMPORT_MERGE=50, VOICE_SEARCH=51, SCAN_EDIT_FIELD=52, CAPTURE_BOX_PHOTO=53, PICK_BOX_PHOTO=54;
+    private static final int IMPORT=41, SCAN=42, SAVE_IMAGE=43, EXPORT=44, EXPORT_NOTES=45, IMPORT_NOTES=46, EXPORT_DIFF=47, CAPTURE_PHOTO=48, EXPORT_TASK_ZIP=49, IMPORT_MERGE=50, VOICE_SEARCH=51, SCAN_EDIT_FIELD=52, CAPTURE_BOX_PHOTO=53, PICK_BOX_PHOTO=54, EXPORT_KML=55;
+    private byte[] pendingKmlBytes;
+    private String pendingKmlFileName;
     private static final int REQ_LOCATION=201, REQ_CAMERA_PHOTO=202, REQ_NEARBY_LOC=203, REQ_RECORD_AUDIO=204, REQ_ALL_PERMS=205, REQ_CAMERA_BOX_PHOTO=206;
     private static final String ACTION_QUICK_SCAN="cn.tongshi.lookup.ACTION_QUICK_SCAN";
     private static final String ACTION_QUICK_BATCH_SCAN="cn.tongshi.lookup.ACTION_QUICK_BATCH_SCAN";
@@ -133,12 +135,35 @@ public class MainActivity extends Activity {
         web.addJavascriptInterface(new Bridge(),"Android");
         coreBridge=new cn.tongshi.lookup.core.bridge.BridgeRouter(this,web)
                 .register("system.info",params->new JSONObject()
-                        .put("version","4.0.0")
+                        .put("version","4.2.1")
                         .put("schemaVersion",cn.tongshi.lookup.core.db.SchemaMigrations.TARGET_SCHEMA_VERSION)
                         .put("sdkInt",Build.VERSION.SDK_INT))
+                .register("card.setCols",params->store.setHomeCardColumns(params.optString("colsCsv","")))
+                .register("card.getCols",params->store.getHomeCardColumns())
                 .register("media.stats",params->cn.tongshi.lookup.core.media.MediaStoreManager.getStorageStats(MainActivity.this))
                 .register("camera.lenses",params->cn.tongshi.lookup.core.camera.Camera2LensProbe.probeSummaryJson(MainActivity.this))
-                .register("settings.schema",params->cn.tongshi.lookup.core.config.SettingsRegistry.describeSchema(MainActivity.this));
+                .register("settings.schema",params->cn.tongshi.lookup.core.config.SettingsRegistry.describeSchema(MainActivity.this))
+                .register("tags.setManual",params->store.setRecordManualTags(
+                        params.optString("databaseId",""),
+                        params.optLong("recordId",-1L),
+                        params.optString("tagsCsv","")))
+                .register("task.save",params->store.saveTaskItemMeta(
+                        params.optString("databaseId",""),
+                        params.optLong("recordId",-1L),
+                        params.optString("tagsCsv",""),
+                        params.optString("note","")))
+                .register("task.remove",params->store.removeTaskItem(
+                        params.optString("databaseId",""),
+                        params.optLong("recordId",-1L)))
+                .register("ovital.summary",params->{
+                    JSONObject s=store.getOvitalSummary(params.optString("databaseId",""));
+                    s.put("ovitalInstalled",isOvitalInstalled());
+                    return s;
+                })
+                .register("ovital.push",params->handleOvitalExport(params,"push"))
+                .register("ovital.share",params->handleOvitalExport(params,"share"))
+                .register("ovital.save",params->handleOvitalExport(params,"save"))
+                .register("ovital.openPoint",params->openSinglePointInOvital(params));
         web.addJavascriptInterface(coreBridge,"TSCoreBridge");
         web.setWebViewClient(new WebViewClient(){
             @Override public WebResourceResponse shouldInterceptRequest(WebView view,WebResourceRequest request){
@@ -1312,6 +1337,23 @@ public class MainActivity extends Activity {
                 finally{exporting.set(false);}
             });return;
         }
+        if(request==EXPORT_KML){
+            byte[] kmlData=pendingKmlBytes;String kmlName=pendingKmlFileName;
+            pendingKmlBytes=null;pendingKmlFileName=null;
+            if(result==RESULT_OK&&data!=null&&data.getData()!=null&&kmlData!=null){
+                Uri uri=data.getData();
+                worker.execute(()->{
+                    try(OutputStream out=getContentResolver().openOutputStream(uri)){
+                        if(out==null)throw new IOException("无法写入目标文件");
+                        out.write(kmlData);out.flush();
+                        runOnUiThread(()->toast("已保存："+(kmlName==null?"定位文件.kml":kmlName)));
+                    }catch(Exception e){
+                        runOnUiThread(()->toast("保存失败："+message(e)));
+                    }
+                });
+            }
+            return;
+        }
         if(request==EXPORT_NOTES){
             final String databaseId=exportDatabaseId,name=exportName;
             exportDatabaseId=null;exportName=null;
@@ -2112,6 +2154,105 @@ public class MainActivity extends Activity {
         }else{
             openAddressSearchMap(cleanAddr.isEmpty()?safeLabel:cleanAddr);
         }
+    }
+    private boolean isOvitalInstalled(){
+        try{getPackageManager().getPackageInfo("com.ovital.ovitalMap",0);return true;}
+        catch(Exception e){return false;}
+    }
+    private JSONObject handleOvitalExport(JSONObject params,String action) throws Exception{
+        JSONObject exp=store.buildOvitalKmlExport(
+                params.optString("databaseId",""),
+                params.optString("areaFilter",""),
+                params.optString("categoriesCsv",""),
+                params.optBoolean("byBox",true),
+                params.optBoolean("useGcj02",false),
+                params.optBoolean("groupByDistrict",false),
+                params.optBoolean("maskPhone",true));
+        int ptCount=exp.optInt("pointCount",0);
+        if(ptCount<=0)throw new IllegalStateException("当前筛选条件下没有已记录 GPS 的点位");
+        String fileName=exp.getString("fileName");
+        boolean isKmz=exp.optBoolean("isKmz",false);
+        byte[] bytes=java.util.Base64.getDecoder().decode(exp.getString("bytesB64"));
+        File dir=new File(getCacheDir(),"exports");
+        if(!dir.exists())dir.mkdirs();
+        File outFile=new File(dir,fileName);
+        try(FileOutputStream fos=new FileOutputStream(outFile)){fos.write(bytes);fos.flush();}
+        Uri uri=LocalFileProvider.uriFor("exports",fileName);
+        String mime=isKmz?"application/vnd.google-earth.kmz":"application/vnd.google-earth.kml+xml";
+        runOnUiThread(()->{
+            if("save".equals(action)){
+                pendingKmlBytes=bytes;pendingKmlFileName=fileName;
+                Intent create=new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                create.addCategory(Intent.CATEGORY_OPENABLE);
+                create.setType(mime);
+                create.putExtra(Intent.EXTRA_TITLE,fileName);
+                try{startActivityForResult(create,EXPORT_KML);}catch(Exception e){toast("无法打开系统保存器："+message(e));}
+            }else if("share".equals(action)){
+                Intent send=new Intent(Intent.ACTION_SEND);
+                send.setType(mime);
+                send.putExtra(Intent.EXTRA_STREAM,uri);
+                send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                try{startActivity(Intent.createChooser(send,"分享 KML 地图文件"));}catch(Exception e){toast("无法调起分享："+message(e));}
+            }else{
+                Intent view=new Intent(Intent.ACTION_VIEW);
+                view.setDataAndType(uri,mime);
+                view.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                if(isOvitalInstalled()){
+                    view.setPackage("com.ovital.ovitalMap");
+                    try{startActivity(view);}
+                    catch(Exception e){
+                        view.setPackage(null);
+                        try{startActivity(Intent.createChooser(view,"选择奥维互动地图打开"));}
+                        catch(Exception e2){toast("唤起奥维失败，请改用「分享」发给奥维");}
+                    }
+                }else{
+                    toast("未检测到奥维互动地图，请选择其他地图或先安装奥维");
+                    try{startActivity(Intent.createChooser(view,"选择地图应用打开"));}
+                    catch(Exception e){toast("未找到可打开 KML 的地图应用");}
+                }
+            }
+        });
+        exp.remove("bytesB64");
+        exp.put("ovitalInstalled",isOvitalInstalled());
+        return exp;
+    }
+    private JSONObject openSinglePointInOvital(JSONObject params) throws Exception{
+        double lat=params.optDouble("lat",Double.NaN);
+        double lng=params.optDouble("lng",Double.NaN);
+        String label=params.optString("label","电表位置").trim();
+        String desc=params.optString("description","").trim();
+        String cat=params.optString("category","normal");
+        if(Double.isNaN(lat)||Double.isNaN(lng))throw new IllegalArgumentException("无效坐标");
+        String kml=cn.tongshi.lookup.core.export.KmlExporter.buildSinglePointKml(label,lat,lng,cat,desc);
+        File dir=new File(getCacheDir(),"exports");
+        if(!dir.exists())dir.mkdirs();
+        String fname="point_"+System.currentTimeMillis()+".kml";
+        File outFile=new File(dir,fname);
+        try(FileOutputStream fos=new FileOutputStream(outFile)){
+            fos.write(kml.getBytes(java.nio.charset.StandardCharsets.UTF_8));fos.flush();
+        }
+        Uri uri=LocalFileProvider.uriFor("exports",fname);
+        boolean installed=isOvitalInstalled();
+        runOnUiThread(()->{
+            if(installed){
+                try{
+                    Intent view=new Intent(Intent.ACTION_VIEW);
+                    view.setDataAndType(uri,"application/vnd.google-earth.kml+xml");
+                    view.setPackage("com.ovital.ovitalMap");
+                    view.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    startActivity(view);
+                    return;
+                }catch(Exception ignored){}
+                try{
+                    Intent geo=new Intent(Intent.ACTION_VIEW,Uri.parse("geo:"+lat+","+lng+"?q="+lat+","+lng+"("+Uri.encode(label)+")"));
+                    geo.setPackage("com.ovital.ovitalMap");
+                    startActivity(geo);
+                    return;
+                }catch(Exception ignored){}
+            }
+            toast("未检测到奥维互动地图，可在应用商店免费安装「奥维互动地图」");
+        });
+        return new JSONObject().put("ok",true).put("ovitalInstalled",installed);
     }
     private void openNavigationChooser(double gcjLat,double gcjLng,String label){
         try{

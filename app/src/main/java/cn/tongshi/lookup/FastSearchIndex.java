@@ -6,6 +6,15 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -142,6 +151,120 @@ final class FastSearchIndex {
                 stdAreas, addrs, namePys, areaPys,
                 remarks, nPhones, statuses, boxSet
         );
+    }
+
+    /** Serializes the flat search arrays to a compact binary snapshot for near-instant cold starts. */
+    boolean saveToFile(File target, int rev) {
+        if (target == null) return false;
+        File parent = target.getParentFile();
+        if (parent != null && !parent.exists() && !parent.mkdirs()) return false;
+        File tmp = new File(parent, target.getName() + ".tmp");
+        try (DataOutputStream out = new DataOutputStream(new BufferedOutputStream(new FileOutputStream(tmp), 65536))) {
+            out.writeInt(0x54534931); // "TSI1"
+            out.writeInt(1);          // format version
+            writeStr(out, datasetId);
+            out.writeInt(rev);
+            out.writeInt(size);
+            for (int i = 0; i < size; i++) out.writeLong(id[i]);
+            writeStrArray(out, account, size);
+            writeStrArray(out, name, size);
+            writeStrArray(out, asset, size);
+            writeStrArray(out, area, size);
+            writeStrArray(out, phone, size);
+            writeStrArray(out, boxAsset, size);
+            writeStrArray(out, boxRow, size);
+            writeStrArray(out, boxColumn, size);
+            writeStrArray(out, standardArea, size);
+            writeStrArray(out, address, size);
+            writeStrArray(out, namePinyin, size);
+            writeStrArray(out, areaPinyin, size);
+            writeStrArray(out, noteRemark, size);
+            writeStrArray(out, notePhone, size);
+            writeStrArray(out, noteStatus, size);
+            out.flush();
+        } catch (Throwable ignored) {
+            //noinspection ResultOfMethodCallIgnored
+            tmp.delete();
+            return false;
+        }
+        if (target.exists() && !target.delete()) {
+            //noinspection ResultOfMethodCallIgnored
+            tmp.delete();
+            return false;
+        }
+        return tmp.renameTo(target);
+    }
+
+    /** Loads a precomputed binary index snapshot if header, row count, and revision match exactly. */
+    static FastSearchIndex loadFromFile(File file, String expectedDatasetId, int expectedRows, int expectedRev) {
+        if (file == null || !file.isFile() || expectedDatasetId == null) return null;
+        try (DataInputStream in = new DataInputStream(new BufferedInputStream(new FileInputStream(file), 65536))) {
+            int magic = in.readInt();
+            int ver = in.readInt();
+            if (magic != 0x54534931 || ver != 1) return null;
+            String dsId = readStr(in);
+            int rev = in.readInt();
+            int n = in.readInt();
+            if (!expectedDatasetId.equals(dsId) || rev != expectedRev || n != expectedRows || n < 0 || n > 500000) {
+                return null;
+            }
+            long[] ids = new long[n];
+            for (int i = 0; i < n; i++) ids[i] = in.readLong();
+            String[] accounts = readStrArray(in, n);
+            String[] names = readStrArray(in, n);
+            String[] assets = readStrArray(in, n);
+            String[] areas = readStrArray(in, n);
+            String[] phones = readStrArray(in, n);
+            String[] boxAssets = readStrArray(in, n);
+            String[] boxRows = readStrArray(in, n);
+            String[] boxCols = readStrArray(in, n);
+            String[] stdAreas = readStrArray(in, n);
+            String[] addrs = readStrArray(in, n);
+            String[] namePys = readStrArray(in, n);
+            String[] areaPys = readStrArray(in, n);
+            String[] remarks = readStrArray(in, n);
+            String[] nPhones = readStrArray(in, n);
+            String[] statuses = readStrArray(in, n);
+            Set<String> boxSet = ConcurrentHashMap.newKeySet();
+            for (int i = 0; i < n; i++) {
+                if (!boxAssets[i].isEmpty()) boxSet.add(boxAssets[i].toLowerCase(Locale.ROOT));
+            }
+            return new FastSearchIndex(
+                    dsId, n, ids,
+                    accounts, names, assets, areas, phones,
+                    boxAssets, boxRows, boxCols,
+                    stdAreas, addrs, namePys, areaPys,
+                    remarks, nPhones, statuses, boxSet
+            );
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static void writeStr(DataOutputStream out, String s) throws IOException {
+        if (s == null || s.isEmpty()) { out.writeInt(0); return; }
+        byte[] b = s.getBytes(StandardCharsets.UTF_8);
+        out.writeInt(b.length);
+        out.write(b);
+    }
+
+    private static String readStr(DataInputStream in) throws IOException {
+        int len = in.readInt();
+        if (len <= 0) return "";
+        if (len > 4 * 1024 * 1024) throw new IOException("string too large");
+        byte[] b = new byte[len];
+        in.readFully(b);
+        return new String(b, StandardCharsets.UTF_8);
+    }
+
+    private static void writeStrArray(DataOutputStream out, String[] arr, int n) throws IOException {
+        for (int i = 0; i < n; i++) writeStr(out, arr[i]);
+    }
+
+    private static String[] readStrArray(DataInputStream in, int n) throws IOException {
+        String[] arr = new String[n];
+        for (int i = 0; i < n; i++) arr[i] = readStr(in);
+        return arr;
     }
 
     /** O(log N) in-place note update so editing a note never forces a 35k-row index rebuild. */

@@ -192,3 +192,92 @@ details.ts-acc > .ts-acc-body { padding: 12px 14px 14px; }
   font-size: 12px; color: var(--ts-sub); line-height: 1.55;
 }
 .ts-arch-card strong { color: var(--ts-ink); }
+
+/* --- v4.1 Category Tag Chips & Ovital Hub --- */
+.ts-chip.ev { background: #dbeafe; color: #1d4ed8; border-color: #93c5fd; }
+.ts-chip.gps { background: #ecfeff; color: #0e7490; border-color: #a5f3fc; }
+.ts-chip.volt { background: #f1f5f9; color: #334155; border-color: #cbd5e1; font-variant-numeric: tabular-nums; }
+.ts-chip.task { background: #ede9fe; color: #6d28d9; border-color: #c4b5fd; font-weight: 700; }
+.ts-chip.task-btn { cursor: pointer; background: #ede9fe; color: #5b21b6; border: 1px solid #a78bfa; font-weight: 700; }
+.ts-chip.task-btn:active { background: #ddd6fe; }
+.ts-chip.col { background: rgba(22, 116, 99, 0.06); color: #2f554b; border-color: rgba(22, 116, 99, 0.22); }
+.ts-badge-row.nowrap-scroll { flex-wrap: nowrap; overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-width: none; padding-bottom: 2px; }
+.ts-badge-row.nowrap-scroll::-webkit-scrollbar { display: none; }
+[data-theme="dark"] .ts-chip.ev { background: #162b4d; color: #93c5fd; border-color: #264880; }
+[data-theme="dark"] .ts-chip.gps { background: #10323a; color: #67e8f9; border-color: #1f5561; }
+[data-theme="dark"] .ts-chip.volt { background: #1f2e2b; color: #cbd5e1; border-color: #334a45; }
+[data-theme="dark"] .ts-chip.task, [data-theme="dark"] .ts-chip.task-btn { background: #2e1d52; color: #e9d5ff; border-color: #7c3aed; }
+[data-theme="dark"] .ts-chip.col { background: rgba(67, 194, 162, 0.12); color: #c7e6dc; border-color: rgba(67, 194, 162, 0.28); }
+/* --- v4.2.1 4-Tab Customizer Panel --- */
+.ts-cust-tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin: 8px 0 12px; }
+.ts-cust-tab { padding: 8px 4px; border-radius: 10px; border: 1px solid var(--ts-line); background: var(--ts-bg); color: var(--ts-sub); font-size: 12px; font-weight: 600; text-align: center; }
+.ts-cust-tab.active { background: var(--ts-ink); color: #fff; border-color: var(--ts-ink); }
+.ts-cust-pane { display: flex; flex-direction: column; gap: 7px; }
+.ts-cust-pane.hidden { display: none; }
+.ts-cust-subttl { font-size: 11.5px; font-weight: 700; color: var(--ts-ink); margin: 4px 0 2px; }
+.ts-cust-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 10px; border: 1px solid var(--ts-line); border-radius: 11px; background: var(--ts-bg); }
+.ts-cust-row > span { flex: 1; min-width: 0; font-size: 12.5px; font-weight: 600; color: var(--ts-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ts-cust-row-ctrls { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.ts-mini-btn { height: 26px; min-width: 26px; padding: 0 7px; border-radius: 7px; border: 1px solid var(--ts-line); background: var(--ts-surface); color: var(--ts-text); font-size: 11px; font-weight: 600; }
+.ts-mini-btn.active { background: var(--ts-teal); color: #fff; border-color: var(--ts-teal); }
+.ts-state-seg { display: inline-flex; border: 1px solid var(--ts-line); border-radius: 8px; overflow: hidden; background: var(--ts-surface); }
+.ts-state-seg button { padding: 4px 7px; font-size: 11px; font-weight: 600; color: var(--ts-sub); border-right: 1px solid var(--ts-line); }
+.ts-state-seg button:last-child { border-right: 0; }
+.ts-state-seg button.active { background: var(--ts-ink); color: #fff; }
+/* --- v4.2.1 Compact GPS strip card & 3-column action row --- */
+.detail-gps-card { margin: 8px 0 10px; border: 1px solid var(--ts-line); border-radius: 14px; background: var(--ts-surface); overflow: hidden; }
+.detail-gps-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 11px; font-size: 12px; color: var(--ts-text); }
+.detail-gps-head span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.detail-gps-card .box-static-map { display: block; width: 100%; height: 104px; object-fit: cover; margin: 0; border: 0; border-top: 1px solid var(--ts-line); border-radius: 0; }
+.detail-actions-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; margin: 8px 0 6px; }
+.detail-actions-3 .field-tool-btn { justify-content: center; text-align: center; padding: 8px 5px; font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+[data-theme="dark"] .ts-cust-row { background: #14221d; border-color: #264037; }
+[data-theme="dark"] .ts-cust-tab { background: #14221d; border-color: #264037; color: #b7d2c8; }
+[data-theme="dark"] .ts-cust-tab.active { background: #2c7a66; border-color: #2c7a66; color: #fff; }
+[data-theme="dark"] .ts-mini-btn, [data-theme="dark"] .ts-state-seg { background: #1a2d27; border-color: #2b4a3f; color: #d6ebe2; }
+[data-theme="dark"] .ts-state-seg button.active { background: #2c7a66; color: #fff; }
+[data-theme="dark"] .detail-gps-card { background: #162420; border-color: #243a33; }
+
+.ts-cat-row { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 12px; }
+.ts-cat-btn {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 5px 10px; border-radius: 999px;
+  border: 1px solid var(--ts-line); background: var(--ts-surface);
+  color: var(--ts-sub); font-size: 12px; font-weight: 600;
+}
+.ts-cat-btn.active {
+  background: var(--ts-teal); color: #fff; border-color: var(--ts-teal);
+}
+.ts-cat-btn.auto {
+  border-style: dashed; border-color: var(--ts-teal); color: var(--ts-teal);
+}
+.ts-cat-btn.auto.active { border-style: solid; color: #fff; }
+
+.ts-ovital-stats {
+  display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 10px 0 12px;
+}
+.ts-ovital-stat {
+  padding: 10px 8px; border-radius: 12px; text-align: center;
+  background: var(--ts-soft); border: 1px solid var(--ts-line);
+}
+.ts-ovital-stat strong { display: block; font-size: 18px; color: var(--ts-ink); font-variant-numeric: tabular-nums; }
+.ts-ovital-stat small { font-size: 10.5px; color: var(--ts-muted); }
+.ts-ovital-cats { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 10px; }
+.ts-ovital-cats label {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 5px 10px; border-radius: 10px; font-size: 12px;
+  background: var(--ts-soft); border: 1px solid var(--ts-line); color: var(--ts-text);
+}
+.ts-ovital-note {
+  font-size: 11.5px; color: var(--ts-muted); line-height: 1.5;
+  padding: 8px 10px; border-radius: 10px; background: var(--ts-soft);
+  margin: 6px 0 10px;
+}
+.ts-ovital-opt {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 8px; font-size: 12.5px; color: var(--ts-text); padding: 6px 0;
+}
+.ts-ovital-opt select {
+  padding: 5px 8px; border-radius: 9px; border: 1px solid var(--ts-line);
+  background: var(--ts-surface); color: var(--ts-text); font-size: 12px;
+}

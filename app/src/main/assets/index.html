@@ -58,7 +58,7 @@
       <form id="search-form" role="search" autocomplete="off"><div class="search-box"><svg class="search-icon" aria-hidden="true"><use href="#i-search"/></svg><label class="sr-only" for="search-input">搜索户号、户名、电表资产号或表箱资产号</label><input id="search-input" type="search" inputmode="search" enterkeyhint="search" placeholder="户号 / 户名 / 电表资产号 / 表箱资产号" spellcheck="false" autocapitalize="off"><button id="voice-search-btn" type="button" class="voice-search-btn" aria-label="语音搜尾号或户名" title="语音搜尾号">🎤</button><button id="clear-search" type="button" class="clear-search hidden" aria-label="清空搜索"><svg><use href="#i-close"/></svg></button></div></form>
       <div id="quick-history-bar" class="quick-history-bar hidden" aria-label="最近搜索记录"></div>
       <div class="filters" role="group" aria-label="查询范围"><button class="filter active" data-mode="all" aria-pressed="true">全部</button><button class="filter" data-mode="account" aria-pressed="false">户号</button><button class="filter" data-mode="name" aria-pressed="false">户名</button><button class="filter" data-mode="asset" aria-pressed="false" aria-label="按电表资产号查询">电表</button><button class="filter" data-mode="box" aria-pressed="false" aria-label="按表箱资产号查询">表箱</button><button id="advanced-toggle" type="button" class="advanced-toggle" aria-label="高级筛选" aria-expanded="false" aria-controls="advanced-modal"><svg aria-hidden="true"><use href="#i-filter"/></svg><span>高级</span><span id="advanced-badge" class="advanced-badge hidden">0</span></button></div>
-      <div id="advanced-summary" class="advanced-summary hidden" role="status"><span id="advanced-summary-text"></span><button id="advanced-export" type="button" class="advanced-export">导出CSV</button><button id="advanced-clear" type="button" class="advanced-clear">清除筛选</button></div>
+      <div id="advanced-summary" class="advanced-summary hidden" role="status"><span id="advanced-summary-text"></span><button id="advanced-kml-btn" type="button" class="advanced-export">导出KML</button><button id="advanced-export" type="button" class="advanced-export">导出CSV</button><button id="advanced-clear" type="button" class="advanced-clear">清除筛选</button></div>
       <div id="remote-notice-banner" class="remote-notice hidden" role="status"><div class="remote-notice-body"><strong id="remote-notice-title"></strong><p id="remote-notice-content"></p></div><div class="remote-notice-actions"><button id="remote-notice-link" type="button" class="setting-action-btn hidden">查看</button><button id="remote-notice-close" type="button" class="icon-button" aria-label="关闭公告"><svg><use href="#i-close"/></svg></button></div></div>
       <div class="scan-row"><button id="scan-button" class="scan-button"><svg aria-hidden="true"><use href="#i-scan"/></svg>扫码查询<span class="scan-hint">电表 / 表箱</span></button><button id="batch-scan-button" type="button" class="batch-scan-button" aria-label="开启连续扫码">连扫</button><button id="open-tail-pad-btn" type="button" class="batch-scan-button task-chip-btn" aria-label="大键盘快输电表后5位">尾号</button><button id="open-tasks-btn" type="button" class="batch-scan-button task-chip-btn" aria-label="今日任务清单">任务<span id="tasks-badge" class="tasks-badge hidden">0</span></button><button id="open-nearby-btn" type="button" class="batch-scan-button task-chip-btn" aria-label="附近表箱雷达">附近</button></div>
     </div>
@@ -90,36 +90,47 @@
         <div id="trash-list" class="migrate-list"></div>
       </section>
       <section class="import-card"><div class="import-title"><svg aria-hidden="true"><use href="#i-upload"/></svg>添加数据库</div><p class="import-description">支持直接选择 Excel（.xlsx）或 CSV 文件（多工作表 Excel 可选导入哪一页），也支持微信/QQ 用其他应用直接打开导入。每次导入都会新增并切换到一份数据库，旧库和各自记录保留。<span class="import-columns">可新增“手机号码”列，也支持同栏填写多个斜杠或换行分隔号码，导入后均可直接拨号。</span><span class="import-columns">还可增加“表箱资产号”列，同箱电表扫码即可查看整箱宫格；没有此列也能正常使用。</span></p><div id="import-feedback" class="error-note hidden" role="status"></div><button id="import-button" class="import-button"><svg aria-hidden="true"><use href="#i-upload"/></svg>导入 CSV / Excel 文件</button></section>
-      <section class="diag-card" id="team-bundle-card" aria-label="班组扫码一键导入">
-        <div class="diag-head"><h3>班组扫码一键导入（配置 + 加密台账）</h3><span class="diag-sub">仅限同事线下当面分享</span></div>
-        <p class="box-loc-note" style="margin:0 0 8px">扫码自动配置坚果云、高德 Key、软件设置与可选小工具/OCR配置，并解密导入数据库；二维码不含分享密码。</p>
+      <section class="diag-card" id="ovital-shortcut-card" aria-label="奥维地图互联">
+        <div class="diag-head"><h3>奥维地图互联（KML / KMZ）</h3><span class="diag-sub">推荐配「天地图影像」零偏移</span></div>
         <div class="setting-inline-actions">
-          <button id="data-scan-bundle-btn" type="button" class="setting-action-btn">扫码导入配置与数据库</button>
-          <button id="data-pack-bundle-btn" type="button" class="setting-action-btn">打包上传班组分享包</button>
-          <button id="data-show-bundle-qr" type="button" class="setting-action-btn">展示分享二维码</button>
-        </div>
-        <div id="bundle-qr-panel" class="webdav-qr-panel hidden">
-          <img id="bundle-qr-img" alt="班组一键导入二维码（配置 + 加密数据库）">
-          <p class="box-loc-note">同事在【数据】页点击「扫码导入配置与数据库」扫描此码，并输入您设置的分享密码即可导入（二维码不含密码，请当面告知）。</p>
+          <button id="open-ovital-data" type="button" class="setting-action-btn" style="font-weight:700">🗺 一键推送至奥维地图</button>
         </div>
       </section>
-      <section class="diag-card" id="data-tools-card" aria-label="备注备份与台账对比">
-        <div class="diag-head"><h3>备注备份与台账对比</h3><span class="diag-sub">加密备份防泄露 · 新旧表差异核查</span></div>
-        <div class="setting-inline-actions">
-          <button id="export-notes-backup" type="button" class="setting-action-btn">导出备注/坐标包</button>
-          <button id="import-notes-backup" type="button" class="setting-action-btn">导入备注/坐标包</button>
-          <button id="open-diff-modal" type="button" class="setting-action-btn">对比新旧台账差异</button>
-          <button id="open-tasks-data" type="button" class="setting-action-btn">今日任务清单</button>
-          <button id="open-nearby-data" type="button" class="setting-action-btn">附近表箱雷达</button>
-          <button id="import-merge-btn" type="button" class="setting-action-btn">增量更新当前库</button>
-          <button id="open-snapshots-btn" type="button" class="setting-action-btn">快照回滚</button>
+      <details class="ts-acc">
+        <summary>高级运维：班组分享 / 备份 / 对比 / 体检</summary>
+        <div class="ts-acc-body">
+          <section class="diag-card" id="team-bundle-card" aria-label="班组扫码一键导入" style="margin-top:0">
+            <div class="diag-head"><h3>班组扫码一键导入（配置 + 加密台账）</h3><span class="diag-sub">仅限同事线下当面分享</span></div>
+            <p class="box-loc-note" style="margin:0 0 8px">扫码自动配置坚果云、高德 Key、软件设置与可选小工具/OCR配置，并解密导入数据库；二维码不含分享密码。</p>
+            <div class="setting-inline-actions">
+              <button id="data-scan-bundle-btn" type="button" class="setting-action-btn">扫码导入配置与数据库</button>
+              <button id="data-pack-bundle-btn" type="button" class="setting-action-btn">打包上传班组分享包</button>
+              <button id="data-show-bundle-qr" type="button" class="setting-action-btn">展示分享二维码</button>
+            </div>
+            <div id="bundle-qr-panel" class="webdav-qr-panel hidden">
+              <img id="bundle-qr-img" alt="班组一键导入二维码（配置 + 加密数据库）">
+              <p class="box-loc-note">同事在【数据】页点击「扫码导入配置与数据库」扫描此码，并输入您设置的分享密码即可导入（二维码不含密码，请当面告知）。</p>
+            </div>
+          </section>
+          <section class="diag-card" id="data-tools-card" aria-label="备注备份与台账对比">
+            <div class="diag-head"><h3>备注备份与台账对比</h3><span class="diag-sub">加密备份防泄露 · 新旧表差异核查</span></div>
+            <div class="setting-inline-actions">
+              <button id="export-notes-backup" type="button" class="setting-action-btn">导出备注/坐标包</button>
+              <button id="import-notes-backup" type="button" class="setting-action-btn">导入备注/坐标包</button>
+              <button id="open-diff-modal" type="button" class="setting-action-btn">对比新旧台账差异</button>
+              <button id="open-tasks-data" type="button" class="setting-action-btn">今日任务清单</button>
+              <button id="open-nearby-data" type="button" class="setting-action-btn">附近表箱雷达</button>
+              <button id="import-merge-btn" type="button" class="setting-action-btn">增量更新当前库</button>
+              <button id="open-snapshots-btn" type="button" class="setting-action-btn">快照回滚</button>
+            </div>
+          </section>
+          <section id="data-diagnostics" class="diag-card" aria-label="台账体检与台区分布">
+            <div class="diag-head"><h3>台账体检与台区分布</h3><span id="diag-status" class="diag-sub">实时统计</span></div>
+            <div id="diag-body"><div class="database-loading">正在分析当前数据库…</div></div>
+          </section>
+          <div id="v4-core-stats" class="ts-arch-card"><strong>v4.1 内核状态</strong> · 正在读取相机镜头、磁盘媒体与配置架构…</div>
         </div>
-      </section>
-      <section id="data-diagnostics" class="diag-card" aria-label="台账体检与台区分布">
-        <div class="diag-head"><h3>台账体检与台区分布</h3><span id="diag-status" class="diag-sub">实时统计</span></div>
-        <div id="diag-body"><div class="database-loading">正在分析当前数据库…</div></div>
-      </section>
-      <div id="v4-core-stats" class="ts-arch-card"><strong>v4.0 内核状态</strong> · 正在读取相机镜头、磁盘媒体与配置架构…</div>
+      </details>
     </div>
   </main>
   <main id="view-sponsor" class="view hidden" aria-label="小工具">
@@ -235,6 +246,42 @@
         <div class="setting-row"><span><strong>切后台 / 锁屏保留页面</strong><small>开启后仅划掉或冷启动才回空首页，切微信看消息不丢现场</small></span><button id="setting-preserve-bg" type="button" class="setting-pill active" aria-pressed="true">保留现场</button></div>
         <div class="setting-row"><span><strong>扫码命中自动记录 GPS 定位</strong><small>扫中电表或表箱条码时后台静默保存高精度坐标（需授予定位权限，自动过滤漂移点）</small></span><button id="setting-auto-scan-gps" type="button" class="setting-pill active" aria-pressed="true">已开启</button></div>
       </section>
+      <section class="settings-group" id="ui-customizer-group" aria-label="界面与标签自定义">
+        <h3>界面与标签自定义</h3>
+        <p class="setting-sub">统一管理首页标签、详情页顶部按钮与区块顺序、任务类型标签（已预留新功能扩展插槽）。</p>
+        <div class="ts-cust-tabs" role="tablist">
+          <button type="button" class="ts-cust-tab active" data-cust-tab="home" role="tab" aria-selected="true">首页标签</button>
+          <button type="button" class="ts-cust-tab" data-cust-tab="detailActions" role="tab" aria-selected="false">详情按钮</button>
+          <button type="button" class="ts-cust-tab" data-cust-tab="detailSlots" role="tab" aria-selected="false">详情区块</button>
+          <button type="button" class="ts-cust-tab" data-cust-tab="taskTags" role="tab" aria-selected="false">任务标签</button>
+        </div>
+        <div class="ts-cust-pane" id="cust-pane-home">
+          <div class="ts-cust-subttl">固定高亮标签</div>
+          <div id="cust-home-builtin"></div>
+          <div class="setting-row" style="padding:6px 0 2px"><span><strong>标签超出自动折行</strong><small>关闭则改为单行左右滑动（卡片高度更固定）</small></span><button id="cust-home-wrap-toggle" type="button" class="setting-pill active" aria-pressed="true">自动折行</button></div>
+          <div class="setting-row" style="padding:4px 0 6px"><span><strong>布尔列自动简写前缀</strong><small>如「是否费控=是」自动显示为「费控」</small></span><button id="cust-home-bool-toggle" type="button" class="setting-pill active" aria-pressed="true">智能简写</button></div>
+          <div class="ts-cust-subttl">数据库自带列标签（勾哪列首页多哪一枚，支持排序）</div>
+          <div id="cust-home-dbcols"></div>
+        </div>
+        <div class="ts-cust-pane hidden" id="cust-pane-detailActions">
+          <div class="setting-row" style="padding:4px 0 6px"><span><strong>精简详情页标签栏</strong><small>默认只显示命中标签，未选灰按钮收进右上角「⋯ → 管理分类标签」</small></span><button id="cust-detail-compact-tags" type="button" class="setting-pill active" aria-pressed="true">精简模式</button></div>
+          <div class="ts-cust-subttl">顶部按钮位置与顺序（默认外排3个满行不折行）</div>
+          <div id="cust-detail-actions-list"></div>
+        </div>
+        <div class="ts-cust-pane hidden" id="cust-pane-detailSlots">
+          <div class="ts-cust-subttl">内容区块显隐与顺序（预留后续新功能插槽）</div>
+          <div id="cust-detail-slots-list"></div>
+          <button type="button" class="setting-action-btn" id="cust-reset-layout-btn" style="align-self:flex-start;margin-top:4px">恢复默认布局</button>
+        </div>
+        <div class="ts-cust-pane hidden" id="cust-pane-taskTags">
+          <div class="ts-cust-subttl">今日任务类型标签（点击「加入今日任务」时直接选择）</div>
+          <div id="custom-task-tags-list" class="custom-tag-list"></div>
+          <div class="custom-tag-add-row" style="margin-top:8px">
+            <input id="add-task-tag-input" class="modal-input" type="text" maxlength="16" placeholder="新增任务标签，如：光伏核查">
+            <button id="add-task-tag-btn" type="button" class="setting-action-btn">+ 添加</button>
+          </div>
+        </div>
+      </section>
       <section class="settings-group" id="custom-tags-settings-group" aria-label="现场快捷标签自定义">
         <h3>现场快捷标签自定义（防白跑一趟）</h3>
         <p class="setting-sub">支持单独新增或删除表箱工具预警、挂载方位、客户上门防扑空三类标签；配置后自动随坚果云同步全班组。</p>
@@ -326,11 +373,11 @@
         <div class="setting-row"><span><strong>重新查看新手引导</strong><small>3 屏快速了解模板导入、扫码导航与隐私安全</small></span><button id="open-onboarding" type="button" class="setting-action-btn">查看引导</button></div>
       </section>
       <div class="privacy"><svg aria-hidden="true"><use href="#i-shield"/></svg><div><strong>台账留在手机里</strong><br>台账、查询、扫码、拍照与坐标全程保存在本机，绝不上传任何用户个人信息；联网权限仅用于检查新版本与接收远程公告（可在上方关闭）。</div></div>
-      <button id="open-licenses" class="license-button">开源许可</button><div class="app-version">电能表速查 · 4.0.0</div>
+      <button id="open-licenses" class="license-button">开源许可</button><div class="app-version">电能表速查 · 4.2.1</div>
     </div>
   </main>
   <nav class="bottom-nav" aria-label="主导航"><button class="nav-button active" data-tab="query" aria-current="page"><svg aria-hidden="true"><use href="#i-search"/></svg><span>查询</span></button><button class="nav-button" data-tab="history"><svg aria-hidden="true"><use href="#i-clock"/></svg><span>最近</span></button><button class="nav-button" data-tab="data"><svg aria-hidden="true"><use href="#i-db"/></svg><span>数据</span></button><button class="nav-button" data-tab="sponsor"><svg aria-hidden="true"><use href="#i-grid"/></svg><span>小工具</span></button><button class="nav-button" data-tab="settings"><svg aria-hidden="true"><use href="#i-settings"/></svg><span>设置</span></button></nav>
-  <section id="detail" class="detail-overlay hidden" aria-label="用户详情"><header class="detail-top"><button id="detail-back" class="icon-button" aria-label="返回查询"><svg><use href="#i-back"/></svg></button><strong>用户详情</strong><div class="detail-top-actions"><button id="detail-edit-toggle" class="detail-edit-toggle" type="button" aria-pressed="false">✏️ 修改</button><button id="detail-fav-btn" class="icon-button fav-btn" type="button" aria-label="收藏此户" aria-pressed="false">☆</button></div></header><div id="detail-content" class="detail-scroll"></div><div class="detail-bottom detail-bottom-3"><button id="copy-brief" class="copy-brief" aria-label="复制用户简要信息" disabled><svg aria-hidden="true"><use href="#i-copy"/></svg>简要</button><button id="copy-verify-summary" class="copy-brief copy-verify" aria-label="复制现场核查摘要" disabled><svg aria-hidden="true"><use href="#i-copy"/></svg>核查摘要</button><button id="copy-all" class="copy-all" aria-label="复制用户全部信息" disabled><svg aria-hidden="true"><use href="#i-copy"/></svg>全部</button></div></section>
+  <section id="detail" class="detail-overlay hidden" aria-label="用户详情"><header class="detail-top"><button id="detail-back" class="icon-button" aria-label="返回查询"><svg><use href="#i-back"/></svg></button><strong>用户详情</strong><div class="detail-top-actions"><button id="detail-edit-toggle" class="detail-edit-toggle" type="button" aria-pressed="false">✏️ 修改</button><button id="detail-fav-btn" class="icon-button fav-btn" type="button" aria-label="收藏此户" aria-pressed="false">☆</button><button id="detail-more-btn" class="icon-button" type="button" aria-label="更多功能" aria-expanded="false" style="font-size:20px;font-weight:700">⋯</button></div></header><div id="detail-more-menu" class="detail-more-menu hidden" role="menu"></div><div id="detail-content" class="detail-scroll"></div><div class="detail-bottom detail-bottom-3"><button id="copy-brief" class="copy-brief" aria-label="复制用户简要信息" disabled><svg aria-hidden="true"><use href="#i-copy"/></svg>简要</button><button id="copy-verify-summary" class="copy-brief copy-verify" aria-label="复制现场核查摘要" disabled><svg aria-hidden="true"><use href="#i-copy"/></svg>核查摘要</button><button id="copy-all" class="copy-all" aria-label="复制用户全部信息" disabled><svg aria-hidden="true"><use href="#i-copy"/></svg>全部</button></div></section>
   <div id="advanced-modal" class="advanced-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="advanced-title">
     <form id="advanced-form" class="advanced-sheet">
       <div class="advanced-head"><div><h3 id="advanced-title">高级筛选</h3><p id="advanced-subtitle">从当前数据库的列添加条件，多个条件同时满足</p></div><button id="advanced-close" type="button" class="icon-button" aria-label="关闭高级筛选"><svg aria-hidden="true"><use href="#i-close"/></svg></button></div>
@@ -340,6 +387,13 @@
       <div id="advanced-empty" class="advanced-empty">还没有筛选条件</div>
       <button id="advanced-add" type="button" class="advanced-add"><svg aria-hidden="true"><use href="#i-plus"/></svg>添加条件</button>
       <label class="advanced-scope"><input id="advanced-all-fields" type="checkbox"><span><strong>搜索框匹配全部字段</strong><small>关闭时只搜户号、户名、电表和表箱</small></span></label>
+      <div id="advanced-tags-bar" class="ts-cat-row" aria-label="设备分类筛选">
+        <button type="button" class="ts-cat-btn" data-adv-tag="pv">☀ 光伏</button>
+        <button type="button" class="ts-cat-btn" data-adv-tag="ev">🔌 充电桩</button>
+        <button type="button" class="ts-cat-btn" data-adv-tag="irrig">💧 排灌/鱼塘</button>
+        <button type="button" class="ts-cat-btn" data-adv-tag="shop">🏪 商铺</button>
+        <button type="button" class="ts-cat-btn" data-adv-tag="pub">🔑 公共</button>
+      </div>
       <div class="advanced-flags"><label class="advanced-flag"><input id="advanced-only-noted" type="checkbox"><span>仅看有本地备注</span></label><label class="advanced-flag"><input id="advanced-missing-phone" type="checkbox"><span>只看缺手机号</span></label><label class="advanced-flag"><input id="advanced-status-ok" type="checkbox"><span>仅看已核实</span></label><label class="advanced-flag"><input id="advanced-status-issue" type="checkbox"><span>全部异常</span></label><label class="advanced-flag"><input id="advanced-status-replace" type="checkbox"><span>待换表</span></label><label class="advanced-flag"><input id="advanced-status-fault" type="checkbox"><span>表计故障</span></label><label class="advanced-flag"><input id="advanced-status-unreachable" type="checkbox"><span>用户失联</span></label></div>
       <p class="advanced-hint">条件按“同时满足”组合；单个条件支持点选或多选多个值。字段来自当前数据库的表头。</p>
       <div class="advanced-actions"><button id="advanced-sheet-export" type="button" class="advanced-export-sheet">导出</button><button id="advanced-reset" type="button" class="advanced-reset">清空</button><button id="advanced-apply-btn" type="submit" class="advanced-apply">应用筛选</button></div>
@@ -403,6 +457,7 @@
       <h3 id="tasks-title">今日任务清单</h3>
       <div class="task-progress-wrap"><div class="task-progress-bar"><div id="task-progress-fill" class="task-progress-fill" style="width:0%"></div></div><span id="task-progress-text">0 / 0</span></div>
       <div id="task-filter-tabs" class="segmented" role="group"><button type="button" class="seg-btn active" data-task-filter="all">全部</button><button type="button" class="seg-btn" data-task-filter="todo">待办</button><button type="button" class="seg-btn" data-task-filter="ok">已核实</button><button type="button" class="seg-btn" data-task-filter="issue">待消缺</button></div>
+      <div id="task-tag-filter-bar" class="ts-cat-row" style="margin:6px 0 4px"></div>
       <div id="task-list" class="migrate-list" style="max-height:240px"></div>
       <div class="setting-inline-actions" style="margin-top:8px">
         <button id="task-import-btn" type="button" class="setting-action-btn">粘贴微信/清单导入</button>
@@ -552,6 +607,80 @@
       <button id="box-photo-retake" type="button" class="save-qr" style="flex:1">重拍</button>
       <button id="box-photo-repick" type="button" class="save-qr" style="flex:1">换相册图</button>
       <button id="box-photo-delete" type="button" class="save-qr danger" style="flex:1;background:#602927;color:#ffd5d2">删除</button>
+    </div>
+  </div>
+  <div id="cat-tags-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="cat-tags-title">
+    <div class="modal diff-modal-card" style="text-align:left">
+      <h3 id="cat-tags-title">管理分类标签</h3>
+      <p id="cat-tags-desc">虚线为数据库直读标签，点击可手动增删覆盖（重导表格不丢失）：</p>
+      <div id="cat-tags-modal-chips" class="ts-cat-row" style="margin:10px 0 14px"></div>
+      <div class="modal-actions">
+        <button id="cat-tags-close" type="button" class="confirm">完成</button>
+      </div>
+    </div>
+  </div>
+  <div id="task-add-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="task-add-title">
+    <form id="task-add-form" class="modal diff-modal-card" style="text-align:left">
+      <h3 id="task-add-title">加入今日任务</h3>
+      <p id="task-add-desc">选择任务类型（支持多选，可在设置自定义增删）：</p>
+      <div id="task-add-chips" class="ts-cat-row"></div>
+      <label class="modal-field-label" for="task-add-note">任务备注（选填）</label>
+      <input id="task-add-note" class="modal-input" type="text" maxlength="200" placeholder="例如：带单相表 1 块，先联系门卫">
+      <div class="modal-actions">
+        <button id="task-add-remove" type="button" class="hidden" style="color:#a4443f">移出任务</button>
+        <button id="task-add-cancel" type="button">取消</button>
+        <button id="task-add-save" type="submit" class="confirm">保存任务</button>
+      </div>
+    </form>
+  </div>
+  <div id="ovital-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="ovital-title">
+    <div class="modal diff-modal-card" style="text-align:left">
+      <h3 id="ovital-title">奥维地图互联（KML / KMZ）</h3>
+      <p id="ovital-install-hint" style="font-size:12px">正在统计当前数据库已定位点位…</p>
+      <div class="ts-ovital-stats">
+        <div class="ts-ovital-stat"><strong id="ov-stat-boxes">—</strong><small>可推送表箱</small></div>
+        <div class="ts-ovital-stat"><strong id="ov-stat-meters">—</strong><small>已定位户数</small></div>
+        <div class="ts-ovital-stat"><strong id="ov-stat-unloc">—</strong><small>暂未定位</small></div>
+      </div>
+      <div class="ts-ovital-opt">
+        <span>导出台区</span>
+        <select id="ov-area-select"><option value="">全部台区</option></select>
+      </div>
+      <div class="ts-ovital-opt" style="padding-bottom:2px"><span>包含分类（勾选后导出）</span></div>
+      <div class="ts-ovital-cats" id="ov-cats-group">
+        <label><input type="checkbox" value="pv" checked>☀ 光伏 (<span id="ov-c-pv">0</span>)</label>
+        <label><input type="checkbox" value="ev" checked>🔌 充电桩 (<span id="ov-c-ev">0</span>)</label>
+        <label><input type="checkbox" value="issue" checked>⚠ 异常 (<span id="ov-c-issue">0</span>)</label>
+        <label><input type="checkbox" value="replace" checked>🔄 待换 (<span id="ov-c-replace">0</span>)</label>
+        <label><input type="checkbox" value="normal" checked>🟢 普通 (<span id="ov-c-normal">0</span>)</label>
+      </div>
+      <div class="ts-ovital-opt">
+        <span>坐标系</span>
+        <select id="ov-coord-select">
+          <option value="wgs84">WGS-84（奥维天地图影像推荐）</option>
+          <option value="gcj02">GCJ-02（高德/腾讯底图）</option>
+        </select>
+      </div>
+      <div class="ts-ovital-opt">
+        <span>点位与目录</span>
+        <select id="ov-mode-select">
+          <option value="box_cat">按表箱聚合 · 按分类分文件夹</option>
+          <option value="box_area">按表箱聚合 · 按台区分文件夹</option>
+          <option value="meter_cat">按单户展开 · 按分类分文件夹</option>
+          <option value="meter_area">按单户展开 · 按台区分文件夹</option>
+        </select>
+      </div>
+      <label class="ts-ovital-opt" style="justify-content:flex-start;cursor:pointer">
+        <input type="checkbox" id="ov-mask-phone" checked>
+        <span>隐藏手机号（隐私脱敏）</span>
+      </label>
+      <div class="ts-ovital-note">💡 免费版奥维强烈建议选择 <strong>天地图影像</strong>（开启「显示路网或叠加层」），与 WGS-84 坐标几乎零偏移；超过 500 个点自动压缩为 .kmz。</div>
+      <div class="modal-actions" style="flex-wrap:wrap;gap:7px">
+        <button id="ov-btn-push" type="button" class="confirm" style="flex:1 1 100%">一键推送至奥维互动地图</button>
+        <button id="ov-btn-share" type="button">发微信/分享</button>
+        <button id="ov-btn-save" type="button">存本地</button>
+        <button id="ov-btn-close" type="button">关闭</button>
+      </div>
     </div>
   </div>
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>

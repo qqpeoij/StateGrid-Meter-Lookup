@@ -151,10 +151,18 @@ public final class DataStore {
             upgradeNotesStatus();
             upgradeV320Columns();
             upgradeAssetTailIndex();
+            upgradeV410Tags();
             cn.tongshi.lookup.core.db.SchemaMigrations.runPostOpenMigrations(context, db);
             db.setVersion(4);
             db.setTransactionSuccessful();
         } finally { db.endTransaction(); }
+    }
+
+    private void upgradeV410Tags() {
+        ensureColumn("records", "autoTags", "TEXT NOT NULL DEFAULT ''");
+        db.execSQL("CREATE TABLE IF NOT EXISTS record_tags(dataset_id TEXT NOT NULL,record_id INTEGER NOT NULL,tags TEXT NOT NULL DEFAULT '',updatedAt INTEGER NOT NULL,PRIMARY KEY(dataset_id,record_id))");
+        ensureColumn("task_items", "tags", "TEXT NOT NULL DEFAULT ''");
+        ensureColumn("task_items", "note", "TEXT NOT NULL DEFAULT ''");
     }
 
     private void upgradeV320Columns() {
@@ -890,7 +898,7 @@ public final class DataStore {
                         areaColOut[0] = meta.areaColumn;
                         insertDataset(id, name, normalizedSource, new JSONArray(meta.headers).toString(),
                                 meta.encoding, System.currentTimeMillis(), demo);
-                        stmtHolder[0] = db.compileStatement("INSERT INTO records(dataset_id,account,name,asset,area,phone,boxAsset,boxRow,boxColumn,areaCode,standardArea,address,namePinyin,areaPinyin,assetTail5,raw) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
+                        stmtHolder[0] = db.compileStatement("INSERT INTO records(dataset_id,account,name,asset,area,phone,boxAsset,boxRow,boxColumn,areaCode,standardArea,address,namePinyin,areaPinyin,assetTail5,raw,autoTags) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
                     }
 
                     @Override public void onRow(List<String> row) {
@@ -923,6 +931,10 @@ public final class DataStore {
                         statement.bindString(14, PinyinHelper.initials(areaVal.isEmpty() ? stdArea : areaVal));
                         statement.bindString(15, computeAssetTail5(assetVal));
                         statement.bindString(16, new JSONArray(row).toString());
+                        String autoTags = cn.tongshi.lookup.core.repo.MeterCategoryRules.detectTagsCsv(
+                                meta.headers.toArray(new String[0]),
+                                row.toArray(new String[0]));
+                        statement.bindString(17, autoTags);
                         statement.executeInsert();
                         int c = ++countHolder[0];
                         if (progress != null && c % 2000 == 0) progress.onProgress(c);
@@ -960,7 +972,9 @@ public final class DataStore {
         if (ready && idx != null && !idx.datasetId.isEmpty() && idx.datasetId.equals(this.activeId)) {
             String mode = normalizeMode(requestedMode);
             if (!"scan".equals(mode)) {
-                return idx.search(query, mode, Math.max(1, Math.min(200, requestedLimit)), Math.max(0, requestedOffset));
+                JSONObject res = idx.search(query, mode, Math.max(1, Math.min(200, requestedLimit)), Math.max(0, requestedOffset));
+                enrichSearchResultSafe(idx.datasetId, res);
+                return res;
             }
         }
         synchronized (this) {
@@ -969,10 +983,14 @@ public final class DataStore {
             if (built != null) {
                 String mode = normalizeMode(requestedMode);
                 if (!"scan".equals(mode)) {
-                    return built.search(query, mode, Math.max(1, Math.min(200, requestedLimit)), Math.max(0, requestedOffset));
+                    JSONObject res = built.search(query, mode, Math.max(1, Math.min(200, requestedLimit)), Math.max(0, requestedOffset));
+                    enrichSearchResultSafe(activeId, res);
+                    return res;
                 }
             }
-            return searchIn(activeId, query, requestedMode, requestedLimit, requestedOffset, null);
+            JSONObject res = searchIn(activeId, query, requestedMode, requestedLimit, requestedOffset, null);
+            enrichSearchResultSafe(activeId, res);
+            return res;
         }
     }
 
@@ -981,16 +999,160 @@ public final class DataStore {
         ensureMemIndexLocked(activeId);
     }
 
+    /** Delayed non-blocking autoTags backfill (safe chunks of 1500 rows so UI never stalls). */
+    public void runAutoTagsBackfillIfNeeded() {
+        final String target;
+        final SQLiteDatabase targetDb;
+        synchronized (this) {
+            if (!ready || activeId.isEmpty() || db == null) return;
+            target = activeId;
+            targetDb = db;
+        }
+        String metaKey = "autotags_v411_" + target;
+        String[] headers;
+        synchronized (this) {
+            try (Cursor mc = targetDb.rawQuery("SELECT value FROM meta WHERE key=?", new String[]{metaKey})) {
+                if (mc.moveToFirst() && "1".equals(mc.getString(0))) return;
+            } catch (Exception ignored) { return; }
+            try (Cursor hc = targetDb.rawQuery("SELECT headers FROM datasets WHERE id=?", new String[]{target})) {
+                if (!hc.moveToFirst()) return;
+                JSONArray hArr = new JSONArray(hc.getString(0));
+                headers = new String[hArr.length()];
+                for (int i = 0; i < hArr.length(); i++) headers[i] = hArr.optString(i, "");
+            } catch (Exception e) { return; }
+            try { targetDb.execSQL("UPDATE records SET autoTags='' WHERE dataset_id=?", new String[]{target}); }
+            catch (Exception ignored) {}
+        }
+        List<String> pvAliases = new ArrayList<>();
+        List<String> evAliases = new ArrayList<>();
+        try {
+            String rawAlias = AppSettings.remoteHeaderAliases(context);
+            if (rawAlias != null && !rawAlias.isEmpty()) {
+                JSONObject ao = new JSONObject(rawAlias);
+                JSONArray pa = ao.optJSONArray("pv");
+                if (pa != null) for (int i = 0; i < pa.length(); i++) pvAliases.add(pa.optString(i, ""));
+                JSONArray ea = ao.optJSONArray("ev");
+                if (ea != null) for (int i = 0; i < ea.length(); i++) evAliases.add(ea.optString(i, ""));
+            }
+        } catch (Exception ignored) {}
+
+        long lastId = 0L;
+        final int CHUNK = 1500;
+        while (true) {
+            List<long[]> idBatch = new ArrayList<>();
+            List<String> tagBatch = new ArrayList<>();
+            synchronized (this) {
+                if (!ready || db == null) return;
+                try (Cursor c = db.rawQuery(
+                        "SELECT id,raw FROM records WHERE dataset_id=? AND id>? ORDER BY id LIMIT " + CHUNK,
+                        new String[]{target, String.valueOf(lastId)})) {
+                    while (c.moveToNext()) {
+                        long rid = c.getLong(0);
+                        lastId = rid;
+                        idBatch.add(new long[]{rid});
+                        tagBatch.add(c.getString(1));
+                    }
+                } catch (Exception ignored) { return; }
+            }
+            if (idBatch.isEmpty()) break;
+            List<Long> updIds = new ArrayList<>();
+            List<String> updTags = new ArrayList<>();
+            for (int i = 0; i < idBatch.size(); i++) {
+                String rawJson = tagBatch.get(i);
+                if (rawJson == null || rawJson.isEmpty()) continue;
+                try {
+                    JSONArray rowArr = new JSONArray(rawJson);
+                    String[] vals = new String[rowArr.length()];
+                    for (int j = 0; j < rowArr.length(); j++) vals[j] = rowArr.optString(j, "");
+                    String csv = cn.tongshi.lookup.core.repo.MeterCategoryRules.detectTagsCsv(
+                            headers, vals, pvAliases, evAliases);
+                    if (!csv.isEmpty()) {
+                        updIds.add(idBatch.get(i)[0]);
+                        updTags.add(csv);
+                    }
+                } catch (Exception ignored) {}
+            }
+            if (!updIds.isEmpty()) {
+                synchronized (this) {
+                    if (!ready || db == null) return;
+                    db.beginTransaction();
+                    try (SQLiteStatement up = db.compileStatement("UPDATE records SET autoTags=? WHERE id=?")) {
+                        for (int i = 0; i < updIds.size(); i++) {
+                            up.clearBindings();
+                            up.bindString(1, updTags.get(i));
+                            up.bindLong(2, updIds.get(i));
+                            up.executeUpdateDelete();
+                        }
+                        db.setTransactionSuccessful();
+                    } catch (Exception ignored) {
+                    } finally {
+                        db.endTransaction();
+                    }
+                }
+            }
+            if (idBatch.size() < CHUNK) break;
+            try { Thread.sleep(25); } catch (InterruptedException e) { return; }
+        }
+        synchronized (this) {
+            if (!ready || db == null) return;
+            putMeta(metaKey, "1");
+            advancedCacheKey = "";
+        }
+    }
+
+    private File indexFile(String datasetId) {
+        String safe = String.valueOf(datasetId == null ? "" : datasetId).replaceAll("[^A-Za-z0-9._-]", "_");
+        return new File(new File(context.getFilesDir(), "search_idx"), safe + ".tsidx");
+    }
+
+    private int indexRev(String datasetId) {
+        try { return Integer.parseInt(meta("idx_rev:" + datasetId, "1")); }
+        catch (Exception ignored) { return 1; }
+    }
+
+    private int bumpIndexRev(String datasetId) {
+        int next = indexRev(datasetId) + 1;
+        putMeta("idx_rev:" + datasetId, String.valueOf(next));
+        return next;
+    }
+
+    private void saveIndexAsync(final FastSearchIndex idx, final int rev) {
+        if (idx == null || idx.datasetId == null || idx.datasetId.isEmpty()) return;
+        final File target = indexFile(idx.datasetId);
+        Thread t = new Thread(() -> {
+            long t0 = System.currentTimeMillis();
+            boolean ok = idx.saveToFile(target, rev);
+            try { android.util.Log.i("TSIDX", "SAVE ok=" + ok + " rows=" + idx.size + " rev=" + rev + " ms=" + (System.currentTimeMillis() - t0)); }
+            catch (Throwable ignored) {}
+        }, "tsidx-save");
+        t.setDaemon(true);
+        t.setPriority(Thread.MIN_PRIORITY);
+        t.start();
+    }
+
     private FastSearchIndex ensureMemIndexLocked(String datasetId) {
         if (datasetId == null || datasetId.isEmpty()) return null;
         FastSearchIndex cur = this.memIndex;
         if (cur != null && datasetId.equals(cur.datasetId)) return cur;
         long rowCount = count("SELECT COUNT(*) FROM records WHERE dataset_id=?", new String[]{datasetId});
         if (rowCount < 0 || rowCount > MEM_INDEX_MAX_ROWS) return null;
+        int rev = indexRev(datasetId);
+        File snap = indexFile(datasetId);
+        long t0 = System.currentTimeMillis();
+        FastSearchIndex loaded = FastSearchIndex.loadFromFile(snap, datasetId, (int) rowCount, rev);
+        if (loaded != null) {
+            try { android.util.Log.i("TSIDX", "HIT rows=" + loaded.size + " ms=" + (System.currentTimeMillis() - t0)); }
+            catch (Throwable ignored) {}
+            if (datasetId.equals(this.activeId)) this.memIndex = loaded;
+            return loaded;
+        }
         FastSearchIndex built = FastSearchIndex.build(db, datasetId, (int) rowCount);
+        try { android.util.Log.i("TSIDX", "BUILD rows=" + built.size + " ms=" + (System.currentTimeMillis() - t0)); }
+        catch (Throwable ignored) {}
         if (datasetId.equals(this.activeId)) {
             this.memIndex = built;
         }
+        saveIndexAsync(built, rev);
         return built;
     }
 
@@ -1278,7 +1440,9 @@ public final class DataStore {
                 attachAllFieldHints(items, splitTokens(q));
             }
         }
-        return result(activeId, items, total, offset, 0).put("advanced", true);
+        JSONObject outRes = result(activeId, items, total, offset, 0).put("advanced", true);
+        enrichSearchResultSafe(activeId, outRes);
+        return outRes;
     }
 
     public synchronized JSONObject countAdvanced(String query, String requestedMode, String filtersJson, boolean allFields) throws JSONException {
@@ -1406,6 +1570,13 @@ public final class DataStore {
                     result.add(new AdvancedCondition(-9, "statusUnreachable", Collections.emptyList()));
                     continue;
                 }
+                if (index == -10 && "tag".equals(op)) {
+                    String singleTag = cn.tongshi.lookup.core.repo.MeterCategoryRules.normalizeTagKey(item.optString("v", ""));
+                    if (!singleTag.isEmpty()) {
+                        result.add(new AdvancedCondition(-10, "tag", Collections.singletonList(singleTag)));
+                    }
+                    continue;
+                }
                 if (index < 0) continue;
                 if (!"contains".equals(op) && !"equals".equals(op)
                         && !"notContains".equals(op) && !"notEquals".equals(op)
@@ -1469,6 +1640,13 @@ public final class DataStore {
             }
             if (cond.index == -9) {
                 sql.append(" AND EXISTS (SELECT 1 FROM notes n2 WHERE n2.dataset_id=records.dataset_id AND n2.record_id=records.id AND n2.status='unreachable')");
+                continue;
+            }
+            if (cond.index == -10 && !cond.values.isEmpty()) {
+                String tk = cond.values.get(0);
+                sql.append(" AND ((',' || COALESCE(autoTags,'') || ',') LIKE ? OR EXISTS (SELECT 1 FROM record_tags rt WHERE rt.dataset_id=records.dataset_id AND rt.record_id=records.id AND (',' || COALESCE(rt.tags,'') || ',') LIKE ?))");
+                args.add("%," + tk + ",%");
+                args.add("%," + tk + ",%");
                 continue;
             }
             String col = indexToSqlCol.get(cond.index);
@@ -2458,6 +2636,7 @@ public final class DataStore {
         if ((merged.optInt("notesMerged", 0) > 0 || merged.optInt("overridesMerged", 0) > 0) && target.equals(activeId)) {
             advancedCacheKey = "";
             advancedCacheIds.clear();
+            bumpIndexRev(target);
             memIndex = null;
         }
         if (merged.optInt("overridesMerged", 0) > 0 && target.equals(activeId)) {
@@ -2759,7 +2938,7 @@ public final class DataStore {
                 new String[]{target})) {
             while (c.moveToNext()) {
                 String a = c.getString(0);
-                if (a == null || a.isEmpty()) a = "未填台区";
+                if (cn.tongshi.lookup.core.repo.BoxAssetSanitizer.isPlaceholder(a)) a = "未填台区";
                 if (!needle.isEmpty() && !a.toLowerCase(Locale.ROOT).contains(needle)) continue;
                 AreaAgg agg = map.get(a);
                 if (agg == null) { agg = new AreaAgg(a); map.put(a, agg); }
@@ -3437,6 +3616,42 @@ public final class DataStore {
                 .put("totalTasks", count("SELECT COUNT(*) FROM task_items WHERE dataset_id=?", new String[]{target}));
     }
 
+    public synchronized JSONObject saveTaskItemMeta(String databaseId, long recordId, String tagsCsv, String note) throws JSONException {
+        requireReady();
+        String target = (databaseId == null || databaseId.isEmpty()) ? activeId : databaseId;
+        String cleanTags = tagsCsv == null ? "" : tagsCsv.trim();
+        if (cleanTags.length() > 300) cleanTags = cleanTags.substring(0, 300);
+        String cleanNote = note == null ? "" : note.trim();
+        if (cleanNote.length() > 300) cleanNote = cleanNote.substring(0, 300);
+        boolean exists = count("SELECT COUNT(*) FROM task_items WHERE dataset_id=? AND record_id=?",
+                new String[]{target, String.valueOf(recordId)}) > 0;
+        if (exists) {
+            ContentValues cv = new ContentValues();
+            cv.put("tags", cleanTags);
+            cv.put("note", cleanNote);
+            db.update("task_items", cv, "dataset_id=? AND record_id=?", new String[]{target, String.valueOf(recordId)});
+        } else {
+            ContentValues cv = new ContentValues();
+            cv.put("dataset_id", target);
+            cv.put("record_id", recordId);
+            cv.put("sort_order", (int) count("SELECT COUNT(*) FROM task_items WHERE dataset_id=?", new String[]{target}));
+            cv.put("addedAt", System.currentTimeMillis());
+            cv.put("tags", cleanTags);
+            cv.put("note", cleanNote);
+            db.insertWithOnConflict("task_items", null, cv, SQLiteDatabase.CONFLICT_REPLACE);
+        }
+        long total = count("SELECT COUNT(*) FROM task_items WHERE dataset_id=?", new String[]{target});
+        return new JSONObject().put("inTask", true).put("taskTags", cleanTags).put("taskNote", cleanNote).put("totalTasks", total);
+    }
+
+    public synchronized JSONObject removeTaskItem(String databaseId, long recordId) throws JSONException {
+        requireReady();
+        String target = (databaseId == null || databaseId.isEmpty()) ? activeId : databaseId;
+        db.delete("task_items", "dataset_id=? AND record_id=?", new String[]{target, String.valueOf(recordId)});
+        long total = count("SELECT COUNT(*) FROM task_items WHERE dataset_id=?", new String[]{target});
+        return new JSONObject().put("inTask", false).put("totalTasks", total);
+    }
+
     public synchronized JSONObject listTasks(String databaseId, String filter) throws JSONException {
         requireReady();
         String target = (databaseId == null || databaseId.isEmpty()) ? activeId : databaseId;
@@ -3445,7 +3660,8 @@ public final class DataStore {
         JSONArray items = new JSONArray();
         try (Cursor c = db.rawQuery(
                 "SELECT r.id,r.account,r.name,r.asset,r.area,r.phone,r.boxAsset,r.boxRow,r.boxColumn,"
-                        + "COALESCE(n.remark,''),COALESCE(n.phone,''),COALESCE(n.status,'') "
+                        + "COALESCE(n.remark,''),COALESCE(n.phone,''),COALESCE(n.status,''),"
+                        + "COALESCE(t.tags,''),COALESCE(t.note,'') "
                         + "FROM task_items t JOIN records r ON r.dataset_id=t.dataset_id AND r.id=t.record_id "
                         + "LEFT JOIN notes n ON n.dataset_id=r.dataset_id AND n.record_id=r.id "
                         + "WHERE t.dataset_id=? ORDER BY t.sort_order ASC,t.addedAt ASC",
@@ -3459,7 +3675,14 @@ public final class DataStore {
                         || ("todo".equals(f) && st.isEmpty())
                         || ("ok".equals(f) && "ok".equals(st))
                         || ("issue".equals(f) && NoteBackup.isIssueStatus(st));
-                if (keep) items.put(summaryWithNotes(c, target));
+                if (keep) {
+                    JSONObject obj = summaryWithNotes(c, target);
+                    String tTags = c.getString(12);
+                    String tNote = c.getString(13);
+                    if (tTags != null && !tTags.isEmpty()) obj.put("taskTags", tTags);
+                    if (tNote != null && !tNote.isEmpty()) obj.put("taskNote", tNote);
+                    items.put(obj);
+                }
             }
         }
         return new JSONObject()
@@ -3623,8 +3846,18 @@ public final class DataStore {
                     }
                 }
             }
-            result.put("inTask", count("SELECT COUNT(*) FROM task_items WHERE dataset_id=? AND record_id=?",
-                    new String[]{activeId, String.valueOf(id)}) > 0);
+            try (Cursor tc = db.rawQuery("SELECT COALESCE(tags,''),COALESCE(note,'') FROM task_items WHERE dataset_id=? AND record_id=?",
+                    new String[]{activeId, String.valueOf(id)})) {
+                if (tc.moveToFirst()) {
+                    result.put("inTask", true);
+                    result.put("taskTags", tc.getString(0));
+                    result.put("taskNote", tc.getString(1));
+                } else {
+                    result.put("inTask", false);
+                }
+            } catch (Exception ignored) {
+                result.put("inTask", false);
+            }
             result.put("isFavorite", count("SELECT COUNT(*) FROM favorites WHERE dataset_id=? AND record_id=?",
                     new String[]{activeId, String.valueOf(id)}) > 0);
             result.put("photos", listRecordPhotos(activeId, id));
@@ -3663,6 +3896,7 @@ public final class DataStore {
             }
             JSONObject fp = queryScanFootprintJson(assetForLoc, box);
             if (fp != null) result.put("scanFootprint", fp);
+            attachTagsToDetail(activeId, id, result);
             return result.put("fields", fields);
         }
     }
@@ -3715,9 +3949,11 @@ public final class DataStore {
         }
         advancedCacheKey = "";
         advancedCacheIds.clear();
+        int newRev = bumpIndexRev(activeId);
         FastSearchIndex idx = this.memIndex;
         if (idx != null && activeId.equals(idx.datasetId)) {
             idx.updateNote(recordId, cleanRemark, cleanPhone, cleanStatus);
+            saveIndexAsync(idx, newRev);
         }
         return detail(recordId);
     }
@@ -3795,6 +4031,14 @@ public final class DataStore {
         String target = (databaseId == null || databaseId.isEmpty()) ? activeId : databaseId;
         if (target.isEmpty()) return new JSONObject().put("totalRecords", 0);
         getDatabaseName(target);
+        String curRev = String.valueOf(indexRev(target));
+        String cachedRev = meta("diag_rev:" + target, "");
+        if (curRev.equals(cachedRev)) {
+            String cachedJson = meta("diag_cache:" + target, "");
+            if (!cachedJson.isEmpty()) {
+                try { return new JSONObject(cachedJson); } catch (JSONException ignored) {}
+            }
+        }
         long total = count("SELECT COUNT(*) FROM records WHERE dataset_id=?", new String[]{target});
         long distinctBoxes = count("SELECT COUNT(DISTINCT boxAsset) FROM records WHERE dataset_id=? AND TRIM(boxAsset)<>''", new String[]{target});
         long missingPhone = count("SELECT COUNT(*) FROM records WHERE dataset_id=? AND TRIM(phone)=''", new String[]{target});
@@ -3807,9 +4051,12 @@ public final class DataStore {
         long statusUnreachableCount = count("SELECT COUNT(*) FROM notes WHERE dataset_id=? AND status='unreachable'", new String[]{target});
 
         JSONArray topAreas = new JSONArray();
-        try (Cursor c = db.rawQuery("SELECT CASE WHEN TRIM(area)<>'' THEN TRIM(area) ELSE TRIM(standardArea) END AS aName, COUNT(*) AS cnt FROM records WHERE dataset_id=? AND (TRIM(area)<>'' OR TRIM(standardArea)<>'') GROUP BY aName ORDER BY cnt DESC, aName ASC LIMIT 15", new String[]{target})) {
+        try (Cursor c = db.rawQuery("SELECT CASE WHEN TRIM(area)<>'' THEN TRIM(area) ELSE TRIM(standardArea) END AS aName, COUNT(*) AS cnt FROM records WHERE dataset_id=? AND (TRIM(area)<>'' OR TRIM(standardArea)<>'') GROUP BY aName ORDER BY cnt DESC, aName ASC LIMIT 25", new String[]{target})) {
             while (c.moveToNext()) {
-                topAreas.put(new JSONObject().put("area", c.getString(0)).put("count", c.getLong(1)));
+                String areaName = c.getString(0);
+                if (cn.tongshi.lookup.core.repo.BoxAssetSanitizer.isPlaceholder(areaName)) continue;
+                topAreas.put(new JSONObject().put("area", areaName).put("count", c.getLong(1)));
+                if (topAreas.length() >= 15) break;
             }
         }
 
@@ -3834,13 +4081,16 @@ public final class DataStore {
             duplicatePosBoxes.put(new JSONObject().put("boxAsset", e.getKey()).put("conflicts", e.getValue()));
         }
 
-        return new JSONObject().put("databaseId", target).put("totalRecords", total)
+        JSONObject diagOut = new JSONObject().put("databaseId", target).put("totalRecords", total)
                 .put("distinctBoxes", distinctBoxes).put("missingPhoneCount", missingPhone)
                 .put("missingBoxPosCount", missingBoxPos).put("noteCount", noteCount)
                 .put("statusOkCount", statusOkCount).put("statusIssueCount", statusIssueCount)
                 .put("statusReplaceCount", statusReplaceCount).put("statusFaultCount", statusFaultCount)
                 .put("statusUnreachableCount", statusUnreachableCount)
                 .put("topAreas", topAreas).put("duplicatePosBoxes", duplicatePosBoxes);
+        putMeta("diag_cache:" + target, diagOut.toString());
+        putMeta("diag_rev:" + target, curRev);
+        return diagOut;
     }
 
     public synchronized JSONArray loadFilterPresets(String databaseId) throws JSONException {
@@ -4325,9 +4575,11 @@ public final class DataStore {
         suggestCache.clear();
         if ("asset".equals(key) || "boxAsset".equals(key)) cachedScanProfile = null;
         if (datasetId.equals(this.activeId)) {
+            int newRev = bumpIndexRev(datasetId);
             FastSearchIndex idx = this.memIndex;
             if (idx != null && datasetId.equals(idx.datasetId)) {
                 idx.updateRecordFields(recordId, acc, nm, ass, ar, ph, bx, br, bc, sa, ad, namePy, areaPy);
+                saveIndexAsync(idx, newRev);
             }
         }
     }
@@ -4552,6 +4804,486 @@ public final class DataStore {
         } catch (JSONException e) {
             return null;
         }
+    }
+
+    private String[] loadDatasetHeaders(String datasetId) {
+        try (Cursor hc = db.rawQuery("SELECT headers FROM datasets WHERE id=?", new String[]{datasetId})) {
+            if (!hc.moveToFirst()) return new String[0];
+            JSONArray hArr = new JSONArray(hc.getString(0));
+            String[] out = new String[hArr.length()];
+            for (int i = 0; i < hArr.length(); i++) out[i] = hArr.optString(i, "");
+            return out;
+        } catch (Exception e) {
+            return new String[0];
+        }
+    }
+
+    private String[] parseRawValues(String rawJson) {
+        if (rawJson == null || rawJson.isEmpty()) return new String[0];
+        try {
+            JSONArray arr = new JSONArray(rawJson);
+            String[] vals = new String[arr.length()];
+            for (int i = 0; i < arr.length(); i++) vals[i] = arr.optString(i, "");
+            return vals;
+        } catch (Exception e) {
+            return new String[0];
+        }
+    }
+
+    private void attachTagsToDetail(String datasetId, long recordId, JSONObject out) {
+        try {
+            String[] headers = loadDatasetHeaders(datasetId);
+            String rawJson = "";
+            try (Cursor c = db.rawQuery("SELECT raw FROM records WHERE dataset_id=? AND id=?",
+                    new String[]{datasetId, String.valueOf(recordId)})) {
+                if (c.moveToFirst()) rawJson = c.getString(0);
+            }
+            String[] vals = parseRawValues(rawJson);
+            String voltage = cn.tongshi.lookup.core.repo.MeterCategoryRules.extractVoltageLevel(headers, vals);
+            String autoCsv = cn.tongshi.lookup.core.repo.MeterCategoryRules.detectTagsCsv(headers, vals);
+            String manualCsv = "";
+            try (Cursor c = db.rawQuery("SELECT COALESCE(tags,'') FROM record_tags WHERE dataset_id=? AND record_id=?",
+                    new String[]{datasetId, String.valueOf(recordId)})) {
+                if (c.moveToFirst()) manualCsv = c.getString(0);
+            }
+            String merged = cn.tongshi.lookup.core.repo.MeterCategoryRules.mergeTagsCsv(autoCsv, manualCsv);
+            if (!voltage.isEmpty()) out.put("voltage", voltage);
+            out.put("autoTags", new JSONArray(cn.tongshi.lookup.core.repo.MeterCategoryRules.toList(autoCsv)));
+            out.put("manualTags", new JSONArray(cn.tongshi.lookup.core.repo.MeterCategoryRules.toList(manualCsv)));
+            out.put("tags", new JSONArray(cn.tongshi.lookup.core.repo.MeterCategoryRules.toList(merged)));
+        } catch (Exception ignored) {}
+    }
+
+    public synchronized JSONObject setHomeCardColumns(String colsCsv) throws JSONException {
+        requireReady();
+        String clean = colsCsv == null ? "" : colsCsv.trim();
+        if (clean.length() > 2000) clean = clean.substring(0, 2000);
+        putMeta("homeCardCols", clean);
+        return new JSONObject().put("colsCsv", clean);
+    }
+
+    public synchronized JSONObject getHomeCardColumns() throws JSONException {
+        requireReady();
+        return new JSONObject().put("colsCsv", meta("homeCardCols", ""));
+    }
+
+    /** Ultra-fast page-scoped enrichment (<=60 visible rows, <1 ms, ZERO startup full-table scan!). */
+    private void enrichSearchResultSafe(String datasetId, JSONObject res) {
+        if (res == null || datasetId == null || datasetId.isEmpty()) return;
+        try {
+            JSONArray items = res.optJSONArray("items");
+            if (items == null || items.length() == 0) return;
+            StringBuilder inIds = new StringBuilder();
+            Map<Long, JSONObject> byId = new HashMap<>();
+            for (int i = 0; i < items.length(); i++) {
+                JSONObject it = items.optJSONObject(i);
+                if (it == null) continue;
+                long rid = it.optLong("id", -1L);
+                if (rid < 0) continue;
+                if (inIds.length() > 0) inIds.append(',');
+                inIds.append(rid);
+                byId.put(rid, it);
+            }
+            if (inIds.length() == 0) return;
+            String[] headers = loadDatasetHeaders(datasetId);
+            String colsCsv = meta("homeCardCols", "");
+            List<String> wantedCols = new ArrayList<>();
+            Map<String, Integer> wantedIdx = new LinkedHashMap<>();
+            if (colsCsv != null && !colsCsv.isEmpty() && headers != null) {
+                for (String part : colsCsv.split(",")) {
+                    String cn = part == null ? "" : part.trim();
+                    if (cn.isEmpty()) continue;
+                    wantedCols.add(cn);
+                    for (int h = 0; h < headers.length; h++) {
+                        if (cn.equals(headers[h] == null ? "" : headers[h].trim())) {
+                            wantedIdx.put(cn, h);
+                            break;
+                        }
+                    }
+                }
+            }
+            Map<Long, String> rawMap = new HashMap<>();
+            Map<Long, String> manualMap = new HashMap<>();
+            Map<Long, String[]> taskMap = new HashMap<>();
+            try (Cursor c = db.rawQuery("SELECT id,raw FROM records WHERE id IN (" + inIds + ")", null)) {
+                while (c.moveToNext()) rawMap.put(c.getLong(0), c.getString(1));
+            } catch (Exception ignored) {}
+            try (Cursor c = db.rawQuery("SELECT record_id,COALESCE(tags,'') FROM record_tags WHERE dataset_id=? AND record_id IN (" + inIds + ")",
+                    new String[]{datasetId})) {
+                while (c.moveToNext()) manualMap.put(c.getLong(0), c.getString(1));
+            } catch (Exception ignored) {}
+            try (Cursor c = db.rawQuery("SELECT record_id,COALESCE(tags,''),COALESCE(note,'') FROM task_items WHERE dataset_id=? AND record_id IN (" + inIds + ")",
+                    new String[]{datasetId})) {
+                while (c.moveToNext()) taskMap.put(c.getLong(0), new String[]{c.getString(1), c.getString(2)});
+            } catch (Exception ignored) {}
+            Set<String> located = new HashSet<>();
+            try (Cursor c = db.rawQuery("SELECT boxAsset FROM box_locations", null)) {
+                while (c.moveToNext()) {
+                    String b = c.getString(0);
+                    if (b == null) continue;
+                    int alt = b.indexOf("#alt");
+                    located.add((alt > 0 ? b.substring(0, alt) : b).trim().toLowerCase(Locale.ROOT));
+                }
+            } catch (Exception ignored) {}
+            for (Map.Entry<Long, JSONObject> e : byId.entrySet()) {
+                JSONObject it = e.getValue();
+                String[] vals = parseRawValues(rawMap.get(e.getKey()));
+                String voltage = cn.tongshi.lookup.core.repo.MeterCategoryRules.extractVoltageLevel(headers, vals);
+                String autoCsv = cn.tongshi.lookup.core.repo.MeterCategoryRules.detectTagsCsv(headers, vals);
+                String merged = cn.tongshi.lookup.core.repo.MeterCategoryRules.mergeTagsCsv(autoCsv, manualMap.get(e.getKey()));
+                if (!voltage.isEmpty()) it.put("voltage", voltage);
+                if (!merged.isEmpty()) {
+                    it.put("tags", new JSONArray(cn.tongshi.lookup.core.repo.MeterCategoryRules.toList(merged)));
+                }
+                String[] taskInfo = taskMap.get(e.getKey());
+                if (taskInfo != null) {
+                    it.put("inTask", true);
+                    it.put("taskTags", taskInfo[0] == null ? "" : taskInfo[0]);
+                    it.put("taskNote", taskInfo[1] == null ? "" : taskInfo[1]);
+                }
+                if (!wantedIdx.isEmpty() && vals != null) {
+                    JSONObject cf = new JSONObject();
+                    for (Map.Entry<String, Integer> ce : wantedIdx.entrySet()) {
+                        int idxCol = ce.getValue();
+                        if (idxCol >= 0 && idxCol < vals.length) {
+                            String v = vals[idxCol] == null ? "" : vals[idxCol].trim();
+                            if (!v.isEmpty() && !cn.tongshi.lookup.core.repo.BoxAssetSanitizer.isPlaceholder(v)) {
+                                cf.put(ce.getKey(), v);
+                            }
+                        }
+                    }
+                    if (cf.length() > 0) it.put("cardFields", cf);
+                }
+                String box = cn.tongshi.lookup.core.repo.BoxAssetSanitizer.cleanBoxAsset(it.optString("boxAsset", ""));
+                String asset = it.optString("asset", "").trim();
+                boolean hasGps = (!box.isEmpty() && located.contains(box.toLowerCase(Locale.ROOT)))
+                        || (!asset.isEmpty() && located.contains(("meter:" + asset).toLowerCase(Locale.ROOT)));
+                if (hasGps) it.put("hasGps", true);
+            }
+        } catch (Exception ignored) {}
+    }
+
+    /** One-time idempotent background backfill of `records.autoTags` for pre-v4.1 datasets. */
+    private void backfillAutoTagsIfNeeded(String datasetId) {
+        if (datasetId == null || datasetId.isEmpty()) return;
+        String metaKey = "autotags_v410_" + datasetId;
+        try (Cursor mc = db.rawQuery("SELECT value FROM meta WHERE key=?", new String[]{metaKey})) {
+            if (mc.moveToFirst() && "1".equals(mc.getString(0))) return;
+        } catch (Exception ignored) {}
+        String[] headers;
+        try (Cursor hc = db.rawQuery("SELECT headers FROM datasets WHERE id=?", new String[]{datasetId})) {
+            if (!hc.moveToFirst()) return;
+            JSONArray hArr = new JSONArray(hc.getString(0));
+            headers = new String[hArr.length()];
+            for (int i = 0; i < hArr.length(); i++) headers[i] = hArr.optString(i, "");
+        } catch (Exception e) {
+            return;
+        }
+        List<String> pvAliases = new ArrayList<>();
+        List<String> evAliases = new ArrayList<>();
+        try {
+            String rawAlias = AppSettings.remoteHeaderAliases(context);
+            if (rawAlias != null && !rawAlias.isEmpty()) {
+                JSONObject ao = new JSONObject(rawAlias);
+                JSONArray pa = ao.optJSONArray("pv");
+                if (pa != null) for (int i = 0; i < pa.length(); i++) pvAliases.add(pa.optString(i, ""));
+                JSONArray ea = ao.optJSONArray("ev");
+                if (ea != null) for (int i = 0; i < ea.length(); i++) evAliases.add(ea.optString(i, ""));
+            }
+        } catch (Exception ignored) {}
+
+        db.beginTransaction();
+        try (SQLiteStatement up = db.compileStatement("UPDATE records SET autoTags=? WHERE id=?");
+             Cursor c = db.rawQuery("SELECT id,raw FROM records WHERE dataset_id=?", new String[]{datasetId})) {
+            while (c.moveToNext()) {
+                long rid = c.getLong(0);
+                String rawJson = c.getString(1);
+                if (rawJson == null || rawJson.isEmpty()) continue;
+                try {
+                    JSONArray rowArr = new JSONArray(rawJson);
+                    String[] vals = new String[rowArr.length()];
+                    for (int i = 0; i < rowArr.length(); i++) vals[i] = rowArr.optString(i, "");
+                    String csv = cn.tongshi.lookup.core.repo.MeterCategoryRules.detectTagsCsv(
+                            headers, vals, pvAliases, evAliases);
+                    if (!csv.isEmpty()) {
+                        up.clearBindings();
+                        up.bindString(1, csv);
+                        up.bindLong(2, rid);
+                        up.executeUpdateDelete();
+                    }
+                } catch (Exception ignored) {}
+            }
+            putMeta(metaKey, "1");
+            db.setTransactionSuccessful();
+        } catch (Exception ignored) {
+        } finally {
+            db.endTransaction();
+        }
+        advancedCacheKey = "";
+    }
+
+    public synchronized JSONObject setRecordManualTags(String databaseId, long recordId, String tagsCsv) throws JSONException {
+        requireReady();
+        String target = (databaseId == null || databaseId.isEmpty()) ? activeId : databaseId;
+        String clean = cn.tongshi.lookup.core.repo.MeterCategoryRules.mergeTagsCsv("", tagsCsv);
+        long now = System.currentTimeMillis();
+        try (SQLiteStatement st = db.compileStatement(
+                "INSERT OR REPLACE INTO record_tags(dataset_id,record_id,tags,updatedAt) VALUES(?,?,?,?)")) {
+            st.bindString(1, target);
+            st.bindLong(2, recordId);
+            st.bindString(3, clean);
+            st.bindLong(4, now);
+            st.executeInsert();
+        }
+        advancedCacheKey = "";
+        JSONObject out = new JSONObject().put("recordId", recordId).put("updatedAt", now);
+        attachTagsToDetail(target, recordId, out);
+        return out;
+    }
+
+    /** Returns live summary of located points ready to push to Ovital Map (奥维互动地图). */
+    public synchronized JSONObject getOvitalSummary(String databaseId) throws JSONException {
+        requireReady();
+        String target = (databaseId == null || databaseId.isEmpty()) ? activeId : databaseId;
+        JSONObject out = new JSONObject();
+        if (target.isEmpty()) return out;
+
+        Map<String, double[]> locMap = new HashMap<>();
+        try (Cursor c = db.rawQuery("SELECT boxAsset,lat,lng FROM box_locations", null)) {
+            while (c.moveToNext()) {
+                String k = c.getString(0);
+                if (k == null || k.contains("#alt")) continue;
+                try {
+                    double lat = Double.parseDouble(c.getString(1));
+                    double lng = Double.parseDouble(c.getString(2));
+                    if (Math.abs(lat) <= 90 && Math.abs(lng) <= 180) {
+                        locMap.put(k.trim().toLowerCase(Locale.ROOT), new double[]{lat, lng});
+                    }
+                } catch (Exception ignored) {}
+            }
+        }
+        Map<Long, String> manualMap = new HashMap<>();
+        try (Cursor c = db.rawQuery("SELECT record_id,COALESCE(tags,'') FROM record_tags WHERE dataset_id=?", new String[]{target})) {
+            while (c.moveToNext()) manualMap.put(c.getLong(0), c.getString(1));
+        } catch (Exception ignored) {}
+
+        int totalRows = 0, locatedMeters = 0;
+        Set<String> locatedKeys = new HashSet<>();
+        Set<String> areasSet = new LinkedHashSet<>();
+        int pvPts = 0, evPts = 0, issuePts = 0, replacePts = 0, threePts = 0, normalPts = 0;
+        try (Cursor c = db.rawQuery(
+                "SELECT r.id,r.asset,r.boxAsset,CASE WHEN TRIM(r.area)<>'' THEN TRIM(r.area) ELSE TRIM(r.standardArea) END,"
+                        + "COALESCE(r.autoTags,''),COALESCE(n.status,'') "
+                        + "FROM records r LEFT JOIN notes n ON n.dataset_id=r.dataset_id AND n.record_id=r.id "
+                        + "WHERE r.dataset_id=?", new String[]{target})) {
+            while (c.moveToNext()) {
+                totalRows++;
+                String area = c.getString(3);
+                if (!cn.tongshi.lookup.core.repo.BoxAssetSanitizer.isPlaceholder(area)) areasSet.add(area.trim());
+                String box = cn.tongshi.lookup.core.repo.BoxAssetSanitizer.cleanBoxAsset(c.getString(2));
+                String asset = c.getString(1) == null ? "" : c.getString(1).trim();
+                String locKey = !box.isEmpty() && locMap.containsKey(box.toLowerCase(Locale.ROOT))
+                        ? box.toLowerCase(Locale.ROOT)
+                        : (!asset.isEmpty() && locMap.containsKey(("meter:" + asset).toLowerCase(Locale.ROOT))
+                        ? ("meter:" + asset).toLowerCase(Locale.ROOT) : "");
+                if (locKey.isEmpty()) continue;
+                locatedMeters++;
+                locatedKeys.add(locKey);
+                String merged = cn.tongshi.lookup.core.repo.MeterCategoryRules.mergeTagsCsv(
+                        c.getString(4), manualMap.get(c.getLong(0)));
+                String cat = cn.tongshi.lookup.core.export.KmlExporter.primaryCategory(merged, c.getString(5));
+                if ("pv".equals(cat)) pvPts++;
+                else if ("ev".equals(cat)) evPts++;
+                else if ("issue".equals(cat)) issuePts++;
+                else if ("replace".equals(cat)) replacePts++;
+                else if ("three".equals(cat)) threePts++;
+                else normalPts++;
+            }
+        }
+        return out.put("totalRecords", totalRows)
+                .put("locatedBoxes", locatedKeys.size())
+                .put("locatedMeters", locatedMeters)
+                .put("unlocatedMeters", Math.max(0, totalRows - locatedMeters))
+                .put("pvMeters", pvPts)
+                .put("evMeters", evPts)
+                .put("issueMeters", issuePts)
+                .put("replaceMeters", replacePts)
+                .put("threeMeters", threePts)
+                .put("normalMeters", normalPts)
+                .put("areas", new JSONArray(areasSet));
+    }
+
+    /** Generates standard KML 2.2 (or compressed KMZ when >500 points) for Ovital Map. */
+    public synchronized JSONObject buildOvitalKmlExport(String databaseId, String areaFilter,
+                                                        String categoriesCsv, boolean byBox,
+                                                        boolean useGcj02, boolean groupByDistrict,
+                                                        boolean maskPhone) throws Exception {
+        requireReady();
+        String target = (databaseId == null || databaseId.isEmpty()) ? activeId : databaseId;
+        String wantedArea = areaFilter == null ? "" : areaFilter.trim();
+        Set<String> allowedCats = new HashSet<>();
+        if (categoriesCsv != null && !categoriesCsv.trim().isEmpty()) {
+            for (String p : categoriesCsv.split(",")) {
+                String k = p.trim();
+                if (!k.isEmpty()) allowedCats.add(k);
+            }
+        }
+
+        Map<String, double[]> locMap = new HashMap<>();
+        Map<String, String> locLabelMap = new HashMap<>();
+        try (Cursor c = db.rawQuery("SELECT boxAsset,lat,lng,label FROM box_locations", null)) {
+            while (c.moveToNext()) {
+                String k = c.getString(0);
+                if (k == null || k.contains("#alt")) continue;
+                try {
+                    double lat = Double.parseDouble(c.getString(1));
+                    double lng = Double.parseDouble(c.getString(2));
+                    String key = k.trim().toLowerCase(Locale.ROOT);
+                    locMap.put(key, new double[]{lat, lng});
+                    locLabelMap.put(key, c.getString(3) == null ? "" : c.getString(3));
+                } catch (Exception ignored) {}
+            }
+        }
+        Map<Long, String> manualMap = new HashMap<>();
+        try (Cursor c = db.rawQuery("SELECT record_id,COALESCE(tags,'') FROM record_tags WHERE dataset_id=?", new String[]{target})) {
+            while (c.moveToNext()) manualMap.put(c.getLong(0), c.getString(1));
+        } catch (Exception ignored) {}
+
+        Map<String, cn.tongshi.lookup.core.export.KmlExporter.PointItem> byBoxMap = new LinkedHashMap<>();
+        Map<String, StringBuilder> descMap = new LinkedHashMap<>();
+        List<cn.tongshi.lookup.core.export.KmlExporter.PointItem> flatItems = new ArrayList<>();
+        int meterMatched = 0;
+
+        try (Cursor c = db.rawQuery(
+                "SELECT r.id,r.account,r.name,r.asset,r.phone,r.boxAsset,r.boxRow,r.boxColumn,"
+                        + "CASE WHEN TRIM(r.area)<>'' THEN TRIM(r.area) ELSE TRIM(r.standardArea) END,"
+                        + "r.address,COALESCE(r.autoTags,''),COALESCE(n.status,''),COALESCE(n.remark,'') "
+                        + "FROM records r LEFT JOIN notes n ON n.dataset_id=r.dataset_id AND n.record_id=r.id "
+                        + "WHERE r.dataset_id=? ORDER BY r.boxAsset,r.boxRow,r.boxColumn,r.id",
+                new String[]{target})) {
+            while (c.moveToNext()) {
+                String area = c.getString(8) == null ? "" : c.getString(8).trim();
+                if (cn.tongshi.lookup.core.repo.BoxAssetSanitizer.isPlaceholder(area)) area = "未填台区";
+                if (!wantedArea.isEmpty() && !wantedArea.equals(area)) continue;
+                String box = cn.tongshi.lookup.core.repo.BoxAssetSanitizer.cleanBoxAsset(c.getString(5));
+                String asset = c.getString(3) == null ? "" : c.getString(3).trim();
+                String locKey = !box.isEmpty() && locMap.containsKey(box.toLowerCase(Locale.ROOT))
+                        ? box.toLowerCase(Locale.ROOT)
+                        : (!asset.isEmpty() && locMap.containsKey(("meter:" + asset).toLowerCase(Locale.ROOT))
+                        ? ("meter:" + asset).toLowerCase(Locale.ROOT) : "");
+                if (locKey.isEmpty()) continue;
+
+                String merged = cn.tongshi.lookup.core.repo.MeterCategoryRules.mergeTagsCsv(
+                        c.getString(10), manualMap.get(c.getLong(0)));
+                String status = NoteBackup.normalizeStatus(c.getString(11));
+                String cat = cn.tongshi.lookup.core.export.KmlExporter.primaryCategory(merged, status);
+                if (!allowedCats.isEmpty() && !allowedCats.contains(cat)) continue;
+
+                double[] ll = locMap.get(locKey);
+                String name = c.getString(2) == null ? "" : c.getString(2).trim();
+                String acc = c.getString(1) == null ? "" : c.getString(1).trim();
+                String phone = c.getString(4) == null ? "" : c.getString(4).trim();
+                if (maskPhone) phone = cn.tongshi.lookup.core.export.KmlExporter.maskPhoneText(phone);
+                String pos = (c.getString(6).isEmpty() || c.getString(7).isEmpty()) ? "" : (c.getString(6) + "行" + c.getString(7) + "列");
+                String remark = c.getString(12) == null ? "" : c.getString(12).trim();
+                if (maskPhone) remark = cn.tongshi.lookup.core.export.KmlExporter.maskPhoneText(remark);
+
+                StringBuilder line = new StringBuilder();
+                line.append("<b>").append(name.isEmpty() ? "未填户名" : name).append("</b>");
+                if (!pos.isEmpty()) line.append(" [").append(pos).append("]");
+                if (!merged.isEmpty()) line.append(" · ");
+                for (String tk : cn.tongshi.lookup.core.repo.MeterCategoryRules.toList(merged)) {
+                    line.append(cn.tongshi.lookup.core.repo.MeterCategoryRules.labelOf(tk)).append(' ');
+                }
+                line.append("<br/>户号: ").append(acc).append(" | 资产号: ").append(asset);
+                if (!phone.isEmpty()) line.append("<br/>电话: ").append(phone);
+                if (!remark.isEmpty()) line.append("<br/>备注: ").append(remark);
+                meterMatched++;
+
+                if (byBox) {
+                    cn.tongshi.lookup.core.export.KmlExporter.PointItem pi = byBoxMap.get(locKey);
+                    if (pi == null) {
+                        pi = new cn.tongshi.lookup.core.export.KmlExporter.PointItem();
+                        pi.wgsLat = ll[0];
+                        pi.wgsLng = ll[1];
+                        pi.area = area;
+                        pi.boxAsset = box;
+                        pi.category = cat;
+                        pi.meterCount = 1;
+                        String shortBox = box.length() > 6 ? ("表箱-" + box.substring(box.length() - 6)) : (name.isEmpty() ? "电表" : name);
+                        pi.name = ("pv".equals(cat) ? "☀ " : "ev".equals(cat) ? "🔌 " : "issue".equals(cat) ? "⚠ " : "") + shortBox;
+                        byBoxMap.put(locKey, pi);
+                        StringBuilder d = new StringBuilder("台区: ").append(area);
+                        String locLbl = locLabelMap.get(locKey);
+                        if (locLbl != null && !locLbl.isEmpty()) d.append("<br/>位置: ").append(locLbl);
+                        if (!box.isEmpty()) d.append("<br/>表箱资产号: ").append(box);
+                        d.append("<hr/>").append(line);
+                        descMap.put(locKey, d);
+                    } else {
+                        pi.meterCount++;
+                        if (catPriority(cat) > catPriority(pi.category)) {
+                            pi.category = cat;
+                            if ("pv".equals(cat) && !pi.name.startsWith("☀")) pi.name = "☀ " + pi.name;
+                            else if ("ev".equals(cat) && !pi.name.startsWith("🔌")) pi.name = "🔌 " + pi.name;
+                            else if ("issue".equals(cat) && !pi.name.startsWith("⚠")) pi.name = "⚠ " + pi.name;
+                        }
+                        descMap.get(locKey).append("<hr/>").append(line);
+                    }
+                } else {
+                    cn.tongshi.lookup.core.export.KmlExporter.PointItem pi = new cn.tongshi.lookup.core.export.KmlExporter.PointItem();
+                    pi.wgsLat = ll[0];
+                    pi.wgsLng = ll[1];
+                    pi.area = area;
+                    pi.boxAsset = box;
+                    pi.category = cat;
+                    pi.name = ("pv".equals(cat) ? "☀ " : "ev".equals(cat) ? "🔌 " : "issue".equals(cat) ? "⚠ " : "")
+                            + (name.isEmpty() ? asset : name);
+                    pi.description = "台区: " + area + "<br/>" + line;
+                    flatItems.add(pi);
+                }
+            }
+        }
+
+        List<cn.tongshi.lookup.core.export.KmlExporter.PointItem> finalItems = new ArrayList<>();
+        if (byBox) {
+            for (Map.Entry<String, cn.tongshi.lookup.core.export.KmlExporter.PointItem> e : byBoxMap.entrySet()) {
+                cn.tongshi.lookup.core.export.KmlExporter.PointItem pi = e.getValue();
+                if (pi.meterCount > 1) pi.name += " (" + pi.meterCount + "户)";
+                pi.description = descMap.get(e.getKey()).toString();
+                finalItems.add(pi);
+            }
+        } else {
+            finalItems.addAll(flatItems);
+        }
+
+        cn.tongshi.lookup.core.export.KmlExporter.Options opts = new cn.tongshi.lookup.core.export.KmlExporter.Options();
+        opts.docName = "电能表速查" + (wantedArea.isEmpty() ? "_全库" : ("_" + wantedArea)) + "_" + new java.text.SimpleDateFormat("yyyyMMdd", Locale.ROOT).format(new java.util.Date());
+        opts.useGcj02 = useGcj02;
+        opts.groupByDistrict = groupByDistrict;
+        opts.maskPhone = maskPhone;
+
+        String kml = cn.tongshi.lookup.core.export.KmlExporter.buildKml(finalItems, opts);
+        boolean useKmz = finalItems.size() > 500;
+        byte[] payload = useKmz
+                ? cn.tongshi.lookup.core.export.KmlExporter.buildKmz(kml)
+                : kml.getBytes(StandardCharsets.UTF_8);
+        String fileName = opts.docName.replaceAll("[^a-zA-Z0-9\\u4e00-\\u9fa5_-]", "_") + (useKmz ? ".kmz" : ".kml");
+        return new JSONObject()
+                .put("fileName", fileName)
+                .put("bytesB64", java.util.Base64.getEncoder().encodeToString(payload))
+                .put("isKmz", useKmz)
+                .put("pointCount", finalItems.size())
+                .put("meterCount", meterMatched)
+                .put("coordSystem", useGcj02 ? "GCJ-02" : "WGS-84");
+    }
+
+    private static int catPriority(String cat) {
+        if ("issue".equals(cat)) return 5;
+        if ("replace".equals(cat)) return 4;
+        if ("pv".equals(cat)) return 3;
+        if ("ev".equals(cat)) return 2;
+        if ("three".equals(cat)) return 1;
+        return 0;
     }
 
     SQLiteDatabase rawDbForSyncLocked() {

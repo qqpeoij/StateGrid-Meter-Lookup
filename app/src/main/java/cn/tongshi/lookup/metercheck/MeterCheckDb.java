@@ -809,6 +809,30 @@ public final class MeterCheckDb extends SQLiteOpenHelper {
         return updated;
     }
 
+    /** Reverts batch-skipped meters back to UNVERIFIED (used by v4.1 Sonner Undo toast). */
+    public int batchUnskipMeters(long districtId, JSONArray meterIds) {
+        if (meterIds == null || meterIds.length() == 0) return 0;
+        SQLiteDatabase db = getWritableDatabase();
+        int updated = 0;
+        db.beginTransaction();
+        try {
+            for (int i = 0; i < meterIds.length(); i++) {
+                long mid = meterIds.optLong(i, -1L);
+                if (mid <= 0) continue;
+                ContentValues cv = new ContentValues();
+                cv.put("status", STATUS_PENDING);
+                cv.put("skip_reason", "");
+                updated += db.update("meters", cv, "id=? AND district_id=? AND status=?",
+                        new String[]{String.valueOf(mid), String.valueOf(districtId), STATUS_SKIPPED});
+            }
+            touchDistrict(districtId);
+            db.setTransactionSuccessful();
+        } finally {
+            db.endTransaction();
+        }
+        return updated;
+    }
+
     // ==================== QUERIES & UPDATES ====================
 
     public JSONArray queryMeters(long districtId, String filter, String query) {

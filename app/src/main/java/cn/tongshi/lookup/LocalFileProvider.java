@@ -44,6 +44,7 @@ public final class LocalFileProvider extends ContentProvider {
         else if ("mc-crops".equals(cat)) base = new File(ctx.getFilesDir(), "mc-crops");
         else if ("mc-photos".equals(cat)) base = new File(ctx.getFilesDir(), "mc-photos");
         else if ("mc-exports".equals(cat)) base = new File(ctx.getCacheDir(), "mc-exports");
+        else if ("exports".equals(cat)) base = new File(ctx.getCacheDir(), "exports");
         else if ("mc-tmp".equals(cat)) base = new File(ctx.getCacheDir(), "mc-tmp");
         else throw new FileNotFoundException("Unknown category");
         try {
@@ -75,6 +76,8 @@ public final class LocalFileProvider extends ContentProvider {
         if (p == null) return "application/octet-stream";
         String lower = p.toLowerCase();
         if (lower.endsWith(".apk")) return "application/vnd.android.package-archive";
+        if (lower.endsWith(".kml")) return "application/vnd.google-earth.kml+xml";
+        if (lower.endsWith(".kmz")) return "application/vnd.google-earth.kmz";
         if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
         if (lower.endsWith(".txt")) return "text/plain";
         return "application/octet-stream";

@@ -853,7 +853,19 @@
         state.batchSelectedIds.clear();
         closeModal();
         updateBatchSkipBar();
-        toast(`已标为偏远免扫：${ids.length} 块`);
+        toast(`已标为偏远免扫：${ids.length} 块`, {
+          duration: 4200,
+          action: {
+            label: "撤销",
+            onClick: () => {
+              try {
+                const n = api.batchUnskipMeters(state.districtId, JSON.stringify(ids));
+                toast(`已撤销 ${n} 块免扫标记`);
+              } catch (e) {}
+              renderWorkspace();
+            }
+          }
+        });
         renderWorkspace();
       }}
     ]);

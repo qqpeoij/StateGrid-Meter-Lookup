@@ -801,6 +801,12 @@ public final class MeterCheckActivity extends Activity {
             } catch (Exception e) { return 0; }
         }
 
+        @JavascriptInterface public int batchUnskipMeters(long districtId, String meterIdsJson) {
+            try {
+                return db.batchUnskipMeters(districtId, new JSONArray(meterIdsJson));
+            } catch (Exception e) { return 0; }
+        }
+
         @JavascriptInterface public String previewIncrementalImport(long districtId, String rowsJson) {
             try {
                 return db.previewIncrementalImport(districtId, new JSONArray(rowsJson)).toString();
