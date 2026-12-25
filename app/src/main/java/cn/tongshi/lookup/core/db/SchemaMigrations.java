@@ -13,7 +13,7 @@ import cn.tongshi.lookup.core.media.MediaStoreManager;
  * idempotent, observable, and lossless.
  */
 public final class SchemaMigrations {
-    public static final int TARGET_SCHEMA_VERSION = 4;
+    public static final int TARGET_SCHEMA_VERSION = 5;
     private static final String META_SCHEMA_VER = "core_schema_version";
     private static final String META_MEDIA_MIGRATED = "media_migrated_v4";
 

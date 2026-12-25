@@ -38,9 +38,18 @@ import java.util.concurrent.atomic.AtomicInteger;
 /** Local-first field lookup app. User records stay strictly on device; HTTPS is used only for update/notice checks. */
 public class MainActivity extends Activity {
     private static final String PAGE="https://tongshi.local/index.html";
-    private static final int IMPORT=41, SCAN=42, SAVE_IMAGE=43, EXPORT=44, EXPORT_NOTES=45, IMPORT_NOTES=46, EXPORT_DIFF=47, CAPTURE_PHOTO=48, EXPORT_TASK_ZIP=49, IMPORT_MERGE=50, VOICE_SEARCH=51, SCAN_EDIT_FIELD=52, CAPTURE_BOX_PHOTO=53, PICK_BOX_PHOTO=54, EXPORT_KML=55;
+    private static final int IMPORT=41, SCAN=42, SAVE_IMAGE=43, EXPORT=44, EXPORT_NOTES=45, IMPORT_NOTES=46, EXPORT_DIFF=47, CAPTURE_PHOTO=48, EXPORT_TASK_ZIP=49, IMPORT_MERGE=50, VOICE_SEARCH=51, SCAN_EDIT_FIELD=52, CAPTURE_BOX_PHOTO=53, PICK_BOX_PHOTO=54, EXPORT_KML=55, SCAN_SURVEY=56, PICK_KML=57, EXPORT_SURVEY_CSV=58;
     private byte[] pendingKmlBytes;
     private String pendingKmlFileName;
+    private String stagedKmlFileName;
+    private String pendingSurveyScanCtx;
+    private byte[] pendingSurveyCsvBytes;
+    private String pendingSurveyCsvName;
+    private cn.tongshi.lookup.core.survey.BoxSurveyRepository surveyRepo;
+    private cn.tongshi.lookup.core.survey.BoxSurveyRepository ensureSurveyRepo(){
+        if(surveyRepo==null)surveyRepo=new cn.tongshi.lookup.core.survey.BoxSurveyRepository(store);
+        return surveyRepo;
+    }
     private static final int REQ_LOCATION=201, REQ_CAMERA_PHOTO=202, REQ_NEARBY_LOC=203, REQ_RECORD_AUDIO=204, REQ_ALL_PERMS=205, REQ_CAMERA_BOX_PHOTO=206;
     private static final String ACTION_QUICK_SCAN="cn.tongshi.lookup.ACTION_QUICK_SCAN";
     private static final String ACTION_QUICK_BATCH_SCAN="cn.tongshi.lookup.ACTION_QUICK_BATCH_SCAN";
@@ -82,7 +91,7 @@ public class MainActivity extends Activity {
     private boolean pageFinished,homeRequested,dialReturnPending,updateCheckedThisRun,appLockedNow,lockDialogShowing;
     private long lastStoppedAt,openingSequence;
     private float rawSystemFontScale=1.0f;
-    private String pendingLocBox,pendingLocLabel,pendingLocId,pendingNearbyDbId,pendingNearbyId;
+    private String pendingLocBox,pendingLocLabel,pendingLocId,pendingLocAccount="",pendingLocAsset="",pendingNearbyDbId,pendingNearbyId;
     private JSONObject pendingRemoteNotice;
     private String pendingPhotoDbId,pendingPhotoAccount,pendingPhotoName,pendingPhotoTail,pendingPhotoBox,pendingPhotoTempName;
     private long pendingPhotoRecordId;
@@ -135,7 +144,7 @@ public class MainActivity extends Activity {
         web.addJavascriptInterface(new Bridge(),"Android");
         coreBridge=new cn.tongshi.lookup.core.bridge.BridgeRouter(this,web)
                 .register("system.info",params->new JSONObject()
-                        .put("version","4.2.2")
+                        .put("version","4.5.0")
                         .put("schemaVersion",cn.tongshi.lookup.core.db.SchemaMigrations.TARGET_SCHEMA_VERSION)
                         .put("sdkInt",Build.VERSION.SDK_INT))
                 .register("card.setCols",params->store.setHomeCardColumns(params.optString("colsCsv","")))
@@ -158,12 +167,75 @@ public class MainActivity extends Activity {
                 .register("ovital.summary",params->{
                     JSONObject s=store.getOvitalSummary(params.optString("databaseId",""));
                     s.put("ovitalInstalled",isOvitalInstalled());
+                    if(stagedKmlFileName!=null&&!stagedKmlFileName.isEmpty()){
+                        s.put("stagedKmlName",stagedKmlFileName);
+                    }
                     return s;
                 })
                 .register("ovital.push",params->handleOvitalExport(params,"push"))
                 .register("ovital.share",params->handleOvitalExport(params,"share"))
                 .register("ovital.save",params->handleOvitalExport(params,"save"))
-                .register("ovital.openPoint",params->openSinglePointInOvital(params));
+                .register("ovital.openPoint",params->openSinglePointInOvital(params))
+                .register("ovital.previewImport",params->handleKmlImport(params,false))
+                .register("ovital.commitImport",params->handleKmlImport(params,true))
+                .register("location.transform",params->{
+                    double lat=params.optDouble("lat",Double.NaN);
+                    double lng=params.optDouble("lng",Double.NaN);
+                    String mode=params.optString("mode","wgs2gcj");
+                    double[] res="gcj2wgs".equalsIgnoreCase(mode)?CoordTransform.gcj02ToWgs84(lat,lng):CoordTransform.wgs84ToGcj02(lat,lng);
+                    return new JSONObject().put("lat",res[0]).put("lng",res[1]);
+                })
+                .register("location.saveManualPin",params->handleSaveManualPin(params))
+                .register("location.startConverge",params->{
+                    final String targetMode=params.optString("targetMode","detail");
+                    final String box=params.optString("boxAsset","");
+                    final String acc=params.optString("account","");
+                    final String ast=params.optString("asset","");
+                    final String lbl=params.optString("label","");
+                    runOnUiThread(()->startInteractiveGnssConvergence(targetMode,box,acc,ast,lbl));
+                    return new JSONObject().put("started",true);
+                })
+                .register("location.lockNow",params->{
+                    cn.tongshi.lookup.core.location.GnssPrecisionEngine.getInstance(MainActivity.this).lockCurrentNow();
+                    return new JSONObject().put("ok",true);
+                })
+                .register("location.cancelConverge",params->{
+                    cn.tongshi.lookup.core.location.GnssPrecisionEngine eng=cn.tongshi.lookup.core.location.GnssPrecisionEngine.getInstance(MainActivity.this);
+                    eng.cancelSession();
+                    eng.cancelSilentUpgrade();
+                    return new JSONObject().put("ok",true);
+                })
+                .register("location.fastLocate",params->{
+                    final String targetMode=params.optString("targetMode","detail");
+                    final String box=params.optString("boxAsset","");
+                    final String acc=params.optString("account","");
+                    final String ast=params.optString("asset","");
+                    final String lbl=params.optString("label","");
+                    final String boxId=params.optString("boxId","");
+                    runOnUiThread(()->startFastHybridLocate(targetMode,box,acc,ast,lbl,boxId));
+                    return new JSONObject().put("started",true);
+                })
+                .register("location.getMapCenterHint",params->resolveMapCenterHint())
+                .register("survey.listProjects",params->ensureSurveyRepo().listProjects())
+                .register("survey.saveProject",params->ensureSurveyRepo().saveProject(params))
+                .register("survey.deleteProject",params->ensureSurveyRepo().deleteProject(params.optString("id","")))
+                .register("survey.getProject",params->ensureSurveyRepo().getProject(params.optString("id","")))
+                .register("survey.saveBox",params->ensureSurveyRepo().saveBox(params))
+                .register("survey.deleteBox",params->ensureSurveyRepo().deleteBox(params.optString("id","")))
+                .register("survey.getBox",params->ensureSurveyRepo().getBox(params.optString("id","")))
+                .register("survey.scanOrAddMeters",params->ensureSurveyRepo().scanOrAddMeters(params))
+                .register("survey.updateSlot",params->ensureSurveyRepo().updateSlot(params))
+                .register("survey.swapSlots",params->ensureSurveyRepo().swapSlots(
+                        params.optString("boxId",""),params.optInt("slotA",0),params.optInt("slotB",0)))
+                .register("survey.rematchDb",params->ensureSurveyRepo().rematchDb(params.optString("projectId","")))
+                .register("survey.exportCsv",params->handleSurveyCsvExport(params))
+                .register("survey.exportKml",params->handleSurveyKmlExport(params))
+                .register("survey.writeBackToMainDb",params->{
+                    String author=AppSettings.webDavAuthor(MainActivity.this);
+                    JSONObject res=ensureSurveyRepo().writeBackToMainDb(params.optString("projectId",""),author);
+                    runOnUiThread(()->triggerBackgroundWebDavSync(true,true));
+                    return res;
+                });
         web.addJavascriptInterface(coreBridge,"TSCoreBridge");
         web.setWebViewClient(new WebViewClient(){
             @Override public WebResourceResponse shouldInterceptRequest(WebView view,WebResourceRequest request){
@@ -218,6 +290,9 @@ public class MainActivity extends Activity {
                         }catch(Exception ignored){}
                     }
                     return new WebResourceResponse("text/plain","UTF-8",404,"No sync config",null,new ByteArrayInputStream(new byte[0]));
+                }
+                if(url.startsWith("https://tongshi.local/map-tile?")){
+                    return serveCachedMapTile(url);
                 }
                 if(url.startsWith("https://tongshi.local/amap-static?")){
                     String key=AppSettings.amapWebKey(MainActivity.this);
@@ -290,7 +365,7 @@ public class MainActivity extends Activity {
                         JSONObject n=pendingRemoteNotice;pendingRemoteNotice=null;
                         send("remoteNotice","",n,null);
                     }
-                    new Handler(Looper.getMainLooper()).postDelayed(()->triggerBackgroundWebDavSync(false,true),1500);
+                    new Handler(Looper.getMainLooper()).postDelayed(()->{if(!destroyed&&!isFinishing())triggerBackgroundWebDavSync(false,true);},1500);
                 }
             }
         });
@@ -404,6 +479,12 @@ public class MainActivity extends Activity {
             ||lowerName.endsWith(".webp")||lowerName.endsWith(".bmp");
         if(looksLikeImage&&!lowerName.endsWith(".csv")&&!lowerName.endsWith(".xlsx")){
             launchScanner(false,targetUri);
+            return;
+        }
+        boolean looksLikeKml=lowerName.endsWith(".kml")||lowerName.endsWith(".kmz")
+            ||(mime!=null&&(mime.toLowerCase(Locale.ROOT).contains("kml")||mime.toLowerCase(Locale.ROOT).contains("kmz")));
+        if(looksLikeKml){
+            stageKmlImportUri(targetUri,targetName);
             return;
         }
         boolean looksLikeJson=(mime!=null&&mime.toLowerCase(Locale.ROOT).contains("json"))||lowerName.endsWith(".json");
@@ -917,10 +998,41 @@ public class MainActivity extends Activity {
             });
         }
         @JavascriptInterface public void saveCurrentBoxLocation(String boxAsset,String label,String id){
-            runOnUiThread(()->requestSaveBoxLocation(boxAsset,label,id));
+            runOnUiThread(()->requestSaveBoxLocation(boxAsset,"","",label,id));
+        }
+        @JavascriptInterface public void saveCurrentRecordLocation(String boxAsset,String account,String asset,String label,String id){
+            runOnUiThread(()->requestSaveBoxLocation(boxAsset,account,asset,label,id));
         }
         @JavascriptInterface public void autoRecordScanLocation(String locKey,String label,String id){
-            runOnUiThread(()->requestAutoScanLocation(locKey,label,id));
+            runOnUiThread(()->requestAutoScanLocation(locKey,"","",label,id));
+        }
+        @JavascriptInterface public void autoRecordScanLocationFull(String locKey,String account,String asset,String label,String id){
+            runOnUiThread(()->requestAutoScanLocation(locKey,account,asset,label,id));
+        }
+        @JavascriptInterface public void pickKmlFile(){
+            runOnUiThread(()->{
+                Intent pick=new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE);
+                pick.setType("*/*");
+                pick.putExtra(Intent.EXTRA_MIME_TYPES,new String[]{
+                    "application/vnd.google-earth.kml+xml","application/vnd.google-earth.kmz",
+                    "application/xml","text/xml","application/octet-stream"});
+                openings.beginTool();
+                try{startActivityForResult(pick,PICK_KML);}
+                catch(Exception e){openings.launchFailed();toast("请先启用系统文件管理器");}
+            });
+        }
+        @JavascriptInterface public void scanForSurvey(boolean batch,String ctxJson){
+            runOnUiThread(()->{
+                if(destroyed||launchingScan.get())return;
+                pendingSurveyScanCtx=ctxJson==null?"{}":ctxJson;
+                openings.beginTool();
+                Intent scan=new Intent(MainActivity.this,ScannerActivity.class);
+                scan.putExtra("scan_lengths",new int[0]);
+                scan.putExtra("scan_numeric_only",false);
+                scan.putExtra("batch_mode",batch);
+                try{startActivityForResult(scan,SCAN_SURVEY);}
+                catch(Exception e){openings.launchFailed();toast("扫码页面暂时无法打开");}
+            });
         }
         @JavascriptInterface public void saveWebDavConfig(String url,String user,String pass,String syncKey,boolean autoSync,String id){
             networkExecutor.execute(()->{
@@ -987,6 +1099,13 @@ public class MainActivity extends Activity {
                 store.deleteBoxLocation(boxAsset);
                 runOnUiThread(()->triggerBackgroundWebDavSync(true,true));
                 return new JSONObject().put("boxAsset",boxAsset);
+            });
+        }
+        @JavascriptInterface public void deleteRecordLocations(String boxAsset,String account,String asset,String id){
+            task("boxLocationDeleted",id,()->{
+                store.deleteRecordLocations(boxAsset,account,asset);
+                runOnUiThread(()->triggerBackgroundWebDavSync(true,true));
+                return new JSONObject().put("boxAsset",boxAsset).put("account",account).put("asset",asset);
             });
         }
         @JavascriptInterface public void promoteAltBoxLocation(String baseKey,String altKey,String id){
@@ -1351,6 +1470,51 @@ public class MainActivity extends Activity {
                         runOnUiThread(()->toast("保存失败："+message(e)));
                     }
                 });
+            }
+            return;
+        }
+        if(request==EXPORT_SURVEY_CSV){
+            byte[] csvData=pendingSurveyCsvBytes;String csvName=pendingSurveyCsvName;
+            pendingSurveyCsvBytes=null;pendingSurveyCsvName=null;
+            if(result==RESULT_OK&&data!=null&&data.getData()!=null&&csvData!=null){
+                Uri uri=data.getData();
+                worker.execute(()->{
+                    try(OutputStream out=getContentResolver().openOutputStream(uri,"wt")){
+                        if(out==null)throw new IOException("无法写入目标文件");
+                        out.write(csvData);out.flush();
+                        runOnUiThread(()->toast("台账已保存："+(csvName==null?"表箱空位台账.csv":csvName)));
+                    }catch(Exception e){
+                        runOnUiThread(()->toast("保存失败："+message(e)));
+                    }
+                });
+            }
+            return;
+        }
+        if(request==PICK_KML){
+            openings.toolReturned();
+            if(result==RESULT_OK&&data!=null&&data.getData()!=null){
+                stageKmlImportUri(data.getData(),resolveDisplayName(data.getData()));
+            }
+            return;
+        }
+        if(request==SCAN_SURVEY){
+            openings.toolReturned();
+            String ctx=pendingSurveyScanCtx==null?"{}":pendingSurveyScanCtx;
+            pendingSurveyScanCtx=null;
+            if(result==RESULT_OK&&data!=null){
+                ArrayList<String> list=data.getStringArrayListExtra("barcodes");
+                JSONArray arr=new JSONArray();
+                if(list!=null&&!list.isEmpty()){
+                    for(String s:list)if(s!=null&&!s.trim().isEmpty())arr.put(s.trim());
+                }else{
+                    String single=data.getStringExtra("barcode");
+                    if(single!=null&&!single.trim().isEmpty())arr.put(single.trim());
+                }
+                if(arr.length()>0){
+                    try{
+                        send("surveyScanResult","",new JSONObject().put("barcodes",arr).put("ctx",ctx),null);
+                    }catch(JSONException ignored){}
+                }
             }
             return;
         }
@@ -1751,6 +1915,7 @@ public class MainActivity extends Activity {
         return dlg;
     }
     private void triggerBackgroundWebDavSync(boolean forceImmediate,boolean silent){
+        if(destroyed||isFinishing()||networkExecutor.isShutdown())return;
         if(!AppSettings.isWebDavConfigured(this)||!AppSettings.isWebDavAutoSync(this))return;
         long now=System.currentTimeMillis();
         if(!forceImmediate&&!AppSettings.isWebDavPendingUpload(this)&&now-lastAutoSyncCheckAt<5L*60L*1000L)return;
@@ -1985,65 +2150,32 @@ public class MainActivity extends Activity {
             }
         },"tongshi-dav-qr").start();
     }
-    private void requestAutoScanLocation(String locKey,String label,String callbackId){
-        if(!AppSettings.isAutoScanGps(this)||locKey==null||locKey.trim().isEmpty()){
+    private void requestAutoScanLocation(String locKey,String account,String asset,String label,String callbackId){
+        if(!AppSettings.isAutoScanGps(this)){
             try{send("autoGpsRecorded",callbackId,new JSONObject().put("skipped",true),null);}catch(JSONException ignored){}
             return;
         }
-        if(checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)!=PackageManager.PERMISSION_GRANTED
-                &&checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)!=PackageManager.PERMISSION_GRANTED){
-            try{send("autoGpsRecorded",callbackId,new JSONObject().put("skipped",true).put("reason","no_permission"),null);}catch(JSONException ignored){}
+        final String effKey=(locKey!=null&&!locKey.trim().isEmpty())?locKey.trim():
+                (!DataStore.acctLocKey(account).isEmpty()?DataStore.acctLocKey(account):DataStore.meterLocKey(asset));
+        if(effKey.isEmpty()){
+            try{send("autoGpsRecorded",callbackId,new JSONObject().put("skipped",true),null);}catch(JSONException ignored){}
             return;
         }
-        try{
-            LocationManager lm=(LocationManager)getSystemService(LOCATION_SERVICE);
-            if(lm==null){try{send("autoGpsRecorded",callbackId,new JSONObject().put("skipped",true),null);}catch(JSONException ignored){}return;}
-            Location best=null;
-            long now=System.currentTimeMillis();
-            for(String p:new String[]{LocationManager.GPS_PROVIDER,LocationManager.NETWORK_PROVIDER}){
-                try{
-                    Location l=lm.getLastKnownLocation(p);
-                    if(l!=null&&(best==null||l.getTime()>best.getTime()))best=l;
-                }catch(Exception ignored){}
-            }
-            if(best!=null&&now-best.getTime()<120_000L&&best.getAccuracy()<=60f){
-                saveAutoLocationAsync(locKey.trim(),best,label,callbackId);
-                return;
-            }
-            String provider=lm.isProviderEnabled(LocationManager.GPS_PROVIDER)?LocationManager.GPS_PROVIDER:
-                    (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)?LocationManager.NETWORK_PROVIDER:null);
-            if(provider==null){
-                try{send("autoGpsRecorded",callbackId,new JSONObject().put("skipped",true).put("reason","gps_off"),null);}catch(JSONException ignored){}
-                return;
-            }
-            final AtomicBoolean done=new AtomicBoolean(false);
-            final Handler h=new Handler(Looper.getMainLooper());
-            final LocationListener listener=new LocationListener(){
-                @Override public void onLocationChanged(Location loc){
-                    if(!done.compareAndSet(false,true))return;
-                    try{lm.removeUpdates(this);}catch(Exception ignored){}
-                    if(loc.getAccuracy()>60f){
-                        try{send("autoGpsRecorded",callbackId,new JSONObject().put("skipped",true).put("reason","low_accuracy"),null);}catch(JSONException ignored){}
-                        return;
+        if(!cn.tongshi.lookup.core.location.GnssPrecisionEngine.hasFinePermission(this)){
+            try{send("autoGpsRecorded",callbackId,new JSONObject().put("skipped",true).put("reason","coarse_or_no_permission"),null);}catch(JSONException ignored){}
+            return;
+        }
+        cn.tongshi.lookup.core.location.GnssPrecisionEngine.getInstance(this)
+                .getWarmOrSingleGpsFix(5000L,35f,new cn.tongshi.lookup.core.location.GnssPrecisionEngine.FixCallback(){
+                    @Override public void onFix(cn.tongshi.lookup.core.location.GnssPrecisionEngine.ConvergedFix fix){
+                        saveAutoLocationAsync(effKey,account,asset,fix.lat,fix.lng,fix.accuracy,label,callbackId);
                     }
-                    saveAutoLocationAsync(locKey.trim(),loc,label,callbackId);
-                }
-                @Override public void onStatusChanged(String p,int s,Bundle b){}
-                @Override public void onProviderEnabled(String p){}
-                @Override public void onProviderDisabled(String p){}
-            };
-            lm.requestSingleUpdate(provider,listener,Looper.getMainLooper());
-            h.postDelayed(()->{
-                if(!done.compareAndSet(false,true))return;
-                try{lm.removeUpdates(listener);}catch(Exception ignored){}
-                try{send("autoGpsRecorded",callbackId,new JSONObject().put("skipped",true).put("reason","timeout"),null);}catch(JSONException ignored){}
-            },6000);
-        }catch(Exception e){
-            try{send("autoGpsRecorded",callbackId,new JSONObject().put("skipped",true),null);}catch(JSONException ignored){}
-        }
+                    @Override public void onFail(String reason){
+                        try{send("autoGpsRecorded",callbackId,new JSONObject().put("skipped",true).put("reason",reason),null);}catch(JSONException ignored){}
+                    }
+                });
     }
-    private void saveAutoLocationAsync(String locKey,Location loc,String label,String id){
-        final double wLat=loc.getLatitude(),wLng=loc.getLongitude(),acc=loc.getAccuracy();
+    private void saveAutoLocationAsync(String locKey,String account,String asset,double wLat,double wLng,double acc,String label,String id){
         final String key=AppSettings.amapWebKey(this);
         new Thread(()->{
             String finalLabel=label==null?"":label.trim();
@@ -2057,59 +2189,85 @@ public class MainActivity extends Activity {
             final String resolvedLabel=finalLabel;
             final String author=AppSettings.webDavAuthor(MainActivity.this);
             task("autoGpsRecorded",id,()->{
-                JSONObject res=store.saveAutoScanLocation(locKey,wLat,wLng,acc,resolvedLabel,author);
+                JSONObject res=store.saveAutoScanLocation(locKey,account,asset,wLat,wLng,acc,resolvedLabel,author);
                 if(res.optBoolean("saved",false))runOnUiThread(()->triggerBackgroundWebDavSync(true,true));
                 return res;
             });
         },"tongshi-auto-gps").start();
     }
-    private void requestSaveBoxLocation(String boxAsset,String label,String callbackId){
-        pendingLocBox=boxAsset;pendingLocLabel=label;pendingLocId=callbackId;
-        if(checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)!=PackageManager.PERMISSION_GRANTED
-                &&checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)!=PackageManager.PERMISSION_GRANTED){
+    private void requestSaveBoxLocation(String boxAsset,String account,String asset,String label,String callbackId){
+        pendingLocBox=boxAsset;pendingLocAccount=account==null?"":account;pendingLocAsset=asset==null?"":asset;pendingLocLabel=label;pendingLocId=callbackId;
+        if(cn.tongshi.lookup.core.location.GnssPrecisionEngine.isCoarseOnly(this)){
+            showCoarseLocationWarningDialog();
+            send("boxLocationSaved",callbackId,null,"当前为模糊定位，请开启「确切位置」后重试");
+            return;
+        }
+        if(!cn.tongshi.lookup.core.location.GnssPrecisionEngine.hasFinePermission(this)){
             requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION,Manifest.permission.ACCESS_COARSE_LOCATION},REQ_LOCATION);
             return;
         }
         fetchAndSaveLocation();
     }
-    @SuppressWarnings("MissingPermission")
-    private void fetchAndSaveLocation(){
-        final String box=pendingLocBox,label=pendingLocLabel,id=pendingLocId;
-        try{
-            LocationManager lm=(LocationManager)getSystemService(LOCATION_SERVICE);
-            if(lm==null){send("boxLocationSaved",id,null,"设备不支持定位");return;}
-            Location best=null;
-            for(String p:new String[]{LocationManager.GPS_PROVIDER,LocationManager.NETWORK_PROVIDER}){
-                try{
-                    Location l=lm.getLastKnownLocation(p);
-                    if(l!=null&&(best==null||l.getTime()>best.getTime()))best=l;
-                }catch(Exception ignored){}
-            }
-            if(best!=null&&System.currentTimeMillis()-best.getTime()<120_000L){
-                saveLocationAsync(box,best,label,id);
-                return;
-            }
-            String provider=lm.isProviderEnabled(LocationManager.GPS_PROVIDER)?LocationManager.GPS_PROVIDER:
-                (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)?LocationManager.NETWORK_PROVIDER:null);
-            if(provider==null){
-                if(best!=null){saveLocationAsync(box,best,label,id);return;}
-                send("boxLocationSaved",id,null,"请先开启手机定位（GPS）服务");return;
-            }
-            final AtomicBoolean done=new AtomicBoolean(false);
-            final Handler h=new Handler(Looper.getMainLooper());
-            final LocationListener listener=new LocationListener(){
-                @Override public void onLocationChanged(Location loc){if(done.compareAndSet(false,true)){lm.removeUpdates(this);saveLocationAsync(box,loc,label,id);}}
-                @Override public void onStatusChanged(String p,int s,Bundle e){}
-                @Override public void onProviderEnabled(String p){}
-                @Override public void onProviderDisabled(String p){}
-            };
-            lm.requestLocationUpdates(provider,0L,0f,listener,Looper.getMainLooper());
-            final Location fallback=best;
-            h.postDelayed(()->{if(done.compareAndSet(false,true)){lm.removeUpdates(listener);if(fallback!=null)saveLocationAsync(box,fallback,label,id);else send("boxLocationSaved",id,null,"获取 GPS 定位超时，请移至开阔处重试");}},12_000L);
-        }catch(Exception e){send("boxLocationSaved",id,null,"定位失败："+message(e));}
+    private void showCoarseLocationWarningDialog(){
+        if(destroyed||isFinishing())return;
+        dialogBuilder().setTitle("检测到「模糊/大致位置」")
+                .setMessage("当前系统只授予了大致位置权限，手机会刻意把经纬度截断，造成几十到几百米的偏移！\n\n请点击「去开启精准位置」，在权限页打开「确切位置 / 精准定位」。")
+                .setPositiveButton("去开启精准位置",(d,w)->openSystemPermissionSettings())
+                .setNegativeButton("取消",null).show();
     }
-    private void saveLocationAsync(String box,Location loc,String label,String id){
-        final double wLat=loc.getLatitude(),wLng=loc.getLongitude(),acc=loc.getAccuracy();
+    private void startInteractiveGnssConvergence(final String targetMode,final String boxAsset,final String account,final String asset,final String label){
+        if(cn.tongshi.lookup.core.location.GnssPrecisionEngine.isCoarseOnly(this)){
+            showCoarseLocationWarningDialog();
+            send("gnssProgress","",null,"当前为模糊定位，请在系统设置中开启「确切位置」");
+            return;
+        }
+        if(!cn.tongshi.lookup.core.location.GnssPrecisionEngine.hasFinePermission(this)){
+            pendingLocBox=boxAsset;pendingLocAccount=account;pendingLocAsset=asset;pendingLocLabel=label;pendingLocId="";
+            requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION,Manifest.permission.ACCESS_COARSE_LOCATION},REQ_LOCATION);
+            return;
+        }
+        cn.tongshi.lookup.core.location.GnssPrecisionEngine.getInstance(this)
+                .startConvergenceSession(new cn.tongshi.lookup.core.location.GnssPrecisionEngine.ConvergenceCallback(){
+                    @Override public void onProgress(int count,int target,double lat,double lng,double estAcc,int usedSats,int bds,int totalSats){
+                        try{
+                            send("gnssProgress","",new JSONObject()
+                                    .put("targetMode",targetMode)
+                                    .put("count",count)
+                                    .put("target",target)
+                                    .put("lat",lat)
+                                    .put("lng",lng)
+                                    .put("accuracy",estAcc)
+                                    .put("usedSats",usedSats)
+                                    .put("beidouSats",bds)
+                                    .put("totalSats",totalSats),null);
+                        }catch(JSONException ignored){}
+                    }
+                    @Override public void onComplete(cn.tongshi.lookup.core.location.GnssPrecisionEngine.ConvergedFix fix){
+                        if("survey".equals(targetMode)||"pin".equals(targetMode)){
+                            try{
+                                send("gnssConverged","",new JSONObject()
+                                        .put("targetMode",targetMode)
+                                        .put("lat",fix.lat)
+                                        .put("lng",fix.lng)
+                                        .put("accuracy",fix.accuracy)
+                                        .put("samples",fix.sampleCount)
+                                        .put("usedSats",fix.usedSats)
+                                        .put("beidouSats",fix.beidouSats),null);
+                            }catch(JSONException ignored){}
+                            return;
+                        }
+                        saveLocationAsync(boxAsset,account,asset,fix.lat,fix.lng,fix.accuracy,label,"","gnss");
+                    }
+                    @Override public void onFail(String reason){
+                        send("gnssProgress","",null,reason);
+                    }
+                });
+    }
+    private void fetchAndSaveLocation(){
+        final String box=pendingLocBox,acc=pendingLocAccount,ast=pendingLocAsset,label=pendingLocLabel,id=pendingLocId;
+        startInteractiveGnssConvergence("detail",box,acc,ast,label);
+    }
+    private void saveLocationAsync(String box,String account,String asset,double wLat,double wLng,double acc,String label,String id,String source){
         final String key=AppSettings.amapWebKey(this);
         new Thread(()->{
             String finalLabel=label==null?"":label.trim();
@@ -2123,11 +2281,352 @@ public class MainActivity extends Activity {
             final String resolvedLabel=finalLabel;
             final String author=AppSettings.webDavAuthor(MainActivity.this);
             task("boxLocationSaved",id,()->{
-                JSONObject res=store.saveBoxLocation(box,wLat,wLng,acc,resolvedLabel,author);
+                JSONObject res=store.saveRecordOrBoxLocation(box,account,asset,wLat,wLng,acc,resolvedLabel,author,source,true);
                 runOnUiThread(()->triggerBackgroundWebDavSync(true,true));
                 return res;
             });
         },"tongshi-regeo").start();
+    }
+    private void startFastHybridLocate(final String targetMode,final String boxAsset,final String account,final String asset,final String label,final String boxId){
+        if(cn.tongshi.lookup.core.location.GnssPrecisionEngine.isCoarseOnly(this)){
+            showCoarseLocationWarningDialog();
+            send("fastLocSaved","",null,"当前为模糊定位，请在系统设置中开启「确切位置」");
+            return;
+        }
+        if(!cn.tongshi.lookup.core.location.GnssPrecisionEngine.hasFinePermission(this)){
+            pendingLocBox=boxAsset;pendingLocAccount=account;pendingLocAsset=asset;pendingLocLabel=label;pendingLocId="";
+            requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION,Manifest.permission.ACCESS_COARSE_LOCATION},REQ_LOCATION);
+            return;
+        }
+        cn.tongshi.lookup.core.location.GnssPrecisionEngine.getInstance(this)
+                .startFastHybridThenSilentUpgrade(new cn.tongshi.lookup.core.location.GnssPrecisionEngine.FastHybridCallback(){
+                    @Override public void onFastFix(double lat,double lng,double acc,String src,boolean alreadyPrecise){
+                        if("survey".equals(targetMode)){
+                            try{
+                                send("fastLocSaved","",new JSONObject()
+                                        .put("targetMode","survey")
+                                        .put("boxId",boxId)
+                                        .put("lat",lat).put("lng",lng)
+                                        .put("accuracy",acc).put("locSource",src)
+                                        .put("upgrading",!alreadyPrecise),null);
+                            }catch(JSONException ignored){}
+                            return;
+                        }
+                        if("pin".equals(targetMode)){
+                            try{
+                                send("gnssConverged","",new JSONObject()
+                                        .put("targetMode","pin")
+                                        .put("lat",lat).put("lng",lng)
+                                        .put("accuracy",acc).put("locSource",src)
+                                        .put("upgrading",!alreadyPrecise),null);
+                            }catch(JSONException ignored){}
+                            return;
+                        }
+                        // detail mode: save immediately respecting manual 1m lock!
+                        final String key=AppSettings.amapWebKey(MainActivity.this);
+                        new Thread(()->{
+                            String finalLabel=label==null?"":label.trim();
+                            if(AmapService.isValidKeyFormat(key)){
+                                try{
+                                    double[] gcj=CoordTransform.wgs84ToGcj02(lat,lng);
+                                    String addr=AmapService.reverseGeocode(key,gcj[0],gcj[1]);
+                                    if(!addr.isEmpty())finalLabel=addr;
+                                }catch(Exception ignored){}
+                            }
+                            final String rl=finalLabel;
+                            final String author=AppSettings.webDavAuthor(MainActivity.this);
+                            task("fastLocSaved","",()->{
+                                JSONObject sv=store.saveFastLocationRespectingLock(boxAsset,account,asset,lat,lng,acc,rl,author,src);
+                                if(sv.optBoolean("saved",false))runOnUiThread(()->triggerBackgroundWebDavSync(true,true));
+                                sv.put("targetMode","detail").put("upgrading",!alreadyPrecise&&sv.optBoolean("saved",false));
+                                return sv;
+                            });
+                        },"tongshi-fast-loc").start();
+                    }
+                    @Override public void onSilentUpgrade(double lat,double lng,double acc,int samples,int usedSats,int bds){
+                        if("survey".equals(targetMode)||"pin".equals(targetMode)){
+                            try{
+                                send("silentGpsUpgraded","",new JSONObject()
+                                        .put("targetMode",targetMode)
+                                        .put("boxId",boxId)
+                                        .put("lat",lat).put("lng",lng)
+                                        .put("accuracy",acc)
+                                        .put("usedSats",usedSats).put("beidouSats",bds),null);
+                            }catch(JSONException ignored){}
+                            return;
+                        }
+                        final String key=AppSettings.amapWebKey(MainActivity.this);
+                        new Thread(()->{
+                            String finalLabel="";
+                            if(AmapService.isValidKeyFormat(key)){
+                                try{
+                                    double[] gcj=CoordTransform.wgs84ToGcj02(lat,lng);
+                                    String addr=AmapService.reverseGeocode(key,gcj[0],gcj[1]);
+                                    if(!addr.isEmpty())finalLabel=addr;
+                                }catch(Exception ignored){}
+                            }
+                            final String rl=finalLabel;
+                            final String author=AppSettings.webDavAuthor(MainActivity.this);
+                            task("silentGpsUpgraded","",()->{
+                                JSONObject res=store.upgradeLocationIfBetter(boxAsset,account,asset,lat,lng,acc,rl,author);
+                                if(res.optBoolean("upgraded",false))runOnUiThread(()->triggerBackgroundWebDavSync(true,true));
+                                res.put("targetMode","detail");
+                                return res;
+                            });
+                        },"tongshi-silent-gps").start();
+                    }
+                    @Override public void onUpgradeEnded(boolean upgraded){
+                        try{
+                            send("silentGpsEnded","",new JSONObject()
+                                    .put("targetMode",targetMode)
+                                    .put("boxId",boxId)
+                                    .put("upgraded",upgraded),null);
+                        }catch(JSONException ignored){}
+                    }
+                    @Override public void onFail(String reason){
+                        send("fastLocSaved","",null,reason);
+                    }
+                });
+    }
+    private JSONObject handleSaveManualPin(JSONObject params) throws Exception{
+        // Manual 1m pin ALWAYS wins — immediately cancel any running silent background GPS upgrade!
+        cn.tongshi.lookup.core.location.GnssPrecisionEngine.getInstance(this).cancelSilentUpgrade();
+        double wLat=params.optDouble("wgsLat",Double.NaN);
+        double wLng=params.optDouble("wgsLng",Double.NaN);
+        if(Double.isNaN(wLat)||Double.isNaN(wLng))throw new IllegalArgumentException("无效坐标");
+        String box=params.optString("boxAsset","");
+        String acc=params.optString("account","");
+        String ast=params.optString("asset","");
+        String label=params.optString("label","").trim();
+        boolean linkBox=params.optBoolean("linkSameBox",true);
+        String key=AppSettings.amapWebKey(this);
+        if(AmapService.isValidKeyFormat(key)){
+            try{
+                double[] gcj=CoordTransform.wgs84ToGcj02(wLat,wLng);
+                String geo=AmapService.reverseGeocode(key,gcj[0],gcj[1]);
+                if(!geo.isEmpty())label=geo;
+            }catch(Exception ignored){}
+        }
+        String author=AppSettings.webDavAuthor(this);
+        JSONObject saved=store.saveRecordOrBoxLocation(box,acc,ast,wLat,wLng,1.0,label,author,"manual",linkBox);
+        runOnUiThread(()->triggerBackgroundWebDavSync(true,true));
+        return saved;
+    }
+    private void stageKmlImportUri(Uri uri,String fileName){
+        worker.execute(()->{
+            try{
+                File dest=new File(getCacheDir(),"kml_import_staging.bin");
+                long total=0;
+                try(InputStream in=getContentResolver().openInputStream(uri);
+                    FileOutputStream out=new FileOutputStream(dest)){
+                    if(in==null)throw new IOException("无法读取所选 KML 文件");
+                    byte[] buf=new byte[8192];int n;
+                    while((n=in.read(buf))!=-1){
+                        total+=n;
+                        if(total>40L*1024L*1024L)throw new IOException("文件超过 40 MB 限制");
+                        out.write(buf,0,n);
+                    }
+                    out.flush();
+                }
+                stagedKmlFileName=(fileName==null||fileName.trim().isEmpty())?"定位文件.kml":fileName.trim();
+                send("kmlFileStaged","",new JSONObject().put("fileName",stagedKmlFileName).put("sizeBytes",total),null);
+            }catch(Exception e){
+                send("kmlFileStaged","",null,"读取 KML 文件失败："+message(e));
+            }
+        });
+    }
+    private JSONObject handleKmlImport(JSONObject params,boolean commit) throws Exception{
+        File src=new File(getCacheDir(),"kml_import_staging.bin");
+        if(!src.isFile()||src.length()==0)throw new IllegalStateException("请先选择要导入的 KML / KMZ 文件");
+        String dbId=params.optString("databaseId","");
+        String matchMode=params.optString("matchMode","account_then_asset");
+        String coordSys=params.optString("sourceCoordSys","auto");
+        boolean linkSameBox=params.optBoolean("linkSameBox",true);
+        boolean protectManual=params.optBoolean("protectManual",true);
+        String fname=stagedKmlFileName==null?"定位文件.kml":stagedKmlFileName;
+        String author=AppSettings.webDavAuthor(this);
+        try(FileInputStream fis=new FileInputStream(src)){
+            JSONObject res=commit
+                    ?store.commitKmlImport(dbId,fis,fname,matchMode,coordSys,linkSameBox,protectManual,author)
+                    :store.previewKmlImport(dbId,fis,fname,matchMode,coordSys,linkSameBox,protectManual);
+            if(commit){
+                runOnUiThread(()->triggerBackgroundWebDavSync(true,true));
+            }
+            return res;
+        }
+    }
+    private JSONObject handleSurveyCsvExport(JSONObject params) throws Exception{
+        JSONObject exp=ensureSurveyRepo().exportCsvData(params.optString("projectId",""));
+        String fileName=exp.getString("fileName");
+        byte[] bytes=java.util.Base64.getDecoder().decode(exp.getString("bytesB64"));
+        String action=params.optString("action","save");
+        File dir=new File(getCacheDir(),"exports");if(!dir.exists())dir.mkdirs();
+        File outFile=new File(dir,fileName);
+        try(FileOutputStream fos=new FileOutputStream(outFile)){fos.write(bytes);fos.flush();}
+        Uri uri=LocalFileProvider.uriFor("exports",fileName);
+        runOnUiThread(()->{
+            if("share".equals(action)){
+                Intent send=new Intent(Intent.ACTION_SEND);
+                send.setType("text/csv");
+                send.putExtra(Intent.EXTRA_STREAM,uri);
+                send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                try{startActivity(Intent.createChooser(send,"分享新台区表箱空位台账"));}catch(Exception e){toast("无法调起分享");}
+            }else{
+                pendingSurveyCsvBytes=bytes;pendingSurveyCsvName=fileName;
+                Intent create=new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("text/csv");
+                create.putExtra(Intent.EXTRA_TITLE,fileName);
+                try{startActivityForResult(create,EXPORT_SURVEY_CSV);}catch(Exception e){toast("无法打开系统保存器");}
+            }
+        });
+        return new JSONObject().put("ok",true).put("fileName",fileName);
+    }
+    private JSONObject handleSurveyKmlExport(JSONObject params) throws Exception{
+        JSONObject exp=ensureSurveyRepo().exportKmlData(params.optString("projectId",""),params.optBoolean("useGcj02",false));
+        String fileName=exp.getString("fileName");
+        boolean isKmz=exp.optBoolean("isKmz",false);
+        byte[] bytes=java.util.Base64.getDecoder().decode(exp.getString("bytesB64"));
+        File dir=new File(getCacheDir(),"exports");if(!dir.exists())dir.mkdirs();
+        File outFile=new File(dir,fileName);
+        try(FileOutputStream fos=new FileOutputStream(outFile)){fos.write(bytes);fos.flush();}
+        Uri uri=LocalFileProvider.uriFor("exports",fileName);
+        String mime=isKmz?"application/vnd.google-earth.kmz":"application/vnd.google-earth.kml+xml";
+        String action=params.optString("action","push");
+        runOnUiThread(()->{
+            if("share".equals(action)){
+                Intent send=new Intent(Intent.ACTION_SEND).setType(mime);
+                send.putExtra(Intent.EXTRA_STREAM,uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                try{startActivity(Intent.createChooser(send,"分享表箱空位 KML 地图"));}catch(Exception e){toast("无法调起分享");}
+            }else if("save".equals(action)){
+                pendingKmlBytes=bytes;pendingKmlFileName=fileName;
+                Intent create=new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(mime);
+                create.putExtra(Intent.EXTRA_TITLE,fileName);
+                try{startActivityForResult(create,EXPORT_KML);}catch(Exception e){toast("无法打开系统保存器");}
+            }else{
+                Intent view=new Intent(Intent.ACTION_VIEW).setDataAndType(uri,mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                if(isOvitalInstalled()){
+                    view.setPackage("com.ovital.ovitalMap");
+                    try{startActivity(view);return;}catch(Exception ignored){view.setPackage(null);}
+                }
+                try{startActivity(Intent.createChooser(view,"选择地图应用打开"));}catch(Exception e){toast("未找到可打开 KML 的地图应用");}
+            }
+        });
+        return new JSONObject().put("ok",true).put("fileName",fileName).put("pointCount",exp.optInt("pointCount",0));
+    }
+    private WebResourceResponse serveCachedMapTile(String url){
+        try{
+            Uri u=Uri.parse(url);
+            String layer=u.getQueryParameter("layer");
+            int z=Integer.parseInt(u.getQueryParameter("z"));
+            int x=Integer.parseInt(u.getQueryParameter("x"));
+            int y=Integer.parseInt(u.getQueryParameter("y"));
+            if(layer==null||z<1||z>20||x<0||y<0)return new WebResourceResponse("text/plain","UTF-8",400,"Bad tile",null,new ByteArrayInputStream(new byte[0]));
+            int sub=(Math.abs(x+y)%4)+1;
+            String remote;String mime;
+            if("amap_sat".equals(layer)){
+                remote="https://webst0"+sub+".is.autonavi.com/appmaptile?style=6&x="+x+"&y="+y+"&z="+z;
+                mime="image/jpeg";
+            }else if("qq_sat".equals(layer)){
+                int qSub=Math.abs(x+y)%4;
+                int yTms=((1<<z)-1)-y;
+                remote="https://p"+qSub+".map.gtimg.com/sateTiles/"+z+"/"+(x/16)+"/"+(yTms/16)+"/"+x+"_"+yTms+".jpg";
+                mime="image/jpeg";
+            }else if("amap_ov".equals(layer)){
+                remote="https://webst0"+sub+".is.autonavi.com/appmaptile?style=8&x="+x+"&y="+y+"&z="+z;
+                mime="image/png";
+            }else if("amap_vec".equals(layer)){
+                remote="https://webrd0"+sub+".is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x="+x+"&y="+y+"&z="+z;
+                mime="image/png";
+            }else if("esri_sat".equals(layer)){
+                remote="https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/"+z+"/"+y+"/"+x;
+                mime="image/jpeg";
+            }else{
+                return new WebResourceResponse("text/plain","UTF-8",404,"Unknown layer",null,new ByteArrayInputStream(new byte[0]));
+            }
+            File cacheDir=new File(getCacheDir(),"map_tiles");
+            if(!cacheDir.exists())cacheDir.mkdirs();
+            File cached=new File(cacheDir,layer+"_"+z+"_"+x+"_"+y+".bin");
+            if(cached.isFile()&&cached.length()>64){
+                return new WebResourceResponse(mime,null,new FileInputStream(cached));
+            }
+            java.net.HttpURLConnection conn=(java.net.HttpURLConnection)new java.net.URL(remote).openConnection();
+            conn.setConnectTimeout(4500);conn.setReadTimeout(4500);
+            conn.setRequestProperty("User-Agent","Mozilla/5.0");
+            try{
+                if(conn.getResponseCode()==200){
+                    ByteArrayOutputStream bos=new ByteArrayOutputStream(16384);
+                    try(InputStream in=conn.getInputStream()){
+                        byte[] buf=new byte[4096];int n;
+                        while((n=in.read(buf))!=-1){bos.write(buf,0,n);if(bos.size()>512*1024)break;}
+                    }
+                    byte[] bytes=bos.toByteArray();
+                    if(bytes.length>64){
+                        try(FileOutputStream fos=new FileOutputStream(cached)){fos.write(bytes);}
+                        return new WebResourceResponse(mime,null,new ByteArrayInputStream(bytes));
+                    }
+                }
+            }finally{conn.disconnect();}
+        }catch(Exception ignored){}
+        return new WebResourceResponse("text/plain","UTF-8",404,"Tile unavailable",null,new ByteArrayInputStream(new byte[0]));
+    }
+    @SuppressWarnings("MissingPermission")
+    private JSONObject resolveMapCenterHint() throws JSONException {
+        JSONObject out=new JSONObject().put("found",false).put("source","none");
+        // 1. Warm converged pure-satellite fix from GnssPrecisionEngine
+        try{
+            cn.tongshi.lookup.core.location.GnssPrecisionEngine.ConvergedFix warm=
+                    cn.tongshi.lookup.core.location.GnssPrecisionEngine.getInstance(this).getBestWarmFix(180_000L);
+            if(warm!=null&&(Math.abs(warm.lat)>0.0001||Math.abs(warm.lng)>0.0001)){
+                return out.put("found",true).put("lat",warm.lat).put("lng",warm.lng)
+                        .put("accuracy",warm.accuracy).put("source","warm_gps");
+            }
+        }catch(Exception ignored){}
+        // 2. Compare freshness of last_gps vs network/passive — NEVER let a 3.5h-old GPS fix override a fresh indoor network fix!
+        LocationManager lm=(LocationManager)getSystemService(LOCATION_SERVICE);
+        if(lm!=null&&(hasLocationPerm()||checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)==PackageManager.PERMISSION_GRANTED)){
+            Location gps=null,net=null;
+            try{
+                Location g=lm.getLastKnownLocation(LocationManager.GPS_PROVIDER);
+                if(g!=null&&(Math.abs(g.getLatitude())>0.0001||Math.abs(g.getLongitude())>0.0001))gps=g;
+            }catch(Exception ignored){}
+            for(String p:new String[]{LocationManager.NETWORK_PROVIDER,LocationManager.PASSIVE_PROVIDER}){
+                try{
+                    Location n=lm.getLastKnownLocation(p);
+                    if(n!=null&&(Math.abs(n.getLatitude())>0.0001||Math.abs(n.getLongitude())>0.0001)){
+                        if(net==null||cn.tongshi.lookup.core.location.GnssPrecisionEngine.fixAgeMs(n)<cn.tongshi.lookup.core.location.GnssPrecisionEngine.fixAgeMs(net))net=n;
+                    }
+                }catch(Exception ignored){}
+            }
+            if(gps!=null||net!=null){
+                long gpsAge=gps!=null?cn.tongshi.lookup.core.location.GnssPrecisionEngine.fixAgeMs(gps):Long.MAX_VALUE;
+                long netAge=net!=null?cn.tongshi.lookup.core.location.GnssPrecisionEngine.fixAgeMs(net):Long.MAX_VALUE;
+                // Prefer fresh GPS (<= 5 min); if GPS is stale (> 5 min) and network is fresher, prefer network!
+                boolean pickNet=(gps==null)||(gpsAge>300_000L&&net!=null&&netAge<gpsAge);
+                if(pickNet&&net!=null){
+                    return out.put("found",true).put("lat",net.getLatitude()).put("lng",net.getLongitude())
+                            .put("accuracy",net.getAccuracy()).put("source","network_hint");
+                }
+                if(gps!=null){
+                    return out.put("found",true).put("lat",gps.getLatitude()).put("lng",gps.getLongitude())
+                            .put("accuracy",gps.getAccuracy()).put("source","last_gps");
+                }
+            }
+        }
+        // 3. Fallback to most recently saved coordinate in user's own local DB (stays in user's county/town)
+        try{
+            if(store!=null){
+                android.database.sqlite.SQLiteDatabase sdb=store.rawDbForSyncLocked();
+                try(Cursor c=sdb.rawQuery("SELECT lat,lng FROM box_locations ORDER BY updatedAt DESC LIMIT 1",null)){
+                    if(c.moveToFirst()){
+                        double lat=Double.parseDouble(c.getString(0));
+                        double lng=Double.parseDouble(c.getString(1));
+                        if(Math.abs(lat)>0.0001||Math.abs(lng)>0.0001){
+                            return out.put("found",true).put("lat",lat).put("lng",lng).put("accuracy",0).put("source","db_hint");
+                        }
+                    }
+                }
+            }
+        }catch(Exception ignored){}
+        return out;
     }
     private void launchMapNavigation(double lat,double lng,String label,String address){
         final String safeLabel=(label==null||label.trim().isEmpty()?"表箱位置":label.trim());
@@ -2222,8 +2721,9 @@ public class MainActivity extends Activity {
         String label=params.optString("label","电表位置").trim();
         String desc=params.optString("description","").trim();
         String cat=params.optString("category","normal");
+        boolean useGcj02=params.optBoolean("useGcj02",false);
         if(Double.isNaN(lat)||Double.isNaN(lng))throw new IllegalArgumentException("无效坐标");
-        String kml=cn.tongshi.lookup.core.export.KmlExporter.buildSinglePointKml(label,lat,lng,cat,desc);
+        String kml=cn.tongshi.lookup.core.export.KmlExporter.buildSinglePointKml(label,lat,lng,cat,desc,useGcj02);
         File dir=new File(getCacheDir(),"exports");
         if(!dir.exists())dir.mkdirs();
         String fname="point_"+System.currentTimeMillis()+".kml";
@@ -2494,8 +2994,7 @@ public class MainActivity extends Activity {
         return checkSelfPermission(Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED;
     }
     private boolean hasLocationPerm(){
-        return checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)==PackageManager.PERMISSION_GRANTED
-                ||checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)==PackageManager.PERMISSION_GRANTED;
+        return checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)==PackageManager.PERMISSION_GRANTED;
     }
     private boolean hasAudioPerm(){
         return checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED;
@@ -2519,10 +3018,12 @@ public class MainActivity extends Activity {
         return miss.toArray(new String[0]);
     }
     private JSONObject buildPermissionsStatusJson() throws JSONException {
-        boolean cam=hasCameraPerm(),loc=hasLocationPerm(),aud=hasAudioPerm(),sto=hasLegacyStoragePerm();
+        boolean cam=hasCameraPerm(),loc=hasLocationPerm(),coarseOnly=cn.tongshi.lookup.core.location.GnssPrecisionEngine.isCoarseOnly(this),aud=hasAudioPerm(),sto=hasLegacyStoragePerm();
         return new JSONObject()
                 .put("camera",cam)
                 .put("location",loc)
+                .put("fineLocation",loc)
+                .put("coarseOnlyLocation",coarseOnly)
                 .put("audio",aud)
                 .put("storage",sto)
                 .put("allGranted",cam&&loc&&aud&&sto);

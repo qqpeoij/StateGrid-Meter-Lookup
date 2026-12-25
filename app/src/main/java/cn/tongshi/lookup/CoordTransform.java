@@ -31,6 +31,22 @@ public final class CoordTransform {
         return new double[]{wgsLat + dLat, wgsLng + dLng};
     }
 
+    /** Exact iterative inverse: converts China Mars GCJ-02 (lat, lng) back to WGS-84 (<0.001 m error). */
+    public static double[] gcj02ToWgs84(double gcjLat, double gcjLng) {
+        if (isOutOfChina(gcjLat, gcjLng)) return new double[]{gcjLat, gcjLng};
+        double wLat = gcjLat;
+        double wLng = gcjLng;
+        for (int i = 0; i < 6; i++) {
+            double[] g = wgs84ToGcj02(wLat, wLng);
+            double dLat = g[0] - gcjLat;
+            double dLng = g[1] - gcjLng;
+            wLat -= dLat;
+            wLng -= dLng;
+            if (Math.abs(dLat) < 1e-9 && Math.abs(dLng) < 1e-9) break;
+        }
+        return new double[]{wLat, wLng};
+    }
+
     /** Converts GCJ-02 (lat, lng) to Baidu BD-09 (lat, lng). */
     public static double[] gcj02ToBd09(double gcjLat, double gcjLng) {
         double z = Math.hypot(gcjLng, gcjLat) + 0.00002 * Math.sin(gcjLat * X_PI);

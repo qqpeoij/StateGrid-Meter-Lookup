@@ -40,7 +40,7 @@ public final class CsvParser {
     public static final class TableMeta {
         public final List<String> headers;
         public final List<String> labels;
-        public final int accountColumn, nameColumn, assetColumn, areaColumn, phoneColumn, boxAssetColumn;
+        public final int accountColumn, nameColumn, standardNameColumn, assetColumn, areaColumn, phoneColumn, boxAssetColumn;
         public final int boxRowColumn, boxColumnColumn;
         public final int areaCodeColumn, standardAreaColumn, addressColumn;
         public final String encoding;
@@ -50,6 +50,7 @@ public final class CsvParser {
             this.encoding = encoding;
             accountColumn = findColumn(headers, mergeAliases("account", "custno", "户号", "用户编号", "客户编号", "客户号", "用户号", "电力户号"));
             nameColumn = findColumn(headers, mergeAliases("name", "户名", "custname", "用户名称", "客户名称", "用户名", "客户姓名", "用户姓名"));
+            standardNameColumn = findColumn(headers, mergeAliases("标准户名", "标准用户名称", "标准客户名称", "standardname"));
             assetColumn = findColumn(headers, mergeAliases("asset", "资产号", "资产编号", "电表资产号", "表计资产号", "电能表资产号", "assetno", "assetnumber", "资产编码"));
             areaColumn = findColumn(headers, mergeAliases("area", "台区", "台区名称", "tgname", "台区名", "供电台区"));
             areaCodeColumn = findAreaCodeColumn(headers);
@@ -74,7 +75,7 @@ public final class CsvParser {
         public final List<String> headers;
         public final List<String> labels;
         public final List<List<String>> rows;
-        public final int accountColumn, nameColumn, assetColumn, areaColumn, phoneColumn, boxAssetColumn;
+        public final int accountColumn, nameColumn, standardNameColumn, assetColumn, areaColumn, phoneColumn, boxAssetColumn;
         public final int boxRowColumn, boxColumnColumn;
         public final int areaCodeColumn, standardAreaColumn, addressColumn;
         public final String encoding;
@@ -85,6 +86,7 @@ public final class CsvParser {
             this.rows = rows;
             this.accountColumn = meta.accountColumn;
             this.nameColumn = meta.nameColumn;
+            this.standardNameColumn = meta.standardNameColumn;
             this.assetColumn = meta.assetColumn;
             this.areaColumn = meta.areaColumn;
             this.phoneColumn = meta.phoneColumn;

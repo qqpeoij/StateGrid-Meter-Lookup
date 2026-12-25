@@ -31,6 +31,9 @@ public final class KmlExporter {
         public String category = "normal"; // "pv", "ev", "issue", "replace", "normal"
         public String allTagsCsv = "";
         public int meterCount = 1;
+        public String accountsCsv = "";
+        public String assetsCsv = "";
+        public String source = "";
     }
 
     public static final class Options {
@@ -114,6 +117,16 @@ public final class KmlExporter {
                 sb.append("      <name>").append(xml(p.name)).append("</name>\n");
                 sb.append("      <styleUrl>#").append(styleId(p.category)).append("</styleUrl>\n");
                 sb.append("      <description><![CDATA[").append(safeCdata(p.description)).append("]]></description>\n");
+                boolean hasExt = !isEmpty(p.boxAsset) || !isEmpty(p.accountsCsv) || !isEmpty(p.assetsCsv) || !isEmpty(p.source);
+                if (hasExt) {
+                    sb.append("      <ExtendedData>\n");
+                    appendData(sb, "coordSys", o.useGcj02 ? "GCJ-02" : "WGS-84");
+                    if (!isEmpty(p.boxAsset)) appendData(sb, "boxAsset", p.boxAsset);
+                    if (!isEmpty(p.accountsCsv)) appendData(sb, "accounts", p.accountsCsv);
+                    if (!isEmpty(p.assetsCsv)) appendData(sb, "assets", p.assetsCsv);
+                    if (!isEmpty(p.source)) appendData(sb, "source", p.source);
+                    sb.append("      </ExtendedData>\n");
+                }
                 sb.append("      <Point><coordinates>")
                         .append(String.format(Locale.ROOT, "%.6f,%.6f,0", lng, lat))
                         .append("</coordinates></Point>\n");
@@ -142,6 +155,11 @@ public final class KmlExporter {
     /** Builds a minimal single-point KML for instant "奥维查看" from User Detail. */
     public static String buildSinglePointKml(String title, double wgsLat, double wgsLng,
                                              String category, String description) {
+        return buildSinglePointKml(title, wgsLat, wgsLng, category, description, false);
+    }
+
+    public static String buildSinglePointKml(String title, double wgsLat, double wgsLng,
+                                             String category, String description, boolean useGcj02) {
         PointItem p = new PointItem();
         p.name = title == null || title.trim().isEmpty() ? "电表位置" : title.trim();
         p.wgsLat = wgsLat;
@@ -150,11 +168,18 @@ public final class KmlExporter {
         p.description = description == null ? "" : description;
         Options o = new Options();
         o.docName = p.name;
-        o.useGcj02 = false;
+        o.useGcj02 = useGcj02;
         o.groupByDistrict = false;
         List<PointItem> list = new ArrayList<>();
         list.add(p);
         return buildKml(list, o);
+    }
+
+    private static boolean isEmpty(String s) { return s == null || s.trim().isEmpty(); }
+
+    private static void appendData(StringBuilder sb, String key, String val) {
+        sb.append("        <Data name=\"").append(xml(key)).append("\"><value>")
+                .append(xml(val.trim())).append("</value></Data>\n");
     }
 
     public static String maskPhoneText(String text) {

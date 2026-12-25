@@ -94,6 +94,7 @@ public final class DataStore {
             }
             purgeExpiredTrashedDatabases(7L * 24L * 3600L * 1000L);
             clearStaleImportCache(24L * 3600L * 1000L);
+            cleanAllDatasetsV423Locked();
             ready = true;
         } catch (IOException | JSONException | RuntimeException error) {
             closeDatabase();
@@ -152,10 +153,57 @@ public final class DataStore {
             upgradeV320Columns();
             upgradeAssetTailIndex();
             upgradeV410Tags();
+            upgradeV450SurveyAndLocations();
             cn.tongshi.lookup.core.db.SchemaMigrations.runPostOpenMigrations(context, db);
-            db.setVersion(4);
+            db.setVersion(5);
             db.setTransactionSuccessful();
         } finally { db.endTransaction(); }
+    }
+
+    private void upgradeV450SurveyAndLocations() {
+        ensureColumn("box_locations", "source", "TEXT NOT NULL DEFAULT ''");
+        db.execSQL("CREATE TABLE IF NOT EXISTS survey_projects("
+                + "id TEXT PRIMARY KEY,"
+                + "name TEXT NOT NULL,"
+                + "areaName TEXT NOT NULL DEFAULT '',"
+                + "note TEXT NOT NULL DEFAULT '',"
+                + "createdAt INTEGER NOT NULL,"
+                + "updatedAt INTEGER NOT NULL)");
+        db.execSQL("CREATE TABLE IF NOT EXISTS survey_boxes("
+                + "id TEXT PRIMARY KEY,"
+                + "project_id TEXT NOT NULL,"
+                + "boxNo TEXT NOT NULL,"
+                + "specLabel TEXT NOT NULL DEFAULT '6位(2×3)',"
+                + "totalSlots INTEGER NOT NULL DEFAULT 6,"
+                + "gridRows INTEGER NOT NULL DEFAULT 2,"
+                + "gridCols INTEGER NOT NULL DEFAULT 3,"
+                + "lat REAL NOT NULL DEFAULT 0,"
+                + "lng REAL NOT NULL DEFAULT 0,"
+                + "accuracy REAL NOT NULL DEFAULT 0,"
+                + "locSource TEXT NOT NULL DEFAULT '',"
+                + "locLabel TEXT NOT NULL DEFAULT '',"
+                + "remark TEXT NOT NULL DEFAULT '',"
+                + "createdAt INTEGER NOT NULL,"
+                + "updatedAt INTEGER NOT NULL)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS survey_boxes_proj ON survey_boxes(project_id)");
+        db.execSQL("CREATE TABLE IF NOT EXISTS survey_slots("
+                + "id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                + "box_id TEXT NOT NULL,"
+                + "project_id TEXT NOT NULL,"
+                + "slotIndex INTEGER NOT NULL,"
+                + "rowNo INTEGER NOT NULL,"
+                + "colNo INTEGER NOT NULL,"
+                + "state TEXT NOT NULL DEFAULT 'empty',"
+                + "asset TEXT NOT NULL DEFAULT '',"
+                + "account TEXT NOT NULL DEFAULT '',"
+                + "custName TEXT NOT NULL DEFAULT '',"
+                + "voltage TEXT NOT NULL DEFAULT '',"
+                + "matchedDb INTEGER NOT NULL DEFAULT 0,"
+                + "slotNote TEXT NOT NULL DEFAULT '',"
+                + "updatedAt INTEGER NOT NULL,"
+                + "UNIQUE(box_id,slotIndex))");
+        db.execSQL("CREATE INDEX IF NOT EXISTS survey_slots_proj ON survey_slots(project_id)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS survey_slots_box ON survey_slots(box_id)");
     }
 
     private void upgradeV410Tags() {
@@ -485,6 +533,7 @@ public final class DataStore {
             throw new IllegalArgumentException("数据库不存在，请刷新列表后重试。");
         putMeta("activeDataset", id);
         activeId = id;
+        cleanDatasetV423Locked(id);
         clearAdvancedCache();
         return stats();
     }
@@ -527,6 +576,9 @@ public final class DataStore {
             db.delete("records", "dataset_id=?", new String[]{id});
             db.delete("datasets", "id=?", new String[]{id});
             db.delete("meta", "key=?", new String[]{"filterPresets:" + id});
+            db.delete("meta", "key IN (?,?,?,?)", new String[]{
+                    "idx_rev:" + id, "diag_rev:" + id, "diag_cache:" + id, "clean_v423:" + id
+            });
             if (id.equals(activeId)) nextActive = mostRecentDataset();
             JSONObject state;
             try { state = new JSONObject(meta("uiState", "{}")); }
@@ -544,6 +596,11 @@ public final class DataStore {
             }
         }
         activeId = nextActive;
+        try {
+            File idxFile = indexFile(id);
+            if (idxFile.exists()) //noinspection ResultOfMethodCallIgnored
+                idxFile.delete();
+        } catch (Throwable ignored) {}
         clearAdvancedCache();
         try { db.execSQL("VACUUM"); } catch (RuntimeException ignored) {}
         return stats();
@@ -595,6 +652,7 @@ public final class DataStore {
         db.execSQL("UPDATE datasets SET deletedAt=0 WHERE id=?", new Object[]{id});
         activeId = id;
         putMeta("activeDataset", id);
+        cleanDatasetV423Locked(id);
         clearAdvancedCache();
         return stats();
     }
@@ -878,6 +936,142 @@ public final class DataStore {
         void drive(CsvParser.StreamConsumer consumer) throws IOException;
     }
 
+    private static String resolveCleanName(CsvParser.TableMeta meta, List<String> row) {
+        String n = cn.tongshi.lookup.core.repo.BoxAssetSanitizer.cleanCell(meta.value(row, meta.nameColumn));
+        if (n.isEmpty() && meta.standardNameColumn >= 0) {
+            n = cn.tongshi.lookup.core.repo.BoxAssetSanitizer.cleanCell(meta.value(row, meta.standardNameColumn));
+        }
+        return n;
+    }
+
+    private void cleanAllDatasetsV423Locked() {
+        List<String> dsIds = new ArrayList<>();
+        try (Cursor c = db.rawQuery("SELECT id FROM datasets WHERE COALESCE(deletedAt,0)=0", null)) {
+            while (c.moveToNext()) dsIds.add(c.getString(0));
+        } catch (Exception ignored) { return; }
+        for (String dsId : dsIds) {
+            try { cleanDatasetV423Locked(dsId); } catch (Exception ignored) {}
+        }
+    }
+
+    /**
+     * One-time idempotent cleanup per dataset (v4.2.3):
+     * 1) Purges gateway/assessment meter rows (公用配变 / 考核关口 / 变电站 / 分元件 / 线路损失电量)
+     * 2) Recovers "#N/A" customer names from `标准户名`
+     * 3) Normalizes "#N/A" placeholders in boxAsset/boxRow/boxColumn/area/standardArea/address to ""
+     */
+    private void cleanDatasetV423Locked(String dsId) {
+        if (dsId == null || dsId.isEmpty()) return;
+        String flagKey = "clean_v423:" + dsId;
+        if ("1".equals(meta(flagKey, ""))) return;
+
+        String[] headers = loadDatasetHeaders(dsId);
+        boolean hasGwHeader = false;
+        int stdNameCol = -1;
+        for (int i = 0; i < headers.length; i++) {
+            String h = headers[i] == null ? "" : headers[i].replaceAll("\\s+", "");
+            if (cn.tongshi.lookup.core.repo.MeterCategoryRules.isGatewayHeader(h)) hasGwHeader = true;
+            if (stdNameCol < 0 && (h.equals("标准户名") || h.equals("标准用户名称") || h.equals("标准客户名称") || h.equalsIgnoreCase("standardname"))) {
+                stdNameCol = i;
+            }
+        }
+
+        List<Long> gwIds = new ArrayList<>();
+        if (hasGwHeader) {
+            try (Cursor c = db.rawQuery(
+                    "SELECT id,raw FROM records WHERE dataset_id=? AND ("
+                            + "raw LIKE '%关口%' OR raw LIKE '%公用配变%' OR raw LIKE '%变电站%' "
+                            + "OR raw LIKE '%分元件%' OR raw LIKE '%损失电量%' OR raw LIKE '%配变关口%' OR raw LIKE '%台区考核%')",
+                    new String[]{dsId})) {
+                while (c.moveToNext()) {
+                    long rid = c.getLong(0);
+                    String[] vals = parseRawValues(c.getString(1));
+                    if (cn.tongshi.lookup.core.repo.MeterCategoryRules.isGatewayMeter(headers, vals)) {
+                        gwIds.add(rid);
+                    }
+                }
+            } catch (Exception ignored) {}
+        }
+
+        List<long[]> fixNameIds = new ArrayList<>();
+        List<String> fixNameVals = new ArrayList<>();
+        List<String> fixNamePys = new ArrayList<>();
+        try (Cursor c = db.rawQuery(
+                "SELECT id,raw FROM records WHERE dataset_id=? AND (TRIM(name)='' OR UPPER(TRIM(name)) IN ('#N/A','N/A','NA','NULL','NONE','-','--','—','/','无','空','暂无','未填'))",
+                new String[]{dsId})) {
+            while (c.moveToNext()) {
+                long rid = c.getLong(0);
+                String[] vals = parseRawValues(c.getString(1));
+                String fallback = (stdNameCol >= 0 && stdNameCol < vals.length)
+                        ? cn.tongshi.lookup.core.repo.BoxAssetSanitizer.cleanCell(vals[stdNameCol]) : "";
+                fixNameIds.add(new long[]{rid});
+                fixNameVals.add(fallback);
+                fixNamePys.add(PinyinHelper.initials(fallback));
+            }
+        } catch (Exception ignored) {}
+
+        int removedGw = gwIds.size();
+        db.beginTransaction();
+        try {
+            if (!gwIds.isEmpty()) {
+                String[] childTables = {"records", "notes", "favorites", "task_items", "record_tags", "field_overrides", "record_anchors"};
+                for (int start = 0; start < gwIds.size(); start += ID_CHUNK) {
+                    int end = Math.min(gwIds.size(), start + ID_CHUNK);
+                    StringBuilder inSql = new StringBuilder();
+                    for (int i = start; i < end; i++) {
+                        if (i > start) inSql.append(',');
+                        inSql.append(gwIds.get(i));
+                    }
+                    String idList = inSql.toString();
+                    for (String tbl : childTables) {
+                        String idCol = "records".equals(tbl) ? "id" : "record_id";
+                        try {
+                            db.execSQL("DELETE FROM " + tbl + " WHERE dataset_id=? AND " + idCol + " IN (" + idList + ")", new Object[]{dsId});
+                        } catch (Exception ignored) {}
+                    }
+                }
+            }
+            if (!fixNameIds.isEmpty()) {
+                try (SQLiteStatement up = db.compileStatement("UPDATE records SET name=?,namePinyin=? WHERE id=?")) {
+                    for (int i = 0; i < fixNameIds.size(); i++) {
+                        up.clearBindings();
+                        up.bindString(1, fixNameVals.get(i));
+                        up.bindString(2, fixNamePys.get(i));
+                        up.bindLong(3, fixNameIds.get(i)[0]);
+                        up.executeUpdateDelete();
+                    }
+                }
+            }
+            db.execSQL("UPDATE records SET boxAsset='' WHERE dataset_id=? AND boxAsset<>'' AND UPPER(TRIM(boxAsset)) IN ('#N/A','N/A','NA','NULL','NONE','-','--','—','/','无','空','暂无','未填','0')",
+                    new Object[]{dsId});
+            String[] cleanCols = {"boxRow", "boxColumn", "area", "standardArea", "address"};
+            for (String col : cleanCols) {
+                db.execSQL("UPDATE records SET " + col + "='' WHERE dataset_id=? AND " + col + "<>'' AND UPPER(TRIM(" + col + ")) IN ('#N/A','N/A','NA','NULL','NONE','-','--','—','/','无','空','暂无','未填')",
+                        new Object[]{dsId});
+            }
+            putMeta(flagKey, "1");
+            bumpIndexRev(dsId);
+            db.delete("meta", "key IN (?,?)", new String[]{"diag_rev:" + dsId, "diag_cache:" + dsId});
+            db.setTransactionSuccessful();
+        } finally {
+            db.endTransaction();
+        }
+        try {
+            File idxFile = indexFile(dsId);
+            if (idxFile.exists()) //noinspection ResultOfMethodCallIgnored
+                idxFile.delete();
+        } catch (Throwable ignored) {}
+        if (dsId.equals(activeId)) {
+            memIndex = null;
+            cachedScanProfile = null;
+            advancedCacheKey = "";
+            advancedCacheIds.clear();
+        }
+        try {
+            android.util.Log.i("TSCLEAN", "CLEAN_V423 ds=" + dsId + " removedGw=" + removedGw + " fixedNames=" + fixNameIds.size());
+        } catch (Throwable ignored) {}
+    }
+
     private void importFromConsumer(String source, boolean demo, String seedMarker, ImportProgress progress,
                                     String[] encodingOut, int[] areaColOut, StreamDriver driver) throws IOException {
         clearAdvancedCache();
@@ -888,12 +1082,14 @@ public final class DataStore {
         db.beginTransaction();
         try {
             final CsvParser.TableMeta[] metaHolder = {null};
+            final String[][] headersHolder = {new String[0]};
             final SQLiteStatement[] stmtHolder = {null};
             final int[] countHolder = {0};
             try {
                 driver.drive(new CsvParser.StreamConsumer() {
                     @Override public void onMeta(CsvParser.TableMeta meta) {
                         metaHolder[0] = meta;
+                        headersHolder[0] = meta.headers.toArray(new String[0]);
                         encodingOut[0] = meta.encoding;
                         areaColOut[0] = meta.areaColumn;
                         insertDataset(id, name, normalizedSource, new JSONArray(meta.headers).toString(),
@@ -903,15 +1099,20 @@ public final class DataStore {
 
                     @Override public void onRow(List<String> row) {
                         CsvParser.TableMeta meta = metaHolder[0];
+                        String[] headersArr = headersHolder[0];
+                        String[] rowArr = row.toArray(new String[0]);
+                        if (cn.tongshi.lookup.core.repo.MeterCategoryRules.isGatewayMeter(headersArr, rowArr)) {
+                            return;
+                        }
                         SQLiteStatement statement = stmtHolder[0];
                         statement.clearBindings();
                         statement.bindString(1, id);
                         statement.bindString(2, meta.value(row, meta.accountColumn));
-                        String custName = meta.value(row, meta.nameColumn);
+                        String custName = resolveCleanName(meta, row);
                         statement.bindString(3, custName);
                         String assetVal = meta.value(row, meta.assetColumn);
                         statement.bindString(4, assetVal);
-                        String areaVal = meta.value(row, meta.areaColumn).trim();
+                        String areaVal = cn.tongshi.lookup.core.repo.BoxAssetSanitizer.cleanCell(meta.value(row, meta.areaColumn));
                         statement.bindString(5, areaVal);
                         String rawPhone = meta.value(row, meta.phoneColumn);
                         String primaryPhone = PhoneNumbers.normalize(rawPhone);
@@ -920,20 +1121,18 @@ public final class DataStore {
                             if (!phones.isEmpty()) primaryPhone = phones.get(0);
                         }
                         statement.bindString(6, primaryPhone);
-                        statement.bindString(7, meta.value(row, meta.boxAssetColumn));
-                        statement.bindString(8, meta.value(row, meta.boxRowColumn).trim());
-                        statement.bindString(9, meta.value(row, meta.boxColumnColumn).trim());
+                        statement.bindString(7, cn.tongshi.lookup.core.repo.BoxAssetSanitizer.cleanBoxAsset(meta.value(row, meta.boxAssetColumn)));
+                        statement.bindString(8, cn.tongshi.lookup.core.repo.BoxAssetSanitizer.cleanCell(meta.value(row, meta.boxRowColumn)));
+                        statement.bindString(9, cn.tongshi.lookup.core.repo.BoxAssetSanitizer.cleanCell(meta.value(row, meta.boxColumnColumn)));
                         statement.bindString(10, CsvParser.normalizeIdentifier(meta.value(row, meta.areaCodeColumn)));
-                        String stdArea = meta.value(row, meta.standardAreaColumn).trim();
+                        String stdArea = cn.tongshi.lookup.core.repo.BoxAssetSanitizer.cleanCell(meta.value(row, meta.standardAreaColumn));
                         statement.bindString(11, stdArea);
-                        statement.bindString(12, meta.value(row, meta.addressColumn).trim());
+                        statement.bindString(12, cn.tongshi.lookup.core.repo.BoxAssetSanitizer.cleanCell(meta.value(row, meta.addressColumn)));
                         statement.bindString(13, PinyinHelper.initials(custName));
                         statement.bindString(14, PinyinHelper.initials(areaVal.isEmpty() ? stdArea : areaVal));
                         statement.bindString(15, computeAssetTail5(assetVal));
                         statement.bindString(16, new JSONArray(row).toString());
-                        String autoTags = cn.tongshi.lookup.core.repo.MeterCategoryRules.detectTagsCsv(
-                                meta.headers.toArray(new String[0]),
-                                row.toArray(new String[0]));
+                        String autoTags = cn.tongshi.lookup.core.repo.MeterCategoryRules.detectTagsCsv(headersArr, rowArr);
                         statement.bindString(17, autoTags);
                         statement.executeInsert();
                         int c = ++countHolder[0];
@@ -943,6 +1142,7 @@ public final class DataStore {
             } finally {
                 if (stmtHolder[0] != null) stmtHolder[0].close();
             }
+            putMeta("clean_v423:" + id, "1");
             putMeta("activeDataset", id);
             if (seedMarker != null) putMeta(seedMarker, "1");
             db.setTransactionSuccessful();
@@ -973,7 +1173,11 @@ public final class DataStore {
             String mode = normalizeMode(requestedMode);
             if (!"scan".equals(mode)) {
                 JSONObject res = idx.search(query, mode, Math.max(1, Math.min(200, requestedLimit)), Math.max(0, requestedOffset));
-                enrichSearchResultSafe(idx.datasetId, res);
+                synchronized (this) {
+                    if (ready && idx.datasetId.equals(this.activeId)) {
+                        enrichSearchResultSafe(idx.datasetId, res);
+                    }
+                }
                 return res;
             }
         }
@@ -1400,10 +1604,9 @@ public final class DataStore {
         private static String clean(String value) { return value == null ? "" : value.trim(); }
     }
 
-    /** Dynamic all-column filtering; combines safe indexed SQL pre-filtering with fast raw evaluation. */
-    public synchronized JSONObject searchAdvanced(String query, String requestedMode, int requestedLimit, int requestedOffset,
+    /** Dynamic all-column filtering; uses lock-free FastSearchIndex v2 when filters are empty for zero-spinner allFields search. */
+    public JSONObject searchAdvanced(String query, String requestedMode, int requestedLimit, int requestedOffset,
                                      String filtersJson, boolean allFields) throws JSONException {
-        requireReady();
         List<AdvancedCondition> filters = parseAdvancedFilters(filtersJson);
         int limit = Math.max(1, Math.min(200, requestedLimit)), offset = Math.max(0, requestedOffset);
         String q = query == null ? "" : query.trim();
@@ -1412,37 +1615,64 @@ public final class DataStore {
         // When mode is a specific single field (e.g. name/account/asset/box), allFields does not change scope.
         if (filters.isEmpty() && !"all".equals(mode)) return search(q, mode, limit, offset);
         if (filters.isEmpty() && allFields && q.isEmpty()) return search("", mode, limit, offset);
+
         if (filters.isEmpty() && allFields) {
-            List<Long> matched = fastAllFieldsIds(activeId, q);
+            FastSearchIndex idx = this.memIndex;
+            if (ready && idx != null && !idx.datasetId.isEmpty() && idx.datasetId.equals(this.activeId)) {
+                JSONObject res = idx.search(q, mode, limit, offset, true);
+                synchronized (this) {
+                    if (ready && idx.datasetId.equals(this.activeId)) {
+                        attachAllFieldHints(res.getJSONArray("items"), splitTokens(q));
+                        enrichSearchResultSafe(idx.datasetId, res);
+                    }
+                }
+                return res.put("advanced", true);
+            }
+            synchronized (this) {
+                requireReady();
+                FastSearchIndex built = ensureMemIndexLocked(activeId);
+                if (built != null) {
+                    JSONObject res = built.search(q, mode, limit, offset, true);
+                    attachAllFieldHints(res.getJSONArray("items"), splitTokens(q));
+                    enrichSearchResultSafe(activeId, res);
+                    return res.put("advanced", true);
+                }
+                List<Long> matched = fastAllFieldsIds(activeId, q);
+                long total = matched.size();
+                JSONArray items = new JSONArray();
+                if (offset < total) {
+                    int end = Math.min(matched.size(), offset + limit);
+                    List<Long> page = new ArrayList<>(matched.subList(offset, end));
+                    appendItemsForIds(items, page);
+                    attachAllFieldHints(items, splitTokens(q));
+                }
+                JSONObject outRes = result(activeId, items, total, offset, 0).put("advanced", true);
+                enrichSearchResultSafe(activeId, outRes);
+                return outRes;
+            }
+        }
+
+        synchronized (this) {
+            requireReady();
+            List<Long> base = filters.isEmpty() ? allRecordIds() : advancedFilterIds(filters);
+            if (base.isEmpty()) return result(activeId, new JSONArray(), 0, offset, 0).put("advanced", true);
+            List<Long> matched = q.isEmpty()
+                    ? base
+                    : filterAdvancedIdsByQuery(base, q, mode, allFields);
             long total = matched.size();
             JSONArray items = new JSONArray();
             if (offset < total) {
                 int end = Math.min(matched.size(), offset + limit);
                 List<Long> page = new ArrayList<>(matched.subList(offset, end));
                 appendItemsForIds(items, page);
-                attachAllFieldHints(items, splitTokens(q));
+                if (!q.isEmpty() && allFields) {
+                    attachAllFieldHints(items, splitTokens(q));
+                }
             }
-            return result(activeId, items, total, offset, 0).put("advanced", true);
+            JSONObject outRes = result(activeId, items, total, offset, 0).put("advanced", true);
+            enrichSearchResultSafe(activeId, outRes);
+            return outRes;
         }
-
-        List<Long> base = filters.isEmpty() ? allRecordIds() : advancedFilterIds(filters);
-        if (base.isEmpty()) return result(activeId, new JSONArray(), 0, offset, 0).put("advanced", true);
-        List<Long> matched = q.isEmpty()
-                ? base
-                : filterAdvancedIdsByQuery(base, q, mode, allFields);
-        long total = matched.size();
-        JSONArray items = new JSONArray();
-        if (offset < total) {
-            int end = Math.min(matched.size(), offset + limit);
-            List<Long> page = new ArrayList<>(matched.subList(offset, end));
-            appendItemsForIds(items, page);
-            if (!q.isEmpty() && allFields) {
-                attachAllFieldHints(items, splitTokens(q));
-            }
-        }
-        JSONObject outRes = result(activeId, items, total, offset, 0).put("advanced", true);
-        enrichSearchResultSafe(activeId, outRes);
-        return outRes;
     }
 
     public synchronized JSONObject countAdvanced(String query, String requestedMode, String filtersJson, boolean allFields) throws JSONException {
@@ -1457,7 +1687,10 @@ public final class DataStore {
             if (!"all".equals(mode) || q.isEmpty()) {
                 total = search(q, mode, 1, 0).optLong("total", 0);
             } else {
-                total = fastAllFieldsIds(activeId, q).size();
+                FastSearchIndex built = ensureMemIndexLocked(activeId);
+                total = built != null
+                        ? built.search(q, mode, 1, 0, true).optLong("total", 0)
+                        : fastAllFieldsIds(activeId, q).size();
             }
         } else {
             List<Long> base = filters.isEmpty() ? allRecordIds() : advancedFilterIds(filters);
@@ -1603,6 +1836,42 @@ public final class DataStore {
         String key = advancedKey(filters);
         if (key.equals(advancedCacheKey)) return advancedCacheIds;
 
+        // Strict tag filter (cond.index == -10) evaluated against FastSearchIndex v2 autoTags + manual record_tags
+        Set<Long> tagAllowedIds = null;
+        for (AdvancedCondition cond : filters) {
+            if (cond.index == -10 && !cond.values.isEmpty()) {
+                String tk = cond.values.get(0);
+                Set<Long> manualIds = new HashSet<>();
+                try (Cursor tc = db.rawQuery(
+                        "SELECT record_id FROM record_tags WHERE dataset_id=? AND (',' || COALESCE(tags,'') || ',') LIKE ?",
+                        new String[]{activeId, "%," + tk + ",%"})) {
+                    while (tc.moveToNext()) manualIds.add(tc.getLong(0));
+                } catch (Exception ignored) {}
+                FastSearchIndex idx = ensureMemIndexLocked(activeId);
+                Set<Long> matchedSet = new HashSet<>();
+                if (idx != null) {
+                    matchedSet.addAll(idx.matchTagIds(tk, manualIds));
+                } else {
+                    String[] headers = loadDatasetHeaders(activeId);
+                    try (Cursor rc = db.rawQuery("SELECT id,raw FROM records WHERE dataset_id=?", new String[]{activeId})) {
+                        while (rc.moveToNext()) {
+                            long rid = rc.getLong(0);
+                            if (manualIds.contains(rid)) { matchedSet.add(rid); continue; }
+                            String autoCsv = cn.tongshi.lookup.core.repo.MeterCategoryRules.detectTagsCsv(headers, parseRawValues(rc.getString(1)));
+                            if (cn.tongshi.lookup.core.repo.MeterCategoryRules.hasTag(autoCsv, tk)) matchedSet.add(rid);
+                        }
+                    } catch (Exception ignored) {}
+                }
+                if (tagAllowedIds == null) tagAllowedIds = matchedSet;
+                else tagAllowedIds.retainAll(matchedSet);
+            }
+        }
+        if (tagAllowedIds != null && tagAllowedIds.isEmpty()) {
+            advancedCacheKey = key;
+            advancedCacheIds.clear();
+            return advancedCacheIds;
+        }
+
         // Safe SQL pre-filtering for special system flags (-2/-3/-4) and indexed columns whose stored strings align with raw cells.
         Map<Integer, String> indexToSqlCol = safeIndexedColumnsForActive();
         StringBuilder sql = new StringBuilder("SELECT id,raw FROM records WHERE dataset_id=?");
@@ -1610,6 +1879,7 @@ public final class DataStore {
         args.add(activeId);
         List<AdvancedCondition> remaining = new ArrayList<>();
         for (AdvancedCondition cond : filters) {
+            if (cond.index == -10) continue;
             if (cond.index == -2) {
                 sql.append(" AND EXISTS (SELECT 1 FROM notes n2 WHERE n2.dataset_id=records.dataset_id AND n2.record_id=records.id AND (n2.remark<>'' OR n2.phone<>'' OR COALESCE(n2.status,'')<>''))");
                 continue;
@@ -1642,13 +1912,6 @@ public final class DataStore {
                 sql.append(" AND EXISTS (SELECT 1 FROM notes n2 WHERE n2.dataset_id=records.dataset_id AND n2.record_id=records.id AND n2.status='unreachable')");
                 continue;
             }
-            if (cond.index == -10 && !cond.values.isEmpty()) {
-                String tk = cond.values.get(0);
-                sql.append(" AND ((',' || COALESCE(autoTags,'') || ',') LIKE ? OR EXISTS (SELECT 1 FROM record_tags rt WHERE rt.dataset_id=records.dataset_id AND rt.record_id=records.id AND (',' || COALESCE(rt.tags,'') || ',') LIKE ?))");
-                args.add("%," + tk + ",%");
-                args.add("%," + tk + ",%");
-                continue;
-            }
             String col = indexToSqlCol.get(cond.index);
             if (col != null && ("contains".equals(cond.op) || "equals".equals(cond.op)
                     || "empty".equals(cond.op) || "notEmpty".equals(cond.op))) {
@@ -1662,8 +1925,10 @@ public final class DataStore {
         List<Long> found = new ArrayList<>();
         try (Cursor cursor = db.rawQuery(sql.toString(), array(args))) {
             while (cursor.moveToNext()) {
+                long rid = cursor.getLong(0);
+                if (tagAllowedIds != null && !tagAllowedIds.contains(rid)) continue;
                 if (remaining.isEmpty()) {
-                    found.add(cursor.getLong(0));
+                    found.add(rid);
                     continue;
                 }
                 String raw = cursor.getString(1);
@@ -1671,7 +1936,7 @@ public final class DataStore {
                 for (AdvancedCondition filter : remaining) {
                     if (!filter.matches(raw)) { matches = false; break; }
                 }
-                if (matches) found.add(cursor.getLong(0));
+                if (matches) found.add(rid);
             }
         }
         advancedCacheKey = key;
@@ -2402,17 +2667,37 @@ public final class DataStore {
         JSONObject res = NoteBackup.importJson(db, target, input, overwrite, password);
         advancedCacheKey = "";
         advancedCacheIds.clear();
-        if (target.equals(activeId)) memIndex = null;
+        if (target.equals(activeId)) { bumpIndexRev(target); memIndex = null; }
         return res;
     }
 
-    // --- Box GPS coordinates ---
+    // --- Box & lifelong account GPS coordinates (3-tier: acct:<户号> / <表箱号> / meter:<资产号>) ---
+    public static String acctLocKey(String account) {
+        String a = cn.tongshi.lookup.core.repo.BoxAssetSanitizer.cleanCell(account);
+        return a.isEmpty() ? "" : ("acct:" + a);
+    }
+
+    public static String meterLocKey(String asset) {
+        String a = cn.tongshi.lookup.core.repo.BoxAssetSanitizer.cleanCell(asset);
+        return a.isEmpty() ? "" : ("meter:" + a);
+    }
+
+    public static boolean isManualCalibrated(String source, double accuracy) {
+        return "manual".equalsIgnoreCase(source == null ? "" : source.trim())
+                || (accuracy > 0 && accuracy <= 1.2);
+    }
+
     public synchronized JSONObject saveBoxLocation(String boxAsset, double lat, double lng, double accuracy, String label)
             throws JSONException {
-        return saveBoxLocation(boxAsset, lat, lng, accuracy, label, "");
+        return saveBoxLocation(boxAsset, lat, lng, accuracy, label, "", "");
     }
 
     public synchronized JSONObject saveBoxLocation(String boxAsset, double lat, double lng, double accuracy, String label, String author)
+            throws JSONException {
+        return saveBoxLocation(boxAsset, lat, lng, accuracy, label, author, "");
+    }
+
+    public synchronized JSONObject saveBoxLocation(String boxAsset, double lat, double lng, double accuracy, String label, String author, String source)
             throws JSONException {
         requireReady();
         String box = boxAsset == null ? "" : boxAsset.trim();
@@ -2422,10 +2707,12 @@ public final class DataStore {
         }
         String cleanAuthor = author == null ? "" : author.trim();
         if (cleanAuthor.length() > 24) cleanAuthor = cleanAuthor.substring(0, 24);
+        String cleanSource = source == null ? "" : source.trim();
+        if (cleanSource.length() > 16) cleanSource = cleanSource.substring(0, 16);
         long now = System.currentTimeMillis();
         db.delete("location_deletions", "boxAsset=? COLLATE NOCASE", new String[]{box});
         try (SQLiteStatement st = db.compileStatement(
-                "INSERT OR REPLACE INTO box_locations(boxAsset,lat,lng,accuracy,label,updatedAt,author) VALUES(?,?,?,?,?,?,?)")) {
+                "INSERT OR REPLACE INTO box_locations(boxAsset,lat,lng,accuracy,label,updatedAt,author,source) VALUES(?,?,?,?,?,?,?,?)")) {
             st.bindString(1, box);
             st.bindString(2, String.valueOf(lat));
             st.bindString(3, String.valueOf(lng));
@@ -2433,9 +2720,105 @@ public final class DataStore {
             st.bindString(5, label == null ? "" : label.trim());
             st.bindLong(6, now);
             st.bindString(7, cleanAuthor);
+            st.bindString(8, cleanSource);
             st.executeInsert();
         }
         return getBoxLocation(box);
+    }
+
+    /**
+     * Saves GPS for a customer record with lifelong account anchoring (`acct:<户号>`),
+     * so meter replacements (`换表`) or box changes never lose the GPS pin.
+     */
+    public synchronized JSONObject saveRecordOrBoxLocation(
+            String boxAsset, String account, String asset,
+            double lat, double lng, double accuracy, String label, String author, String source, boolean linkSameBox)
+            throws JSONException {
+        requireReady();
+        String cleanBox = cn.tongshi.lookup.core.repo.BoxAssetSanitizer.cleanBoxAsset(boxAsset);
+        String accKey = acctLocKey(account);
+        String mKey = meterLocKey(asset);
+        String primaryKey = (linkSameBox && !cleanBox.isEmpty()) ? cleanBox
+                : (!accKey.isEmpty() ? accKey : mKey);
+        if (primaryKey.isEmpty()) throw new IllegalArgumentException("缺少表箱资产号、户号或电表资产号");
+
+        JSONObject saved = saveBoxLocation(primaryKey, lat, lng, accuracy, label, author, source);
+        if (!accKey.isEmpty() && !accKey.equalsIgnoreCase(primaryKey)) {
+            saveBoxLocation(accKey, lat, lng, accuracy, label, author, source);
+        }
+        return saved;
+    }
+
+    /** Deletes location across all 3 key tiers (box / acct:<户号> / meter:<资产号>) and records tombstones. */
+    public synchronized void deleteRecordLocations(String boxAsset, String account, String asset) {
+        requireReady();
+        String cleanBox = cn.tongshi.lookup.core.repo.BoxAssetSanitizer.cleanBoxAsset(boxAsset);
+        if (!cleanBox.isEmpty()) deleteBoxLocation(cleanBox);
+        String accKey = acctLocKey(account);
+        if (!accKey.isEmpty()) deleteBoxLocation(accKey);
+        String mKey = meterLocKey(asset);
+        if (!mKey.isEmpty()) deleteBoxLocation(mKey);
+    }
+
+    /**
+     * Safely saves a fast hybrid fix (e.g. Wi-Fi/Cell) without downgrading existing manual 1m pins
+     * or noticeably higher-accuracy satellite fixes.
+     */
+    public synchronized JSONObject saveFastLocationRespectingLock(
+            String boxAsset, String account, String asset,
+            double lat, double lng, double accuracy, String label, String author, String source)
+            throws JSONException {
+        requireReady();
+        String cleanBox = cn.tongshi.lookup.core.repo.BoxAssetSanitizer.cleanBoxAsset(boxAsset);
+        String accKey = acctLocKey(account);
+        String mKey = meterLocKey(asset);
+        String primaryKey = !cleanBox.isEmpty() ? cleanBox : (!accKey.isEmpty() ? accKey : mKey);
+        if (primaryKey.isEmpty()) throw new IllegalArgumentException("缺少表箱资产号、户号或电表资产号");
+
+        JSONArray existing = resolveRecordLocations(account, boxAsset, asset);
+        if (existing.length() > 0) {
+            JSONObject cur = existing.getJSONObject(0);
+            String curSrc = cur.optString("source", "");
+            double curAcc = cur.optDouble("accuracy", 0);
+            if (isManualCalibrated(curSrc, curAcc)) {
+                return new JSONObject().put("saved", false).put("reason", "manual_protected").put("location", cur);
+            }
+            if ("network".equalsIgnoreCase(source) && !"network".equalsIgnoreCase(curSrc)
+                    && curAcc > 0 && curAcc < accuracy) {
+                return new JSONObject().put("saved", false).put("reason", "better_exists").put("location", cur);
+            }
+        }
+        JSONObject saved = saveRecordOrBoxLocation(boxAsset, account, asset, lat, lng, accuracy, label, author, source, true);
+        return new JSONObject().put("saved", true).put("location", saved);
+    }
+
+    /**
+     * Silent Stage-2 GPS upgrade: atomically replaces a network/coarser fix ONLY if no manual 1m pin
+     * was set in the meantime and the new satellite accuracy is strictly better.
+     */
+    public synchronized JSONObject upgradeLocationIfBetter(
+            String boxAsset, String account, String asset,
+            double lat, double lng, double accuracy, String label, String author)
+            throws JSONException {
+        requireReady();
+        JSONArray existing = resolveRecordLocations(account, boxAsset, asset);
+        double oldAcc = 0;
+        if (existing.length() > 0) {
+            JSONObject cur = existing.getJSONObject(0);
+            String curSrc = cur.optString("source", "");
+            oldAcc = cur.optDouble("accuracy", 0);
+            if (isManualCalibrated(curSrc, oldAcc)) {
+                return new JSONObject().put("upgraded", false).put("reason", "manual_protected").put("location", cur);
+            }
+            if (oldAcc > 0 && accuracy >= oldAcc - 1.0 && !"network".equalsIgnoreCase(curSrc)) {
+                return new JSONObject().put("upgraded", false).put("reason", "not_better").put("location", cur);
+            }
+            if (label == null || label.trim().isEmpty()) {
+                label = cur.optString("label", "");
+            }
+        }
+        JSONObject saved = saveRecordOrBoxLocation(boxAsset, account, asset, lat, lng, accuracy, label, author, "gnss", true);
+        return new JSONObject().put("upgraded", true).put("oldAccuracy", oldAcc).put("location", saved);
     }
 
     /** Lists primary and alternate (#alt2..#alt5) GPS locations for a given box or meter key. */
@@ -2445,7 +2828,7 @@ public final class DataStore {
         JSONArray arr = new JSONArray();
         if (key.isEmpty()) return arr;
         try (Cursor c = db.rawQuery(
-                "SELECT boxAsset,lat,lng,accuracy,label,updatedAt,COALESCE(author,'') FROM box_locations "
+                "SELECT boxAsset,lat,lng,accuracy,label,updatedAt,COALESCE(author,''),COALESCE(source,'') FROM box_locations "
                         + "WHERE boxAsset=? COLLATE NOCASE OR boxAsset LIKE ? COLLATE NOCASE "
                         + "ORDER BY CASE WHEN boxAsset=? COLLATE NOCASE THEN 0 ELSE 1 END, updatedAt DESC",
                 new String[]{key, key + "#alt%", key})) {
@@ -2457,14 +2840,53 @@ public final class DataStore {
                         .put("accuracy", Double.parseDouble(c.getString(3)))
                         .put("label", c.getString(4))
                         .put("updatedAt", c.getLong(5))
-                        .put("author", c.getString(6)));
+                        .put("author", c.getString(6))
+                        .put("source", c.getString(7)));
             }
         }
         return arr;
     }
 
+    /** Resolves best primary + alternate locations across 3 tiers (manual calibrated wins, then newest). */
+    public synchronized JSONArray resolveRecordLocations(String account, String boxAsset, String asset) throws JSONException {
+        requireReady();
+        List<String> keys = new ArrayList<>(3);
+        String accKey = acctLocKey(account);
+        String cleanBox = cn.tongshi.lookup.core.repo.BoxAssetSanitizer.cleanBoxAsset(boxAsset);
+        String mKey = meterLocKey(asset);
+        if (!accKey.isEmpty()) keys.add(accKey);
+        if (!cleanBox.isEmpty()) keys.add(cleanBox);
+        if (!mKey.isEmpty()) keys.add(mKey);
+        if (keys.isEmpty()) return new JSONArray();
+
+        JSONObject bestPrimary = null;
+        String bestKey = null;
+        boolean bestManual = false;
+        long bestTs = -1L;
+        for (String k : keys) {
+            JSONObject obj = getBoxLocation(k);
+            if (obj == null) continue;
+            boolean manual = isManualCalibrated(obj.optString("source", ""), obj.optDouble("accuracy", 0));
+            long ts = obj.optLong("updatedAt", 0L);
+            if (bestPrimary == null || (manual && !bestManual) || (manual == bestManual && ts > bestTs)) {
+                bestPrimary = obj;
+                bestKey = k;
+                bestManual = manual;
+                bestTs = ts;
+            }
+        }
+        if (bestPrimary == null) return new JSONArray();
+        JSONArray out = new JSONArray();
+        out.put(bestPrimary);
+        // Append alternates from the chosen key (if any)
+        JSONArray withAlts = listBoxLocationsForKey(bestKey);
+        for (int i = 1; i < withAlts.length(); i++) out.put(withAlts.getJSONObject(i));
+        return out;
+    }
+
     /**
      * Auto-saves GPS coordinates captured silently during live camera scan.
+     * Protected by anti-degradation lock: never overwrites manual 1m pins or significantly higher-accuracy fixes.
      */
     public synchronized JSONObject saveAutoScanLocation(String locKey, double lat, double lng, double accuracy, String label)
             throws JSONException {
@@ -2473,17 +2895,32 @@ public final class DataStore {
 
     public synchronized JSONObject saveAutoScanLocation(String locKey, double lat, double lng, double accuracy, String label, String author)
             throws JSONException {
+        return saveAutoScanLocation(locKey, "", "", lat, lng, accuracy, label, author);
+    }
+
+    public synchronized JSONObject saveAutoScanLocation(String locKey, String account, String asset,
+                                                        double lat, double lng, double accuracy, String label, String author)
+            throws JSONException {
         requireReady();
         String key = locKey == null ? "" : locKey.trim();
+        if (key.isEmpty()) key = !acctLocKey(account).isEmpty() ? acctLocKey(account) : meterLocKey(asset);
         if (key.isEmpty()) return new JSONObject().put("saved", false);
         JSONArray all = listBoxLocationsForKey(key);
         long now = System.currentTimeMillis();
+        String accKey = acctLocKey(account);
         if (all.length() == 0) {
-            JSONObject saved = saveBoxLocation(key, lat, lng, accuracy, label, author);
+            JSONObject saved = saveBoxLocation(key, lat, lng, accuracy, label, author, "auto");
+            if (!accKey.isEmpty() && !accKey.equalsIgnoreCase(key)) {
+                JSONObject existingAcc = getBoxLocation(accKey);
+                if (existingAcc == null || (!isManualCalibrated(existingAcc.optString("source", ""), existingAcc.optDouble("accuracy", 0))
+                        && (existingAcc.optDouble("accuracy", 0) <= 0 || accuracy <= existingAcc.optDouble("accuracy", 0) + 1.5))) {
+                    saveBoxLocation(accKey, lat, lng, accuracy, label, author, "auto");
+                }
+            }
             return new JSONObject().put("saved", true).put("addedAlt", false).put("location", saved);
         }
 
-        // Check if within 100m of any existing saved spot
+        // Check if within 100m of any existing saved spot (anti-degradation lock)
         for (int i = 0; i < all.length(); i++) {
             JSONObject ex = all.getJSONObject(i);
             double exLat = ex.optDouble("lat", Double.NaN);
@@ -2491,12 +2928,27 @@ public final class DataStore {
             if (Double.isNaN(exLat) || Double.isNaN(exLng)) continue;
             double distM = CoordTransform.haversineMeters(exLat, exLng, lat, lng);
             if (distM <= 100.0) {
-                long age = now - ex.optLong("updatedAt", 0L);
                 double exAcc = ex.optDouble("accuracy", 0);
+                String exSrc = ex.optString("source", "");
+                // Never overwrite manual 1m calibrated pin!
+                if (isManualCalibrated(exSrc, exAcc)) {
+                    return new JSONObject().put("saved", false).put("reason", "manual_protected").put("location", ex);
+                }
+                // Never degrade a noticeably better fix (e.g., ±3m overwritten by ±15m)
+                if (exAcc > 0 && accuracy > 0 && exAcc + 1.5 < accuracy) {
+                    return new JSONObject().put("saved", false).put("reason", "worse_accuracy").put("location", ex);
+                }
+                long age = now - ex.optLong("updatedAt", 0L);
                 if (age < 5L * 60L * 1000L && exAcc > 0 && accuracy > 0 && exAcc <= accuracy) {
                     return new JSONObject().put("saved", false).put("location", ex);
                 }
-                JSONObject saved = saveBoxLocation(ex.getString("boxAsset"), lat, lng, accuracy, label, author);
+                JSONObject saved = saveBoxLocation(ex.getString("boxAsset"), lat, lng, accuracy, label, author, "auto");
+                if (!accKey.isEmpty() && !accKey.equalsIgnoreCase(ex.getString("boxAsset"))) {
+                    JSONObject ea = getBoxLocation(accKey);
+                    if (ea == null || !isManualCalibrated(ea.optString("source", ""), ea.optDouble("accuracy", 0))) {
+                        saveBoxLocation(accKey, lat, lng, accuracy, label, author, "auto");
+                    }
+                }
                 return new JSONObject().put("saved", true).put("addedAlt", false).put("location", saved);
             }
         }
@@ -2524,7 +2976,7 @@ public final class DataStore {
         JSONObject primary = all.getJSONObject(0);
         double distFromPrimary = CoordTransform.haversineMeters(
                 primary.optDouble("lat"), primary.optDouble("lng"), lat, lng);
-        JSONObject saved = saveBoxLocation(altKey, lat, lng, accuracy, label, author);
+        JSONObject saved = saveBoxLocation(altKey, lat, lng, accuracy, label, author, "auto");
         return new JSONObject()
                 .put("saved", true)
                 .put("addedAlt", true)
@@ -2664,7 +3116,7 @@ public final class DataStore {
         String box = boxAsset == null ? "" : boxAsset.trim();
         if (box.isEmpty()) return null;
         try (Cursor c = db.rawQuery(
-                "SELECT boxAsset,lat,lng,accuracy,label,updatedAt,COALESCE(author,'') FROM box_locations WHERE boxAsset=? COLLATE NOCASE",
+                "SELECT boxAsset,lat,lng,accuracy,label,updatedAt,COALESCE(author,''),COALESCE(source,'') FROM box_locations WHERE boxAsset=? COLLATE NOCASE",
                 new String[]{box})) {
             if (!c.moveToFirst()) return null;
             return new JSONObject()
@@ -2674,7 +3126,8 @@ public final class DataStore {
                     .put("accuracy", Double.parseDouble(c.getString(3)))
                     .put("label", c.getString(4))
                     .put("updatedAt", c.getLong(5))
-                    .put("author", c.getString(6));
+                    .put("author", c.getString(6))
+                    .put("source", c.getString(7));
         }
     }
 
@@ -2742,13 +3195,12 @@ public final class DataStore {
                     String stLabel = "ok".equals(st) ? "已核实" : "issue".equals(st) ? "待消缺" : "待办";
                     String pos = (!row.isEmpty() || !col.isEmpty()) ? (row + "行" + col + "列") : "";
                     String locStr = "";
-                    if (!box.isEmpty()) {
-                        JSONObject loc = getBoxLocation(box);
-                        if (loc != null) {
-                            String lbl = loc.optString("label", "");
-                            locStr = String.format(Locale.ROOT, "%.5f,%.5f", loc.optDouble("lat"), loc.optDouble("lng"))
-                                    + (lbl.isEmpty() ? "" : " " + lbl);
-                        }
+                    JSONArray locs = resolveRecordLocations(acc, box, asset);
+                    if (locs.length() > 0) {
+                        JSONObject loc = locs.getJSONObject(0);
+                        String lbl = loc.optString("label", "");
+                        locStr = String.format(Locale.ROOT, "%.6f,%.6f", loc.optDouble("lat"), loc.optDouble("lng"))
+                                + (lbl.isEmpty() ? "" : " " + lbl);
                     }
                     int recPhotos = 0;
                     JSONArray phs = listRecordPhotos(target, recId);
@@ -2932,7 +3384,7 @@ public final class DataStore {
         Map<String, AreaAgg> map = new HashMap<>();
         try (Cursor c = db.rawQuery(
                 "SELECT CASE WHEN TRIM(r.area)<>'' THEN TRIM(r.area) ELSE TRIM(r.standardArea) END,"
-                        + "TRIM(r.boxAsset),COALESCE(n.status,''),COALESCE(n.remark,''),COALESCE(n.phone,'') "
+                        + "TRIM(r.boxAsset),COALESCE(n.status,''),COALESCE(n.remark,''),COALESCE(n.phone,''),TRIM(r.account),TRIM(r.asset) "
                         + "FROM records r LEFT JOIN notes n ON n.dataset_id=r.dataset_id AND n.record_id=r.id "
                         + "WHERE r.dataset_id=?",
                 new String[]{target})) {
@@ -2943,11 +3395,16 @@ public final class DataStore {
                 AreaAgg agg = map.get(a);
                 if (agg == null) { agg = new AreaAgg(a); map.put(a, agg); }
                 agg.total++;
-                String box = c.getString(1);
-                if (box != null && !box.isEmpty()) {
+                String box = cn.tongshi.lookup.core.repo.BoxAssetSanitizer.cleanBoxAsset(c.getString(1));
+                String accKey = acctLocKey(c.getString(5)).toLowerCase(Locale.ROOT);
+                String mKey = meterLocKey(c.getString(6)).toLowerCase(Locale.ROOT);
+                if (!box.isEmpty()) {
                     String bk = box.toLowerCase(Locale.ROOT);
                     agg.boxes.add(bk);
-                    if (locatedBoxes.contains(bk)) agg.located.add(bk);
+                    if (locatedBoxes.contains(bk) || (!accKey.isEmpty() && locatedBoxes.contains(accKey))
+                            || (!mKey.isEmpty() && locatedBoxes.contains(mKey))) {
+                        agg.located.add(bk);
+                    }
                 }
                 String st = NoteBackup.normalizeStatus(c.getString(2));
                 if ("ok".equals(st)) agg.ok++;
@@ -3329,11 +3786,11 @@ public final class DataStore {
                                   CsvParser.TableMeta meta, List<String> row, String rawJson) {
         st.bindString(startIdx, datasetId);
         st.bindString(startIdx + 1, meta.value(row, meta.accountColumn));
-        String custName = meta.value(row, meta.nameColumn);
+        String custName = resolveCleanName(meta, row);
         st.bindString(startIdx + 2, custName);
         String assetVal = meta.value(row, meta.assetColumn);
         st.bindString(startIdx + 3, assetVal);
-        String areaVal = meta.value(row, meta.areaColumn).trim();
+        String areaVal = cn.tongshi.lookup.core.repo.BoxAssetSanitizer.cleanCell(meta.value(row, meta.areaColumn));
         st.bindString(startIdx + 4, areaVal);
         String rawPhone = meta.value(row, meta.phoneColumn);
         String primaryPhone = PhoneNumbers.normalize(rawPhone);
@@ -3342,17 +3799,21 @@ public final class DataStore {
             if (!phones.isEmpty()) primaryPhone = phones.get(0);
         }
         st.bindString(startIdx + 5, primaryPhone);
-        st.bindString(startIdx + 6, meta.value(row, meta.boxAssetColumn));
-        st.bindString(startIdx + 7, meta.value(row, meta.boxRowColumn).trim());
-        st.bindString(startIdx + 8, meta.value(row, meta.boxColumnColumn).trim());
+        st.bindString(startIdx + 6, cn.tongshi.lookup.core.repo.BoxAssetSanitizer.cleanBoxAsset(meta.value(row, meta.boxAssetColumn)));
+        statementBindClean(st, startIdx + 7, meta.value(row, meta.boxRowColumn));
+        statementBindClean(st, startIdx + 8, meta.value(row, meta.boxColumnColumn));
         st.bindString(startIdx + 9, CsvParser.normalizeIdentifier(meta.value(row, meta.areaCodeColumn)));
-        String stdArea = meta.value(row, meta.standardAreaColumn).trim();
+        String stdArea = cn.tongshi.lookup.core.repo.BoxAssetSanitizer.cleanCell(meta.value(row, meta.standardAreaColumn));
         st.bindString(startIdx + 10, stdArea);
-        st.bindString(startIdx + 11, meta.value(row, meta.addressColumn).trim());
+        st.bindString(startIdx + 11, cn.tongshi.lookup.core.repo.BoxAssetSanitizer.cleanCell(meta.value(row, meta.addressColumn)));
         st.bindString(startIdx + 12, PinyinHelper.initials(custName));
         st.bindString(startIdx + 13, PinyinHelper.initials(areaVal.isEmpty() ? stdArea : areaVal));
         st.bindString(startIdx + 14, computeAssetTail5(assetVal));
         st.bindString(startIdx + 15, rawJson);
+    }
+
+    private static void statementBindClean(SQLiteStatement st, int idx, String raw) {
+        st.bindString(idx, cn.tongshi.lookup.core.repo.BoxAssetSanitizer.cleanCell(raw));
     }
 
     public synchronized JSONObject mergeImportFile(String targetDatasetId, InputStream input, String source,
@@ -3422,12 +3883,14 @@ public final class DataStore {
         db.beginTransaction();
         try {
             final CsvParser.TableMeta[] metaHolder = {null};
+            final String[][] headersHolder = {new String[0]};
             final SQLiteStatement[] insertHolder = {null};
             final SQLiteStatement[] updateHolder = {null};
             try {
                 driver.drive(new CsvParser.StreamConsumer() {
                     @Override public void onMeta(CsvParser.TableMeta meta) {
                         metaHolder[0] = meta;
+                        headersHolder[0] = meta.headers.toArray(new String[0]);
                         if (source != null && !source.trim().isEmpty()) {
                             db.execSQL("UPDATE datasets SET headers=?,encoding=?,createdAt=?,source=? WHERE id=?",
                                     new Object[]{new JSONArray(meta.headers).toString(), meta.encoding, System.currentTimeMillis(), source.trim(), target});
@@ -3445,6 +3908,14 @@ public final class DataStore {
                         String assRaw = meta.value(row, meta.assetColumn).trim();
                         String accKey = accRaw.toLowerCase(Locale.ROOT);
                         String assKey = assRaw.toLowerCase(Locale.ROOT);
+                        if (cn.tongshi.lookup.core.repo.MeterCategoryRules.isGatewayMeter(headersHolder[0], row.toArray(new String[0]))) {
+                            ExistingRow gwHit = (!accKey.isEmpty() && !assKey.isEmpty())
+                                    ? byComposite.get(accKey + '\u0001' + assKey) : null;
+                            if (gwHit != null) {
+                                db.delete("records", "dataset_id=? AND id=?", new String[]{target, String.valueOf(gwHit.id)});
+                            }
+                            return;
+                        }
                         String rawJson = new JSONArray(row).toString();
 
                         ExistingRow hit = (!accKey.isEmpty() && !assKey.isEmpty())
@@ -3491,6 +3962,8 @@ public final class DataStore {
                 if (insertHolder[0] != null) insertHolder[0].close();
                 if (updateHolder[0] != null) updateHolder[0].close();
             }
+            putMeta("clean_v423:" + target, "1");
+            bumpIndexRev(target);
             putMeta("activeDataset", target);
             db.setTransactionSuccessful();
         } finally {
@@ -3803,10 +4276,14 @@ public final class DataStore {
 
     private JSONObject summaryWithNotes(Cursor cursor, String datasetId) throws JSONException {
         JSONObject obj = new JSONObject().put("databaseId", datasetId).put("id", cursor.getLong(0))
-                .put("account", cursor.getString(1)).put("name", cursor.getString(2))
-                .put("asset", cursor.getString(3)).put("area", cursor.getString(4))
-                .put("phone", cursor.getString(5)).put("boxAsset", cursor.getString(6))
-                .put("boxRow", cursor.getString(7)).put("boxColumn", cursor.getString(8));
+                .put("account", cursor.getString(1))
+                .put("name", cn.tongshi.lookup.core.repo.BoxAssetSanitizer.cleanCell(cursor.getString(2)))
+                .put("asset", cursor.getString(3))
+                .put("area", cn.tongshi.lookup.core.repo.BoxAssetSanitizer.cleanCell(cursor.getString(4)))
+                .put("phone", cursor.getString(5))
+                .put("boxAsset", cn.tongshi.lookup.core.repo.BoxAssetSanitizer.cleanBoxAsset(cursor.getString(6)))
+                .put("boxRow", cn.tongshi.lookup.core.repo.BoxAssetSanitizer.cleanCell(cursor.getString(7)))
+                .put("boxColumn", cn.tongshi.lookup.core.repo.BoxAssetSanitizer.cleanCell(cursor.getString(8)));
         if (cursor.getColumnCount() >= 11) {
             String remark = cursor.getString(9);
             String notePhone = cursor.getString(10);
@@ -3829,21 +4306,18 @@ public final class DataStore {
             JSONObject result = summaryWithNotes(cursor, activeId);
             if (!cursor.getString(13).isEmpty()) result.put("noteAuthor", cursor.getString(13));
             if (cursor.getLong(14) > 0) result.put("noteUpdatedAt", cursor.getLong(14));
-            String box = cursor.getString(6);
-            result.put("boxMeterCount", box == null || box.isEmpty() ? 0 :
+            String box = cn.tongshi.lookup.core.repo.BoxAssetSanitizer.cleanBoxAsset(cursor.getString(6));
+            result.put("boxMeterCount", box.isEmpty() ? 0 :
                     count("SELECT COUNT(*) FROM records WHERE dataset_id=? AND boxAsset=? COLLATE NOCASE", new String[]{activeId, box}));
+            String accForLoc = cursor.getString(1);
             String assetForLoc = cursor.getString(3);
-            String locKey = (box != null && !box.isEmpty()) ? box
-                    : (assetForLoc != null && !assetForLoc.trim().isEmpty() ? "meter:" + assetForLoc.trim() : "");
-            if (!locKey.isEmpty()) {
-                JSONArray allLocs = listBoxLocationsForKey(locKey);
-                if (allLocs.length() > 0) {
-                    result.put("boxLocation", allLocs.getJSONObject(0));
-                    if (allLocs.length() > 1) {
-                        JSONArray alts = new JSONArray();
-                        for (int i = 1; i < allLocs.length(); i++) alts.put(allLocs.getJSONObject(i));
-                        result.put("altLocations", alts);
-                    }
+            JSONArray allLocs = resolveRecordLocations(accForLoc, box, assetForLoc);
+            if (allLocs.length() > 0) {
+                result.put("boxLocation", allLocs.getJSONObject(0));
+                if (allLocs.length() > 1) {
+                    JSONArray alts = new JSONArray();
+                    for (int i = 1; i < allLocs.length(); i++) alts.put(allLocs.getJSONObject(i));
+                    result.put("altLocations", alts);
                 }
             }
             try (Cursor tc = db.rawQuery("SELECT COALESCE(tags,''),COALESCE(note,'') FROM task_items WHERE dataset_id=? AND record_id=?",
@@ -3893,6 +4367,8 @@ public final class DataStore {
                 if (bp != null) result.put("boxProfile", bp);
                 JSONObject bph = getBoxPhotoMetaJson(boxProfileKey);
                 if (bph != null) result.put("boxPhotoMeta", bph);
+                JSONObject sph = getBoxPhotoMetaJson(boxProfileKey + ":street");
+                if (sph != null) result.put("streetPhotoMeta", sph);
             }
             JSONObject fp = queryScanFootprintJson(assetForLoc, box);
             if (fp != null) result.put("scanFootprint", fp);
@@ -4020,7 +4496,7 @@ public final class DataStore {
         }
         advancedCacheKey = "";
         advancedCacheIds.clear();
-        if (dst.equals(activeId)) memIndex = null;
+        if (dst.equals(activeId)) { bumpIndexRev(dst); memIndex = null; }
         return new JSONObject().put("migrated", migrated).put("skipped", skipped).put("unmatched", unmatched)
                 .put("noteCount", count("SELECT COUNT(*) FROM notes WHERE dataset_id=? AND (remark<>'' OR phone<>'' OR COALESCE(status,'')<>'')", new String[]{dst}));
     }
@@ -4578,7 +5054,8 @@ public final class DataStore {
             int newRev = bumpIndexRev(datasetId);
             FastSearchIndex idx = this.memIndex;
             if (idx != null && datasetId.equals(idx.datasetId)) {
-                idx.updateRecordFields(recordId, acc, nm, ass, ar, ph, bx, br, bc, sa, ad, namePy, areaPy);
+                idx.updateRecordFields(recordId, acc, nm, ass, ar, ph, bx, br, bc, sa, ad, namePy, areaPy,
+                        loadDatasetHeaders(datasetId), rawArr.toString());
                 saveIndexAsync(idx, newRev);
             }
         }
@@ -4723,6 +5200,8 @@ public final class DataStore {
         if (bp != null) out.put("boxProfile", bp);
         JSONObject bph = getBoxPhotoMetaJson(key);
         if (bph != null) out.put("boxPhotoMeta", bph);
+        JSONObject sph = getBoxPhotoMetaJson(key + ":street");
+        if (sph != null) out.put("streetPhotoMeta", sph);
         JSONObject loc = getBoxLocation(key);
         if (loc != null) out.put("boxLocation", loc);
         JSONObject fp = queryScanFootprintJson("", key);
@@ -4819,15 +5298,7 @@ public final class DataStore {
     }
 
     private String[] parseRawValues(String rawJson) {
-        if (rawJson == null || rawJson.isEmpty()) return new String[0];
-        try {
-            JSONArray arr = new JSONArray(rawJson);
-            String[] vals = new String[arr.length()];
-            for (int i = 0; i < arr.length(); i++) vals[i] = arr.optString(i, "");
-            return vals;
-        } catch (Exception e) {
-            return new String[0];
-        }
+        return FastSearchIndex.parseRawFast(rawJson);
     }
 
     private void attachTagsToDetail(String datasetId, long recordId, JSONObject out) {
@@ -4955,9 +5426,11 @@ public final class DataStore {
                     if (cf.length() > 0) it.put("cardFields", cf);
                 }
                 String box = cn.tongshi.lookup.core.repo.BoxAssetSanitizer.cleanBoxAsset(it.optString("boxAsset", ""));
-                String asset = it.optString("asset", "").trim();
-                boolean hasGps = (!box.isEmpty() && located.contains(box.toLowerCase(Locale.ROOT)))
-                        || (!asset.isEmpty() && located.contains(("meter:" + asset).toLowerCase(Locale.ROOT)));
+                String accKey = acctLocKey(it.optString("account", "")).toLowerCase(Locale.ROOT);
+                String mKey = meterLocKey(it.optString("asset", "")).toLowerCase(Locale.ROOT);
+                boolean hasGps = (!accKey.isEmpty() && located.contains(accKey))
+                        || (!box.isEmpty() && located.contains(box.toLowerCase(Locale.ROOT)))
+                        || (!mKey.isEmpty() && located.contains(mKey));
                 if (hasGps) it.put("hasGps", true);
             }
         } catch (Exception ignored) {}
@@ -5071,9 +5544,10 @@ public final class DataStore {
         Set<String> locatedKeys = new HashSet<>();
         Set<String> areasSet = new LinkedHashSet<>();
         int pvPts = 0, evPts = 0, issuePts = 0, replacePts = 0, threePts = 0, normalPts = 0;
+        String[] ovHeaders = loadDatasetHeaders(target);
         try (Cursor c = db.rawQuery(
                 "SELECT r.id,r.asset,r.boxAsset,CASE WHEN TRIM(r.area)<>'' THEN TRIM(r.area) ELSE TRIM(r.standardArea) END,"
-                        + "COALESCE(r.autoTags,''),COALESCE(n.status,'') "
+                        + "COALESCE(n.status,''),TRIM(r.account) "
                         + "FROM records r LEFT JOIN notes n ON n.dataset_id=r.dataset_id AND n.record_id=r.id "
                         + "WHERE r.dataset_id=?", new String[]{target})) {
             while (c.moveToNext()) {
@@ -5082,16 +5556,24 @@ public final class DataStore {
                 if (!cn.tongshi.lookup.core.repo.BoxAssetSanitizer.isPlaceholder(area)) areasSet.add(area.trim());
                 String box = cn.tongshi.lookup.core.repo.BoxAssetSanitizer.cleanBoxAsset(c.getString(2));
                 String asset = c.getString(1) == null ? "" : c.getString(1).trim();
-                String locKey = !box.isEmpty() && locMap.containsKey(box.toLowerCase(Locale.ROOT))
-                        ? box.toLowerCase(Locale.ROOT)
-                        : (!asset.isEmpty() && locMap.containsKey(("meter:" + asset).toLowerCase(Locale.ROOT))
-                        ? ("meter:" + asset).toLowerCase(Locale.ROOT) : "");
+                String accKey = acctLocKey(c.getString(5)).toLowerCase(Locale.ROOT);
+                String mKey = meterLocKey(asset).toLowerCase(Locale.ROOT);
+                String locKey = !accKey.isEmpty() && locMap.containsKey(accKey) ? accKey
+                        : (!box.isEmpty() && locMap.containsKey(box.toLowerCase(Locale.ROOT)) ? box.toLowerCase(Locale.ROOT)
+                        : (!mKey.isEmpty() && locMap.containsKey(mKey) ? mKey : ""));
                 if (locKey.isEmpty()) continue;
                 locatedMeters++;
                 locatedKeys.add(locKey);
+                String st = c.getString(4) == null ? "" : c.getString(4);
+                long rid = c.getLong(0);
+                String rawStr = "";
+                try (Cursor rc = db.rawQuery("SELECT raw FROM records WHERE id=?", new String[]{String.valueOf(rid)})) {
+                    if (rc.moveToFirst()) rawStr = rc.getString(0);
+                }
+                String autoCsv = cn.tongshi.lookup.core.repo.MeterCategoryRules.detectTagsCsv(ovHeaders, parseRawValues(rawStr));
                 String merged = cn.tongshi.lookup.core.repo.MeterCategoryRules.mergeTagsCsv(
-                        c.getString(4), manualMap.get(c.getLong(0)));
-                String cat = cn.tongshi.lookup.core.export.KmlExporter.primaryCategory(merged, c.getString(5));
+                        autoCsv, manualMap.get(rid));
+                String cat = cn.tongshi.lookup.core.export.KmlExporter.primaryCategory(merged, st);
                 if ("pv".equals(cat)) pvPts++;
                 else if ("ev".equals(cat)) evPts++;
                 else if ("issue".equals(cat)) issuePts++;
@@ -5154,10 +5636,11 @@ public final class DataStore {
         List<cn.tongshi.lookup.core.export.KmlExporter.PointItem> flatItems = new ArrayList<>();
         int meterMatched = 0;
 
+        String[] kmlHeaders = loadDatasetHeaders(target);
         try (Cursor c = db.rawQuery(
                 "SELECT r.id,r.account,r.name,r.asset,r.phone,r.boxAsset,r.boxRow,r.boxColumn,"
                         + "CASE WHEN TRIM(r.area)<>'' THEN TRIM(r.area) ELSE TRIM(r.standardArea) END,"
-                        + "r.address,COALESCE(r.autoTags,''),COALESCE(n.status,''),COALESCE(n.remark,'') "
+                        + "r.address,r.raw,COALESCE(n.status,''),COALESCE(n.remark,'') "
                         + "FROM records r LEFT JOIN notes n ON n.dataset_id=r.dataset_id AND n.record_id=r.id "
                         + "WHERE r.dataset_id=? ORDER BY r.boxAsset,r.boxRow,r.boxColumn,r.id",
                 new String[]{target})) {
@@ -5167,14 +5650,17 @@ public final class DataStore {
                 if (!wantedArea.isEmpty() && !wantedArea.equals(area)) continue;
                 String box = cn.tongshi.lookup.core.repo.BoxAssetSanitizer.cleanBoxAsset(c.getString(5));
                 String asset = c.getString(3) == null ? "" : c.getString(3).trim();
-                String locKey = !box.isEmpty() && locMap.containsKey(box.toLowerCase(Locale.ROOT))
-                        ? box.toLowerCase(Locale.ROOT)
-                        : (!asset.isEmpty() && locMap.containsKey(("meter:" + asset).toLowerCase(Locale.ROOT))
-                        ? ("meter:" + asset).toLowerCase(Locale.ROOT) : "");
+                String accForLoc = c.getString(1) == null ? "" : c.getString(1).trim();
+                String accKey = acctLocKey(accForLoc).toLowerCase(Locale.ROOT);
+                String mKey = meterLocKey(asset).toLowerCase(Locale.ROOT);
+                String locKey = !box.isEmpty() && locMap.containsKey(box.toLowerCase(Locale.ROOT)) ? box.toLowerCase(Locale.ROOT)
+                        : (!accKey.isEmpty() && locMap.containsKey(accKey) ? accKey
+                        : (!mKey.isEmpty() && locMap.containsKey(mKey) ? mKey : ""));
                 if (locKey.isEmpty()) continue;
 
+                String autoCsv = cn.tongshi.lookup.core.repo.MeterCategoryRules.detectTagsCsv(kmlHeaders, parseRawValues(c.getString(10)));
                 String merged = cn.tongshi.lookup.core.repo.MeterCategoryRules.mergeTagsCsv(
-                        c.getString(10), manualMap.get(c.getLong(0)));
+                        autoCsv, manualMap.get(c.getLong(0)));
                 String status = NoteBackup.normalizeStatus(c.getString(11));
                 String cat = cn.tongshi.lookup.core.export.KmlExporter.primaryCategory(merged, status);
                 if (!allowedCats.isEmpty() && !allowedCats.contains(cat)) continue;
@@ -5208,6 +5694,8 @@ public final class DataStore {
                         pi.wgsLng = ll[1];
                         pi.area = area;
                         pi.boxAsset = box;
+                        pi.accountsCsv = acc;
+                        pi.assetsCsv = asset;
                         pi.category = cat;
                         pi.meterCount = 1;
                         String shortBox = box.length() > 6 ? ("表箱-" + box.substring(box.length() - 6)) : (name.isEmpty() ? "电表" : name);
@@ -5221,6 +5709,8 @@ public final class DataStore {
                         descMap.put(locKey, d);
                     } else {
                         pi.meterCount++;
+                        if (!acc.isEmpty() && !pi.accountsCsv.contains(acc)) pi.accountsCsv = pi.accountsCsv.isEmpty() ? acc : (pi.accountsCsv + "," + acc);
+                        if (!asset.isEmpty() && !pi.assetsCsv.contains(asset)) pi.assetsCsv = pi.assetsCsv.isEmpty() ? asset : (pi.assetsCsv + "," + asset);
                         if (catPriority(cat) > catPriority(pi.category)) {
                             pi.category = cat;
                             if ("pv".equals(cat) && !pi.name.startsWith("☀")) pi.name = "☀ " + pi.name;
@@ -5235,6 +5725,8 @@ public final class DataStore {
                     pi.wgsLng = ll[1];
                     pi.area = area;
                     pi.boxAsset = box;
+                    pi.accountsCsv = acc;
+                    pi.assetsCsv = asset;
                     pi.category = cat;
                     pi.name = ("pv".equals(cat) ? "☀ " : "ev".equals(cat) ? "🔌 " : "issue".equals(cat) ? "⚠ " : "")
                             + (name.isEmpty() ? asset : name);
@@ -5284,6 +5776,248 @@ public final class DataStore {
         if ("ev".equals(cat)) return 2;
         if ("three".equals(cat)) return 1;
         return 0;
+    }
+
+    // --- KML / KMZ Bidirectional Import (Account-first / Account-only / Asset-only) ---
+    public synchronized JSONObject previewKmlImport(String databaseId, InputStream in, String fileName,
+                                                    String matchMode, String sourceCoordSys,
+                                                    boolean linkSameBox, boolean protectManual) throws Exception {
+        requireReady();
+        cn.tongshi.lookup.core.export.KmlImporter.ParseResult parsed =
+                cn.tongshi.lookup.core.export.KmlImporter.parseStream(in, fileName);
+        return matchKmlPoints(databaseId, parsed, fileName, matchMode, sourceCoordSys, linkSameBox, protectManual, false, "");
+    }
+
+    public synchronized JSONObject commitKmlImport(String databaseId, InputStream in, String fileName,
+                                                   String matchMode, String sourceCoordSys,
+                                                   boolean linkSameBox, boolean protectManual, String author) throws Exception {
+        requireReady();
+        cn.tongshi.lookup.core.export.KmlImporter.ParseResult parsed =
+                cn.tongshi.lookup.core.export.KmlImporter.parseStream(in, fileName);
+        return matchKmlPoints(databaseId, parsed, fileName, matchMode, sourceCoordSys, linkSameBox, protectManual, true, author);
+    }
+
+    private JSONObject matchKmlPoints(String databaseId,
+                                      cn.tongshi.lookup.core.export.KmlImporter.ParseResult parsed,
+                                      String fileName, String matchMode, String sourceCoordSys,
+                                      boolean linkSameBox, boolean protectManual,
+                                      boolean commit, String author) throws JSONException {
+        String target = (databaseId == null || databaseId.trim().isEmpty()) ? activeId : databaseId.trim();
+        String mode = matchMode == null || matchMode.trim().isEmpty() ? "account_then_asset" : matchMode.trim();
+        boolean useGcj = "gcj02".equalsIgnoreCase(sourceCoordSys)
+                || (("auto".equalsIgnoreCase(sourceCoordSys) || sourceCoordSys == null || sourceCoordSys.isEmpty())
+                && "gcj02".equalsIgnoreCase(parsed.detectedCoordSys));
+
+        final class RecLite {
+            String account, asset, boxAsset, name;
+            RecLite(String ac, String as, String bx, String nm) {
+                this.account = ac; this.asset = as; this.boxAsset = bx; this.name = nm;
+            }
+        }
+        Map<String, List<RecLite>> byAccount = new HashMap<>();
+        Map<String, List<RecLite>> byAsset = new HashMap<>();
+        Map<String, List<RecLite>> byBox = new HashMap<>();
+        if (!target.isEmpty()) {
+            try (Cursor c = db.rawQuery(
+                    "SELECT account,asset,boxAsset,name FROM records WHERE dataset_id=?",
+                    new String[]{target})) {
+                while (c.moveToNext()) {
+                    String ac = c.getString(0) == null ? "" : c.getString(0).trim();
+                    String as = c.getString(1) == null ? "" : c.getString(1).trim();
+                    String bx = cn.tongshi.lookup.core.repo.BoxAssetSanitizer.cleanBoxAsset(c.getString(2));
+                    String nm = c.getString(3) == null ? "" : c.getString(3).trim();
+                    RecLite rl = new RecLite(ac, as, bx, nm);
+                    if (!ac.isEmpty()) byAccount.computeIfAbsent(ac.toLowerCase(Locale.ROOT), k -> new ArrayList<>(1)).add(rl);
+                    if (!as.isEmpty()) byAsset.computeIfAbsent(as.toLowerCase(Locale.ROOT), k -> new ArrayList<>(1)).add(rl);
+                    if (!bx.isEmpty()) byBox.computeIfAbsent(bx.toLowerCase(Locale.ROOT), k -> new ArrayList<>(2)).add(rl);
+                }
+            }
+        }
+
+        Set<String> manualKeys = new HashSet<>();
+        if (protectManual) {
+            try (Cursor c = db.rawQuery("SELECT boxAsset,accuracy,COALESCE(source,'') FROM box_locations", null)) {
+                while (c.moveToNext()) {
+                    double acc = 0;
+                    try { acc = Double.parseDouble(c.getString(1)); } catch (Exception ignored) {}
+                    if (isManualCalibrated(c.getString(2), acc)) {
+                        manualKeys.add(c.getString(0).trim().toLowerCase(Locale.ROOT));
+                    }
+                }
+            }
+        }
+
+        int matchedPts = 0, unmatchedPts = 0, protectedSkip = 0;
+        Set<String> matchedAccts = new LinkedHashSet<>();
+        Set<String> matchedBoxes = new LinkedHashSet<>();
+        JSONArray samples = new JSONArray();
+        String cleanAuthor = author == null ? "" : author.trim();
+        if (cleanAuthor.length() > 24) cleanAuthor = cleanAuthor.substring(0, 24);
+        long now = System.currentTimeMillis();
+
+        if (commit) db.beginTransaction();
+        try {
+            SQLiteStatement locSt = commit ? db.compileStatement(
+                    "INSERT OR REPLACE INTO box_locations(boxAsset,lat,lng,accuracy,label,updatedAt,author,source) VALUES(?,?,?,?,?,?,?,?)") : null;
+            for (cn.tongshi.lookup.core.export.KmlImporter.ImportedPoint pt : parsed.points) {
+                double wLat = pt.lat, wLng = pt.lng;
+                if (useGcj) {
+                    double[] wgs = CoordTransform.gcj02ToWgs84(pt.lat, pt.lng);
+                    wLat = wgs[0];
+                    wLng = wgs[1];
+                }
+                List<RecLite> hits = new ArrayList<>();
+                String hitVia = "";
+                Set<String> seenRec = new HashSet<>();
+
+                if ("account_only".equals(mode) || "account_then_asset".equals(mode)) {
+                    for (String tok : pt.accountTokens()) {
+                        List<RecLite> m = byAccount.get(tok.toLowerCase(Locale.ROOT));
+                        if (m != null) {
+                            for (RecLite r : m) {
+                                if (seenRec.add(r.account + "|" + r.asset)) hits.add(r);
+                            }
+                            if (hitVia.isEmpty()) hitVia = "户号";
+                        }
+                    }
+                }
+                if (hits.isEmpty() && ("asset_only".equals(mode) || "account_then_asset".equals(mode))) {
+                    for (String tok : pt.assetTokens()) {
+                        String lk = tok.toLowerCase(Locale.ROOT);
+                        List<RecLite> m = byAsset.get(lk);
+                        if (m != null) {
+                            for (RecLite r : m) {
+                                if (seenRec.add(r.account + "|" + r.asset)) hits.add(r);
+                            }
+                            if (hitVia.isEmpty()) hitVia = "资产号";
+                        }
+                        List<RecLite> mb = byBox.get(lk);
+                        if (mb != null) {
+                            for (RecLite r : mb) {
+                                if (seenRec.add(r.account + "|" + r.asset)) hits.add(r);
+                            }
+                            if (hitVia.isEmpty()) hitVia = "表箱号";
+                        }
+                    }
+                }
+
+                if (hits.isEmpty()) {
+                    unmatchedPts++;
+                    continue;
+                }
+                matchedPts++;
+                String lbl = pt.name == null ? "" : pt.name.trim();
+                if (lbl.length() > 80) lbl = lbl.substring(0, 80);
+
+                for (RecLite r : hits) {
+                    String accKey = acctLocKey(r.account);
+                    String boxKey = linkSameBox ? r.boxAsset : "";
+                    boolean protAcc = protectManual && !accKey.isEmpty() && manualKeys.contains(accKey.toLowerCase(Locale.ROOT));
+                    boolean protBox = protectManual && !boxKey.isEmpty() && manualKeys.contains(boxKey.toLowerCase(Locale.ROOT));
+                    if (protAcc && (boxKey.isEmpty() || protBox)) {
+                        protectedSkip++;
+                        continue;
+                    }
+                    if (!accKey.isEmpty() && !protAcc) {
+                        matchedAccts.add(r.account);
+                        if (commit) {
+                            db.delete("location_deletions", "boxAsset=? COLLATE NOCASE", new String[]{accKey});
+                            locSt.clearBindings();
+                            locSt.bindString(1, accKey);
+                            locSt.bindString(2, String.valueOf(wLat));
+                            locSt.bindString(3, String.valueOf(wLng));
+                            locSt.bindString(4, "3.0");
+                            locSt.bindString(5, lbl);
+                            locSt.bindLong(6, now);
+                            locSt.bindString(7, cleanAuthor);
+                            locSt.bindString(8, "kml");
+                            locSt.executeInsert();
+                        }
+                    }
+                    if (!boxKey.isEmpty() && !protBox) {
+                        matchedBoxes.add(boxKey);
+                        if (commit) {
+                            db.delete("location_deletions", "boxAsset=? COLLATE NOCASE", new String[]{boxKey});
+                            locSt.clearBindings();
+                            locSt.bindString(1, boxKey);
+                            locSt.bindString(2, String.valueOf(wLat));
+                            locSt.bindString(3, String.valueOf(wLng));
+                            locSt.bindString(4, "3.0");
+                            locSt.bindString(5, lbl);
+                            locSt.bindLong(6, now);
+                            locSt.bindString(7, cleanAuthor);
+                            locSt.bindString(8, "kml");
+                            locSt.executeInsert();
+                        }
+                    }
+                    if (!commit && samples.length() < 15) {
+                        samples.put(new JSONObject()
+                                .put("pointName", lbl)
+                                .put("name", r.name)
+                                .put("account", r.account)
+                                .put("asset", r.asset)
+                                .put("hitVia", hitVia));
+                    }
+                }
+            }
+            if (locSt != null) locSt.close();
+            if (commit) db.setTransactionSuccessful();
+        } finally {
+            if (commit) db.endTransaction();
+        }
+
+        return new JSONObject()
+                .put("fileName", fileName == null ? "" : fileName)
+                .put("matchMode", mode)
+                .put("sourceCoordSys", useGcj ? "GCJ-02" : "WGS-84")
+                .put("detectedCoordSys", parsed.detectedCoordSys)
+                .put("totalRawPoints", parsed.totalRawPoints)
+                .put("uniquePoints", parsed.points.size())
+                .put("duplicatesRemoved", parsed.duplicatesRemoved)
+                .put("matchedPoints", matchedPts)
+                .put("matchedUsers", matchedAccts.size())
+                .put("matchedBoxes", matchedBoxes.size())
+                .put("unmatchedPoints", unmatchedPts)
+                .put("protectedSkipped", protectedSkip)
+                .put("committed", commit)
+                .put("samples", samples);
+    }
+
+    /** Looks up a single meter asset (or account fallback) in active dataset for survey auto-match. */
+    public synchronized JSONObject findMeterForSurvey(String assetOrCode) throws JSONException {
+        requireReady();
+        String code = assetOrCode == null ? "" : assetOrCode.trim();
+        if (code.isEmpty() || activeId.isEmpty()) return null;
+        String[] headers = loadDatasetHeaders(activeId);
+        try (Cursor c = db.rawQuery(
+                "SELECT id,account,name,asset,area,boxAsset,raw FROM records WHERE dataset_id=? AND (asset=? COLLATE NOCASE OR account=? COLLATE NOCASE) LIMIT 1",
+                new String[]{activeId, code, code})) {
+            if (!c.moveToFirst()) return null;
+            String voltage = cn.tongshi.lookup.core.repo.MeterCategoryRules.extractVoltageLevel(headers, parseRawValues(c.getString(6)));
+            return new JSONObject()
+                    .put("recordId", c.getLong(0))
+                    .put("account", c.getString(1))
+                    .put("name", c.getString(2))
+                    .put("asset", c.getString(3))
+                    .put("area", c.getString(4))
+                    .put("boxAsset", cn.tongshi.lookup.core.repo.BoxAssetSanitizer.cleanBoxAsset(c.getString(5)))
+                    .put("voltage", voltage);
+        }
+    }
+
+    public synchronized String getActiveDatasetIdSafe() {
+        requireReady();
+        return activeId == null ? "" : activeId;
+    }
+
+    public synchronized void bumpActiveIndexAfterSurveyWriteBack() {
+        if (activeId == null || activeId.isEmpty()) return;
+        bumpIndexRev(activeId);
+        advancedCacheKey = "";
+        memIndex = null;
+        try {
+            warmSearchIndex();
+        } catch (Throwable ignored) {}
     }
 
     SQLiteDatabase rawDbForSyncLocked() {

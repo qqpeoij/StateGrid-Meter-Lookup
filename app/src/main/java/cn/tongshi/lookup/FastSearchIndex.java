@@ -45,6 +45,8 @@ final class FastSearchIndex {
     private final String[] noteRemark;
     private final String[] notePhone;
     private final String[] noteStatus;
+    private final String[] extraSearch;
+    private final String[] autoTags;
     private final Set<String> boxAssetsLower;
 
     private FastSearchIndex(
@@ -53,6 +55,7 @@ final class FastSearchIndex {
             String[] boxAsset, String[] boxRow, String[] boxColumn,
             String[] standardArea, String[] address, String[] namePinyin, String[] areaPinyin,
             String[] noteRemark, String[] notePhone, String[] noteStatus,
+            String[] extraSearch, String[] autoTags,
             Set<String> boxAssetsLower
     ) {
         this.datasetId = datasetId;
@@ -73,11 +76,78 @@ final class FastSearchIndex {
         this.noteRemark = noteRemark;
         this.notePhone = notePhone;
         this.noteStatus = noteStatus;
+        this.extraSearch = extraSearch;
+        this.autoTags = autoTags;
         this.boxAssetsLower = boxAssetsLower;
+    }
+
+    /** Fast single-pass parser for JSON string arrays written by JSONArray(List<String>). */
+    static String[] parseRawFast(String rawJson) {
+        if (rawJson == null || rawJson.isEmpty()) return new String[0];
+        if (rawJson.indexOf('\\') >= 0) {
+            try {
+                JSONArray arr = new JSONArray(rawJson);
+                String[] vals = new String[arr.length()];
+                for (int i = 0; i < arr.length(); i++) vals[i] = nonNull(arr.optString(i, ""));
+                return vals;
+            } catch (Exception ignored) {
+                return new String[0];
+            }
+        }
+        int len = rawJson.length();
+        int i = 0;
+        while (i < len && rawJson.charAt(i) <= ' ') i++;
+        if (i >= len || rawJson.charAt(i) != '[') return new String[0];
+        i++;
+        List<String> out = new ArrayList<>(24);
+        while (i < len) {
+            while (i < len && rawJson.charAt(i) <= ' ') i++;
+            if (i >= len || rawJson.charAt(i) == ']') break;
+            if (rawJson.charAt(i) == '"') {
+                i++;
+                int start = i;
+                while (i < len && rawJson.charAt(i) != '"') i++;
+                out.add(rawJson.substring(start, i));
+                if (i < len) i++;
+            } else {
+                int start = i;
+                while (i < len && rawJson.charAt(i) != ',' && rawJson.charAt(i) != ']') i++;
+                String tok = rawJson.substring(start, i).trim();
+                out.add("null".equals(tok) ? "" : tok);
+            }
+            while (i < len && rawJson.charAt(i) <= ' ') i++;
+            if (i < len && rawJson.charAt(i) == ',') i++;
+        }
+        return out.toArray(new String[0]);
+    }
+
+    private static String buildExtraSearch(String[] vals, String acc, String nm, String ass,
+                                           String bx, String ar, String stdAr, String addr, String ph) {
+        if (vals == null || vals.length == 0) return "";
+        StringBuilder sb = null;
+        for (int i = 0; i < vals.length; i++) {
+            String raw = vals[i];
+            if (raw == null || raw.isEmpty()) continue;
+            String v = raw.trim();
+            if (v.isEmpty() || cn.tongshi.lookup.core.repo.BoxAssetSanitizer.isCellPlaceholder(v)) continue;
+            if (v.equals(acc) || v.equals(nm) || v.equals(ass) || v.equals(bx)
+                    || v.equals(ar) || v.equals(stdAr) || v.equals(addr) || v.equals(ph)) continue;
+            if (sb == null) sb = new StringBuilder(64);
+            else sb.append('\u0001');
+            sb.append(v);
+        }
+        return sb == null ? "" : sb.toString();
     }
 
     static FastSearchIndex build(SQLiteDatabase db, String datasetId, int expectedRows) {
         int cap = Math.max(16, expectedRows);
+        String[] headers = new String[0];
+        try (Cursor hc = db.rawQuery("SELECT headers FROM datasets WHERE id=?", new String[]{datasetId})) {
+            if (hc.moveToFirst()) {
+                headers = parseRawFast(hc.getString(0));
+            }
+        } catch (Exception ignored) {}
+
         long[] ids = new long[cap];
         String[] accounts = new String[cap];
         String[] names = new String[cap];
@@ -94,12 +164,14 @@ final class FastSearchIndex {
         String[] remarks = new String[cap];
         String[] nPhones = new String[cap];
         String[] statuses = new String[cap];
+        String[] extras = new String[cap];
+        String[] aTags = new String[cap];
         Set<String> boxSet = ConcurrentHashMap.newKeySet();
 
         int n = 0;
         String sql = "SELECT r.id,r.account,r.name,r.asset,r.area,r.phone,r.boxAsset,r.boxRow,r.boxColumn,"
                 + "r.standardArea,r.address,r.namePinyin,r.areaPinyin,"
-                + "COALESCE(n.remark,''),COALESCE(n.phone,''),COALESCE(n.status,'') "
+                + "COALESCE(n.remark,''),COALESCE(n.phone,''),COALESCE(n.status,''),r.raw "
                 + "FROM records r LEFT JOIN notes n ON n.dataset_id=r.dataset_id AND n.record_id=r.id "
                 + "WHERE r.dataset_id=? ORDER BY r.id";
         try (Cursor c = db.rawQuery(sql, new String[]{datasetId})) {
@@ -122,25 +194,30 @@ final class FastSearchIndex {
                     remarks = Arrays.copyOf(remarks, next);
                     nPhones = Arrays.copyOf(nPhones, next);
                     statuses = Arrays.copyOf(statuses, next);
+                    extras = Arrays.copyOf(extras, next);
+                    aTags = Arrays.copyOf(aTags, next);
                 }
                 ids[n] = c.getLong(0);
                 accounts[n] = nonNull(c.getString(1));
-                names[n] = nonNull(c.getString(2));
+                names[n] = cn.tongshi.lookup.core.repo.BoxAssetSanitizer.cleanCell(c.getString(2));
                 assets[n] = nonNull(c.getString(3));
-                areas[n] = nonNull(c.getString(4));
+                areas[n] = cn.tongshi.lookup.core.repo.BoxAssetSanitizer.cleanCell(c.getString(4));
                 phones[n] = nonNull(c.getString(5));
-                String bx = nonNull(c.getString(6));
+                String bx = cn.tongshi.lookup.core.repo.BoxAssetSanitizer.cleanBoxAsset(c.getString(6));
                 boxAssets[n] = bx;
                 if (!bx.isEmpty()) boxSet.add(bx.toLowerCase(Locale.ROOT));
-                boxRows[n] = nonNull(c.getString(7));
-                boxCols[n] = nonNull(c.getString(8));
-                stdAreas[n] = nonNull(c.getString(9));
-                addrs[n] = nonNull(c.getString(10));
+                boxRows[n] = cn.tongshi.lookup.core.repo.BoxAssetSanitizer.cleanCell(c.getString(7));
+                boxCols[n] = cn.tongshi.lookup.core.repo.BoxAssetSanitizer.cleanCell(c.getString(8));
+                stdAreas[n] = cn.tongshi.lookup.core.repo.BoxAssetSanitizer.cleanCell(c.getString(9));
+                addrs[n] = cn.tongshi.lookup.core.repo.BoxAssetSanitizer.cleanCell(c.getString(10));
                 namePys[n] = nonNull(c.getString(11));
                 areaPys[n] = nonNull(c.getString(12));
                 remarks[n] = nonNull(c.getString(13));
                 nPhones[n] = nonNull(c.getString(14));
                 statuses[n] = NoteBackup.normalizeStatus(c.getString(15));
+                String[] vals = parseRawFast(c.getString(16));
+                extras[n] = buildExtraSearch(vals, accounts[n], names[n], assets[n], bx, areas[n], stdAreas[n], addrs[n], phones[n]);
+                aTags[n] = cn.tongshi.lookup.core.repo.MeterCategoryRules.detectTagsCsv(headers, vals);
                 n++;
             }
         }
@@ -149,7 +226,7 @@ final class FastSearchIndex {
                 accounts, names, assets, areas, phones,
                 boxAssets, boxRows, boxCols,
                 stdAreas, addrs, namePys, areaPys,
-                remarks, nPhones, statuses, boxSet
+                remarks, nPhones, statuses, extras, aTags, boxSet
         );
     }
 
@@ -161,7 +238,7 @@ final class FastSearchIndex {
         File tmp = new File(parent, target.getName() + ".tmp");
         try (DataOutputStream out = new DataOutputStream(new BufferedOutputStream(new FileOutputStream(tmp), 65536))) {
             out.writeInt(0x54534931); // "TSI1"
-            out.writeInt(1);          // format version
+            out.writeInt(2);          // format version v2 (includes extraSearch + autoTags)
             writeStr(out, datasetId);
             out.writeInt(rev);
             out.writeInt(size);
@@ -181,6 +258,8 @@ final class FastSearchIndex {
             writeStrArray(out, noteRemark, size);
             writeStrArray(out, notePhone, size);
             writeStrArray(out, noteStatus, size);
+            writeStrArray(out, extraSearch, size);
+            writeStrArray(out, autoTags, size);
             out.flush();
         } catch (Throwable ignored) {
             //noinspection ResultOfMethodCallIgnored
@@ -201,7 +280,7 @@ final class FastSearchIndex {
         try (DataInputStream in = new DataInputStream(new BufferedInputStream(new FileInputStream(file), 65536))) {
             int magic = in.readInt();
             int ver = in.readInt();
-            if (magic != 0x54534931 || ver != 1) return null;
+            if (magic != 0x54534931 || ver != 2) return null;
             String dsId = readStr(in);
             int rev = in.readInt();
             int n = in.readInt();
@@ -225,6 +304,8 @@ final class FastSearchIndex {
             String[] remarks = readStrArray(in, n);
             String[] nPhones = readStrArray(in, n);
             String[] statuses = readStrArray(in, n);
+            String[] extras = readStrArray(in, n);
+            String[] aTags = readStrArray(in, n);
             Set<String> boxSet = ConcurrentHashMap.newKeySet();
             for (int i = 0; i < n; i++) {
                 if (!boxAssets[i].isEmpty()) boxSet.add(boxAssets[i].toLowerCase(Locale.ROOT));
@@ -234,7 +315,7 @@ final class FastSearchIndex {
                     accounts, names, assets, areas, phones,
                     boxAssets, boxRows, boxCols,
                     stdAreas, addrs, namePys, areaPys,
-                    remarks, nPhones, statuses, boxSet
+                    remarks, nPhones, statuses, extras, aTags, boxSet
             );
         } catch (Throwable ignored) {
             return null;
@@ -281,26 +362,61 @@ final class FastSearchIndex {
     void updateRecordFields(long recordId, String accVal, String nameVal, String assetVal,
                             String areaVal, String phoneVal, String boxVal, String rowVal, String colVal,
                             String stdAreaVal, String addrVal, String namePyVal, String areaPyVal) {
+        updateRecordFields(recordId, accVal, nameVal, assetVal, areaVal, phoneVal, boxVal, rowVal, colVal,
+                stdAreaVal, addrVal, namePyVal, areaPyVal, null, null);
+    }
+
+    void updateRecordFields(long recordId, String accVal, String nameVal, String assetVal,
+                            String areaVal, String phoneVal, String boxVal, String rowVal, String colVal,
+                            String stdAreaVal, String addrVal, String namePyVal, String areaPyVal,
+                            String[] headers, String rawJson) {
         int pos = Arrays.binarySearch(id, 0, size, recordId);
         if (pos >= 0) {
             account[pos] = nonNull(accVal);
-            name[pos] = nonNull(nameVal);
+            name[pos] = cn.tongshi.lookup.core.repo.BoxAssetSanitizer.cleanCell(nameVal);
             asset[pos] = nonNull(assetVal);
-            area[pos] = nonNull(areaVal);
+            area[pos] = cn.tongshi.lookup.core.repo.BoxAssetSanitizer.cleanCell(areaVal);
             phone[pos] = nonNull(phoneVal);
-            String bx = nonNull(boxVal);
+            String bx = cn.tongshi.lookup.core.repo.BoxAssetSanitizer.cleanBoxAsset(boxVal);
             boxAsset[pos] = bx;
             if (!bx.isEmpty()) boxAssetsLower.add(bx.toLowerCase(Locale.ROOT));
-            boxRow[pos] = nonNull(rowVal);
-            boxColumn[pos] = nonNull(colVal);
-            standardArea[pos] = nonNull(stdAreaVal);
-            address[pos] = nonNull(addrVal);
+            boxRow[pos] = cn.tongshi.lookup.core.repo.BoxAssetSanitizer.cleanCell(rowVal);
+            boxColumn[pos] = cn.tongshi.lookup.core.repo.BoxAssetSanitizer.cleanCell(colVal);
+            standardArea[pos] = cn.tongshi.lookup.core.repo.BoxAssetSanitizer.cleanCell(stdAreaVal);
+            address[pos] = cn.tongshi.lookup.core.repo.BoxAssetSanitizer.cleanCell(addrVal);
             namePinyin[pos] = nonNull(namePyVal);
             areaPinyin[pos] = nonNull(areaPyVal);
+            if (rawJson != null) {
+                String[] vals = parseRawFast(rawJson);
+                extraSearch[pos] = buildExtraSearch(vals, account[pos], name[pos], asset[pos], bx,
+                        area[pos], standardArea[pos], address[pos], phone[pos]);
+                if (headers != null) {
+                    autoTags[pos] = cn.tongshi.lookup.core.repo.MeterCategoryRules.detectTagsCsv(headers, vals);
+                }
+            }
         }
     }
 
+    /** Returns record IDs matching a strict auto-tag or manual tag key without querying SQLite autoTags. */
+    List<Long> matchTagIds(String tagKey, Set<Long> manualIds) {
+        List<Long> out = new ArrayList<>();
+        String tk = cn.tongshi.lookup.core.repo.MeterCategoryRules.normalizeTagKey(tagKey);
+        if (tk.isEmpty()) return out;
+        for (int i = 0; i < size; i++) {
+            long rid = id[i];
+            if ((manualIds != null && manualIds.contains(rid))
+                    || (!autoTags[i].isEmpty() && cn.tongshi.lookup.core.repo.MeterCategoryRules.hasTag(autoTags[i], tk))) {
+                out.add(rid);
+            }
+        }
+        return out;
+    }
+
     JSONObject search(String rawQuery, String mode, int limit, int offset) throws JSONException {
+        return search(rawQuery, mode, limit, offset, false);
+    }
+
+    JSONObject search(String rawQuery, String mode, int limit, int offset, boolean allFields) throws JSONException {
         String q = CsvParser.normalizeWidthAndSpaces(rawQuery).trim();
         if ("tail".equals(mode)) return tailSearch(q, limit, offset);
         if ("boxExact".equals(mode)) return exactBoxSearch(q, limit, offset);
@@ -340,7 +456,7 @@ final class FastSearchIndex {
         int partialCount = 0;
 
         for (int i = 0; i < size; i++) {
-            if (!matchesAllTokens(i, modeCode, needles, asciiLetters)) continue;
+            if (!matchesAllTokens(i, modeCode, needles, asciiLetters, allFields)) continue;
             if (isExactMatch(i, modeCode, qLow)) {
                 if (exactCount == exactIdx.length) exactIdx = Arrays.copyOf(exactIdx, exactIdx.length << 1);
                 exactIdx[exactCount++] = i;
@@ -430,7 +546,7 @@ final class FastSearchIndex {
         }
     }
 
-    private boolean matchesAllTokens(int i, int modeCode, String[] needles, boolean[] ascii) {
+    private boolean matchesAllTokens(int i, int modeCode, String[] needles, boolean[] ascii, boolean allFields) {
         for (int t = 0; t < needles.length; t++) {
             String nd = needles[t];
             boolean hit;
@@ -445,7 +561,8 @@ final class FastSearchIndex {
                             || containsIgnoreCase(address[i], nd)
                             || (!noteRemark[i].isEmpty() && containsIgnoreCase(noteRemark[i], nd))
                             || (!notePhone[i].isEmpty() && containsIgnoreCase(notePhone[i], nd))
-                            || (ascii[t] && (containsIgnoreCase(namePinyin[i], nd) || containsIgnoreCase(areaPinyin[i], nd)));
+                            || (ascii[t] && (containsIgnoreCase(namePinyin[i], nd) || containsIgnoreCase(areaPinyin[i], nd)))
+                            || (allFields && !extraSearch[i].isEmpty() && containsIgnoreCase(extraSearch[i], nd));
                     break;
                 case 1:
                     hit = containsIgnoreCase(name[i], nd)

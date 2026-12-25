@@ -82,7 +82,7 @@ public final class NoteBackup {
         if (includeLocations) {
             JSONArray locs = new JSONArray();
             try (Cursor c = db.rawQuery(
-                    "SELECT boxAsset,lat,lng,accuracy,label,updatedAt,COALESCE(author,'') FROM box_locations ORDER BY updatedAt DESC",
+                    "SELECT boxAsset,lat,lng,accuracy,label,updatedAt,COALESCE(author,''),COALESCE(source,'') FROM box_locations ORDER BY updatedAt DESC",
                     null)) {
                 while (c.moveToNext()) {
                     locs.put(new JSONObject()
@@ -92,7 +92,8 @@ public final class NoteBackup {
                             .put("accuracy", Double.parseDouble(c.getString(3)))
                             .put("label", c.getString(4))
                             .put("updatedAt", c.getLong(5))
-                            .put("author", c.getString(6)));
+                            .put("author", c.getString(6))
+                            .put("source", c.getString(7)));
                 }
             } catch (RuntimeException ignored) {}
             if (locs.length() > 0) root.put("boxLocations", locs);
@@ -213,7 +214,7 @@ public final class NoteBackup {
             JSONArray locs = root.optJSONArray("boxLocations");
             if (locs != null && locs.length() > 0) {
                 try (SQLiteStatement locSt = db.compileStatement(
-                        "INSERT OR REPLACE INTO box_locations(boxAsset,lat,lng,accuracy,label,author,updatedAt) VALUES(?,?,?,?,?,?,?)")) {
+                        "INSERT OR REPLACE INTO box_locations(boxAsset,lat,lng,accuracy,label,author,updatedAt,source) VALUES(?,?,?,?,?,?,?,?)")) {
                     for (int i = 0; i < locs.length(); i++) {
                         JSONObject lo = locs.optJSONObject(i);
                         if (lo == null) continue;
@@ -230,6 +231,7 @@ public final class NoteBackup {
                         locSt.bindString(5, trimMax(lo.optString("label", ""), 120));
                         locSt.bindString(6, trimMax(lo.optString("author", ""), 24));
                         locSt.bindLong(7, lo.optLong("updatedAt", now));
+                        locSt.bindString(8, trimMax(lo.optString("source", ""), 16));
                         locSt.executeInsert();
                         locationsImported++;
                     }

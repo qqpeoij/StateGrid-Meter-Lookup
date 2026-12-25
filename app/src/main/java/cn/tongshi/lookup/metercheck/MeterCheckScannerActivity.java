@@ -723,6 +723,11 @@ public final class MeterCheckScannerActivity extends Activity implements Texture
 
     @Override protected void onResume() {
         super.onResume();
+        try {
+            if (cn.tongshi.lookup.core.location.GnssPrecisionEngine.hasFinePermission(this)) {
+                cn.tongshi.lookup.core.location.GnssPrecisionEngine.getInstance(this).startWarmup();
+            }
+        } catch (Throwable ignored) {}
         if (previewView != null && previewView.isAvailable()
                 && checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
                 && camera == null && (cam2 == null || !cam2.isOpen())) {
@@ -733,6 +738,7 @@ public final class MeterCheckScannerActivity extends Activity implements Texture
     @Override protected void onPause() {
         ui.removeCallbacks(resumeContinuousFocusRunnable);
         ui.removeCallbacks(hideJumpPillRunnable);
+        try { cn.tongshi.lookup.core.location.GnssPrecisionEngine.getInstance(this).stopWarmup(); } catch (Throwable ignored) {}
         releaseCamera();
         super.onPause();
     }
@@ -741,6 +747,7 @@ public final class MeterCheckScannerActivity extends Activity implements Texture
         destroyed.set(true);
         ui.removeCallbacks(resumeContinuousFocusRunnable);
         ui.removeCallbacks(hideJumpPillRunnable);
+        try { cn.tongshi.lookup.core.location.GnssPrecisionEngine.getInstance(this).stopWarmup(); } catch (Throwable ignored) {}
         releaseCamera();
         decoderExec.shutdownNow();
         photoExec.shutdownNow();
@@ -1147,8 +1154,7 @@ public final class MeterCheckScannerActivity extends Activity implements Texture
 
     /** Saves GPS straight into 电能表速查's shared `box_locations` table + triggers background Nutstore sync! */
     private void recordAutoGpsToLookupAsync(final String asset, final String rawBoxAsset) {
-        if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED
-                && checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+        if (!cn.tongshi.lookup.core.location.GnssPrecisionEngine.hasFinePermission(this)) {
             return;
         }
         final cn.tongshi.lookup.DataStore ds = cn.tongshi.lookup.MainActivity.getActiveDataStore();
@@ -1159,47 +1165,18 @@ public final class MeterCheckScannerActivity extends Activity implements Texture
         final String locKey = !resolvedBox.isEmpty() ? resolvedBox : ("meter:" + asset);
         if (!gpsAttemptedKeys.add(locKey)) return;
 
-        final LocationManager lm = (LocationManager) getSystemService(LOCATION_SERVICE);
-        if (lm == null) return;
-        Location best = null;
-        long now = System.currentTimeMillis();
-        for (String p : new String[]{LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER}) {
-            try {
-                Location l = lm.getLastKnownLocation(p);
-                if (l != null && (best == null || l.getTime() > best.getTime())) best = l;
-            } catch (Throwable ignored) {}
-        }
-        if (best != null && now - best.getTime() < 120_000L && best.getAccuracy() <= 60f) {
-            persistAutoGps(ds, asset, boxKey, locKey, best);
-            return;
-        }
-        String provider = lm.isProviderEnabled(LocationManager.GPS_PROVIDER) ? LocationManager.GPS_PROVIDER
-                : (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER) ? LocationManager.NETWORK_PROVIDER : null);
-        if (provider == null) return;
-        final AtomicBoolean done = new AtomicBoolean(false);
-        final LocationListener listener = new LocationListener() {
-            @Override public void onLocationChanged(Location loc) {
-                if (!done.compareAndSet(false, true)) return;
-                try { lm.removeUpdates(this); } catch (Throwable ignored) {}
-                if (loc.getAccuracy() <= 60f) persistAutoGps(ds, asset, boxKey, locKey, loc);
-            }
-            @Override public void onStatusChanged(String p, int s, Bundle b) {}
-            @Override public void onProviderEnabled(String p) {}
-            @Override public void onProviderDisabled(String p) {}
-        };
-        try {
-            lm.requestSingleUpdate(provider, listener, Looper.getMainLooper());
-            ui.postDelayed(() -> {
-                if (done.compareAndSet(false, true)) {
-                    try { lm.removeUpdates(listener); } catch (Throwable ignored) {}
-                }
-            }, 6000);
-        } catch (Throwable ignored) {}
+        cn.tongshi.lookup.core.location.GnssPrecisionEngine.getInstance(this)
+                .getWarmOrSingleGpsFix(5000L, 35f, new cn.tongshi.lookup.core.location.GnssPrecisionEngine.FixCallback() {
+                    @Override public void onFix(cn.tongshi.lookup.core.location.GnssPrecisionEngine.ConvergedFix fix) {
+                        persistAutoGps(ds, asset, boxKey, locKey, fix.lat, fix.lng, fix.accuracy);
+                    }
+                    @Override public void onFail(String reason) {}
+                });
     }
 
     private void persistAutoGps(final cn.tongshi.lookup.DataStore ds, final String asset,
-                                final String boxKey, final String locKey, final Location loc) {
-        final double lat = loc.getLatitude(), lng = loc.getLongitude(), acc = loc.getAccuracy();
+                                final String boxKey, final String locKey,
+                                final double lat, final double lng, final double acc) {
         final String amapKey = cn.tongshi.lookup.AppSettings.amapWebKey(this);
         final String author = cn.tongshi.lookup.AppSettings.webDavAuthor(this);
         photoExec.execute(() -> {

@@ -347,7 +347,7 @@ public final class WebDavSync {
             throws IOException, JSONException {
         JSONArray locs = new JSONArray();
         try (Cursor c = db.rawQuery(
-                "SELECT boxAsset,lat,lng,accuracy,label,updatedAt,COALESCE(author,'') FROM box_locations ORDER BY updatedAt DESC", null)) {
+                "SELECT boxAsset,lat,lng,accuracy,label,updatedAt,COALESCE(author,''),COALESCE(source,'') FROM box_locations ORDER BY updatedAt DESC", null)) {
             while (c.moveToNext()) {
                 locs.put(new JSONObject()
                         .put("boxAsset", c.getString(0))
@@ -356,7 +356,8 @@ public final class WebDavSync {
                         .put("accuracy", Double.parseDouble(c.getString(3)))
                         .put("label", c.getString(4))
                         .put("updatedAt", c.getLong(5))
-                        .put("author", c.getString(6)));
+                        .put("author", c.getString(6))
+                        .put("source", c.getString(7)));
             }
         }
         JSONArray deletedLocs = new JSONArray();
@@ -490,8 +491,13 @@ public final class WebDavSync {
         JSONArray pendingPhotos = new JSONArray();
         boolean customTagsMerged = false;
         Map<String, Long> localLocTs = new HashMap<>();
-        try (Cursor c = db.rawQuery("SELECT boxAsset,updatedAt FROM box_locations", null)) {
-            while (c.moveToNext()) localLocTs.put(c.getString(0).trim().toLowerCase(Locale.ROOT), c.getLong(1));
+        Map<String, String> localLocSrc = new HashMap<>();
+        try (Cursor c = db.rawQuery("SELECT boxAsset,updatedAt,COALESCE(source,'') FROM box_locations", null)) {
+            while (c.moveToNext()) {
+                String k = c.getString(0).trim().toLowerCase(Locale.ROOT);
+                localLocTs.put(k, c.getLong(1));
+                localLocSrc.put(k, c.getString(2));
+            }
         }
         Map<String, Long> localDelTs = new HashMap<>();
         try (Cursor c = db.rawQuery("SELECT boxAsset,deletedAt FROM location_deletions", null)) {
@@ -530,11 +536,11 @@ public final class WebDavSync {
                 }
             }
 
-            // 2. Merge remote box/meter locations (skip if tombstoned newer than updatedAt)
+            // 2. Merge remote box/meter locations (skip if tombstoned newer than updatedAt, protect local manual 1m pins from auto overwrite)
             JSONArray locs = root.optJSONArray("boxLocations");
             if (locs != null && locs.length() > 0) {
                 try (SQLiteStatement st = db.compileStatement(
-                        "INSERT OR REPLACE INTO box_locations(boxAsset,lat,lng,accuracy,label,updatedAt,author) VALUES(?,?,?,?,?,?,?)")) {
+                        "INSERT OR REPLACE INTO box_locations(boxAsset,lat,lng,accuracy,label,updatedAt,author,source) VALUES(?,?,?,?,?,?,?,?)")) {
                     for (int i = 0; i < locs.length(); i++) {
                         JSONObject lo = locs.optJSONObject(i);
                         if (lo == null) continue;
@@ -542,11 +548,14 @@ public final class WebDavSync {
                         double lat = lo.optDouble("lat", Double.NaN);
                         double lng = lo.optDouble("lng", Double.NaN);
                         long remoteTs = lo.optLong("updatedAt", 0L);
+                        String remoteSrc = trimMax(lo.optString("source", ""), 16);
                         if (box.isEmpty() || Double.isNaN(lat) || Double.isNaN(lng)) continue;
                         if (Math.abs(lat) > 90 || Math.abs(lng) > 180) continue;
                         String key = box.toLowerCase(Locale.ROOT);
                         Long delTs = localDelTs.get(key);
                         if (delTs != null && delTs >= remoteTs) continue;
+                        String curSrc = localLocSrc.get(key);
+                        if ("manual".equalsIgnoreCase(curSrc) && "auto".equalsIgnoreCase(remoteSrc)) continue;
                         Long curTs = localLocTs.get(key);
                         if (curTs != null && curTs >= remoteTs) continue;
                         st.clearBindings();
@@ -557,8 +566,10 @@ public final class WebDavSync {
                         st.bindString(5, trimMax(lo.optString("label", ""), 120));
                         st.bindLong(6, remoteTs);
                         st.bindString(7, trimMax(lo.optString("author", ""), 24));
+                        st.bindString(8, remoteSrc);
                         st.executeInsert();
                         localLocTs.put(key, remoteTs);
+                        localLocSrc.put(key, remoteSrc);
                         locMerged++;
                     }
                 }

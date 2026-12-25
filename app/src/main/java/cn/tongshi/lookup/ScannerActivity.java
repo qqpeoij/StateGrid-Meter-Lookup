@@ -669,6 +669,11 @@ public final class ScannerActivity extends Activity implements SurfaceHolder.Cal
         super.onResume();
         resumed = true;
         if (finished) return;
+        try {
+            if (cn.tongshi.lookup.core.location.GnssPrecisionEngine.hasFinePermission(this)) {
+                cn.tongshi.lookup.core.location.GnssPrecisionEngine.getInstance(this).startWarmup();
+            }
+        } catch (Throwable ignored) {}
         if (beepEnabled && !mutedWarnShown && ScanSoundPlayer.isActiveStreamMuted(this)) {
             mutedWarnShown = true;
             Toast.makeText(this, AppSettings.isAlarmAudio(this)
@@ -698,6 +703,7 @@ public final class ScannerActivity extends Activity implements SurfaceHolder.Cal
 
     @Override protected void onPause() {
         resumed = false;
+        try { cn.tongshi.lookup.core.location.GnssPrecisionEngine.getInstance(this).stopWarmup(); } catch (Throwable ignored) {}
         closeCamera();
         // Never deliver a decoded image into another app or after the user leaves this screen.
         if (photoDecoding || ocrDecoding) {

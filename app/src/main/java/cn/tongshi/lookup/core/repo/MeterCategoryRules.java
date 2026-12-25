@@ -49,6 +49,14 @@ public final class MeterCategoryRules {
     private static final String[] PUB_KEYWORDS = {
             "公共", "路灯", "政府", "学校", "卫生室", "办公", "村委", "集体", "广场", "党群"
     };
+    private static final String[] GATEWAY_EXACT = {
+            "公用配变", "变电站", "分元件", "考核关口", "关口",
+            "台区关口", "公变关口", "专变关口", "线路关口", "配变关口", "台区考核", "线路损失电量"
+    };
+    private static final String[] GATEWAY_SUBSTR = {
+            "考核关口", "公用配变", "公变关口", "台区关口", "专变关口",
+            "变电站关口", "配变关口", "关口表", "关口计量", "线路损失电量"
+    };
 
     private MeterCategoryRules() {}
 
@@ -86,6 +94,37 @@ public final class MeterCategoryRules {
         String s = cleanHeader(h);
         return s.contains("用电类型") || s.contains("用户分类") || s.contains("行业分类")
                 || s.contains("用电类别") || s.contains("用户类型") || s.contains("行业类别");
+    }
+
+    public static boolean isGatewayHeader(String h) {
+        String s = cleanHeader(h);
+        if (s.isEmpty()) return false;
+        return s.contains("用户分类") || s.contains("用户类型")
+                || s.contains("用电类型") || s.contains("用电类别")
+                || s.contains("行业分类") || s.contains("行业类别")
+                || s.contains("电价") || s.contains("计量点分类") || s.contains("计量点类型")
+                || s.equalsIgnoreCase("custclsname");
+    }
+
+    /**
+     * Strictly identifies gateway / transformer assessment meter rows (e.g. 公用配变 / 考核关口 / 线路损失电量)
+     * by inspecting ONLY designated category headers so real customer names/addresses never false-positive.
+     */
+    public static boolean isGatewayMeter(String[] headers, String[] values) {
+        if (headers == null || values == null) return false;
+        int n = Math.min(headers.length, values.length);
+        for (int i = 0; i < n; i++) {
+            if (!isGatewayHeader(headers[i])) continue;
+            String v = values[i] == null ? "" : values[i].trim();
+            if (v.isEmpty()) continue;
+            for (String ex : GATEWAY_EXACT) {
+                if (ex.equals(v)) return true;
+            }
+            for (String sub : GATEWAY_SUBSTR) {
+                if (v.contains(sub)) return true;
+            }
+        }
+        return false;
     }
 
     private static boolean matchesHeader(String header, String[] keywords, List<String> extraAliases) {

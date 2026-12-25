@@ -403,7 +403,24 @@
         <div class="setting-row"><span><strong>重新查看新手引导</strong><small>3 屏快速了解模板导入、扫码导航与隐私安全</small></span><button id="open-onboarding" type="button" class="setting-action-btn">查看引导</button></div>
       </section>
       <div class="privacy"><svg aria-hidden="true"><use href="#i-shield"/></svg><div><strong>台账留在手机里</strong><br>台账、查询、扫码、拍照与坐标全程保存在本机，绝不上传任何用户个人信息；联网权限仅用于检查新版本与接收远程公告（可在上方关闭）。</div></div>
-      <button id="open-licenses" class="license-button">开源许可</button><div class="app-version">电能表速查 · 4.2.2</div>
+      <button id="open-licenses" class="license-button">开源许可</button><div class="app-version">电能表速查 · 4.5.0</div>
+    </div>
+  </main>
+  <main id="view-survey" class="view hidden" aria-label="新台区表箱建档">
+    <div class="page-heading survey-heading">
+      <div style="display:flex;align-items:center;gap:8px;min-width:0;flex:1">
+        <button id="survey-back-btn" type="button" class="icon-button" aria-label="返回"><svg aria-hidden="true"><use href="#i-back"/></svg></button>
+        <div style="min-width:0">
+          <h2 id="survey-title" style="margin:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">新台区表箱建档</h2>
+          <p id="survey-subtitle" style="margin:0">无库先盲扫资产号 · 后期一键匹配</p>
+        </div>
+      </div>
+      <button id="survey-head-action" type="button" class="setting-action-btn">+ 新建</button>
+    </div>
+    <div class="page-scroll" id="survey-scroll">
+      <div id="survey-screen-projects"></div>
+      <div id="survey-screen-project" class="hidden"></div>
+      <div id="survey-screen-box" class="hidden"></div>
     </div>
   </main>
   <nav class="bottom-nav" aria-label="主导航"><button class="nav-button active" data-tab="query" aria-current="page"><svg aria-hidden="true"><use href="#i-search"/></svg><span>查询</span></button><button class="nav-button" data-tab="history"><svg aria-hidden="true"><use href="#i-clock"/></svg><span>最近</span></button><button class="nav-button" data-tab="data"><svg aria-hidden="true"><use href="#i-db"/></svg><span>数据</span></button><button class="nav-button" data-tab="sponsor"><svg aria-hidden="true"><use href="#i-grid"/></svg><span>小工具</span></button><button class="nav-button" data-tab="settings"><svg aria-hidden="true"><use href="#i-settings"/></svg><span>设置</span></button></nav>
@@ -664,52 +681,155 @@
     </form>
   </div>
   <div id="ovital-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="ovital-title">
-    <div class="modal diff-modal-card" style="text-align:left">
-      <h3 id="ovital-title">奥维地图互联（KML / KMZ）</h3>
-      <p id="ovital-install-hint" style="font-size:12px">正在统计当前数据库已定位点位…</p>
-      <div class="ts-ovital-stats">
-        <div class="ts-ovital-stat"><strong id="ov-stat-boxes">—</strong><small>可推送表箱</small></div>
-        <div class="ts-ovital-stat"><strong id="ov-stat-meters">—</strong><small>已定位户数</small></div>
-        <div class="ts-ovital-stat"><strong id="ov-stat-unloc">—</strong><small>暂未定位</small></div>
+    <div class="modal diff-modal-card" style="text-align:left;max-height:88vh;overflow-y:auto">
+      <h3 id="ovital-title">奥维 / 卫星地图互联（KML）</h3>
+      <div class="ov-tabs" role="tablist">
+        <button type="button" id="ov-tab-export" class="ov-tab active" role="tab" aria-selected="true">📤 导出到地图</button>
+        <button type="button" id="ov-tab-import" class="ov-tab" role="tab" aria-selected="false">📥 导入定位 KML</button>
       </div>
-      <div class="ts-ovital-opt">
-        <span>导出台区</span>
-        <select id="ov-area-select"><option value="">全部台区</option></select>
+      <div id="ov-pane-export">
+        <p id="ovital-install-hint" style="font-size:12px">正在统计当前数据库已定位点位…</p>
+        <div class="ts-ovital-stats">
+          <div class="ts-ovital-stat"><strong id="ov-stat-boxes">—</strong><small>可推送表箱</small></div>
+          <div class="ts-ovital-stat"><strong id="ov-stat-meters">—</strong><small>已定位户数</small></div>
+          <div class="ts-ovital-stat"><strong id="ov-stat-unloc">—</strong><small>暂未定位</small></div>
+        </div>
+        <div class="ts-ovital-opt">
+          <span>导出台区</span>
+          <select id="ov-area-select"><option value="">全部台区</option></select>
+        </div>
+        <div class="ts-ovital-opt" style="padding-bottom:2px"><span>包含分类（勾选后导出）</span></div>
+        <div class="ts-ovital-cats" id="ov-cats-group">
+          <label><input type="checkbox" value="pv" checked>☀ 光伏 (<span id="ov-c-pv">0</span>)</label>
+          <label><input type="checkbox" value="ev" checked>🔌 充电桩 (<span id="ov-c-ev">0</span>)</label>
+          <label><input type="checkbox" value="issue" checked>⚠ 异常 (<span id="ov-c-issue">0</span>)</label>
+          <label><input type="checkbox" value="replace" checked>🔄 待换 (<span id="ov-c-replace">0</span>)</label>
+          <label><input type="checkbox" value="normal" checked>🟢 普通 (<span id="ov-c-normal">0</span>)</label>
+        </div>
+        <div class="ts-ovital-opt">
+          <span>坐标系</span>
+          <select id="ov-coord-select">
+            <option value="wgs84">WGS-84（奥维天地图影像推荐）</option>
+            <option value="gcj02">GCJ-02（高德/腾讯底图）</option>
+          </select>
+        </div>
+        <div class="ts-ovital-opt">
+          <span>点位与目录</span>
+          <select id="ov-mode-select">
+            <option value="box_cat">按表箱聚合 · 按分类分文件夹</option>
+            <option value="box_area">按表箱聚合 · 按台区分文件夹</option>
+            <option value="meter_cat">按单户展开 · 按分类分文件夹</option>
+            <option value="meter_area">按单户展开 · 按台区分文件夹</option>
+          </select>
+        </div>
+        <label class="ts-ovital-opt" style="justify-content:flex-start;cursor:pointer">
+          <input type="checkbox" id="ov-mask-phone" checked>
+          <span>隐藏手机号（隐私脱敏）</span>
+        </label>
+        <div class="ts-ovital-note">💡 导出 KML 自动写入标准化 <strong>户号 + 资产号</strong> 字段，重导回本软件 100% 精准对齐。超过 500 个点自动压缩为 .kmz。</div>
+        <div class="modal-actions" style="flex-wrap:wrap;gap:7px">
+          <button id="ov-btn-push" type="button" class="confirm" style="flex:1 1 100%">一键推送至奥维互动地图</button>
+          <button id="ov-btn-share" type="button">发微信/分享</button>
+          <button id="ov-btn-save" type="button">存本地</button>
+          <button id="ov-btn-close" type="button">关闭</button>
+        </div>
       </div>
-      <div class="ts-ovital-opt" style="padding-bottom:2px"><span>包含分类（勾选后导出）</span></div>
-      <div class="ts-ovital-cats" id="ov-cats-group">
-        <label><input type="checkbox" value="pv" checked>☀ 光伏 (<span id="ov-c-pv">0</span>)</label>
-        <label><input type="checkbox" value="ev" checked>🔌 充电桩 (<span id="ov-c-ev">0</span>)</label>
-        <label><input type="checkbox" value="issue" checked>⚠ 异常 (<span id="ov-c-issue">0</span>)</label>
-        <label><input type="checkbox" value="replace" checked>🔄 待换 (<span id="ov-c-replace">0</span>)</label>
-        <label><input type="checkbox" value="normal" checked>🟢 普通 (<span id="ov-c-normal">0</span>)</label>
+      <div id="ov-pane-import" class="hidden">
+        <div class="ov-imp-file-row">
+          <button id="ov-imp-pick-btn" type="button" class="setting-action-btn" style="width:100%;justify-content:center">📂 选择 KML / KMZ 文件（支持微信直开）</button>
+          <div id="ov-imp-file-pill" class="ov-imp-file-pill hidden"></div>
+        </div>
+        <div class="ts-ovital-opt" style="flex-direction:column;align-items:flex-start;gap:4px">
+          <span style="font-weight:700">匹配主键规则（用户自选）</span>
+          <label class="ov-radio"><input type="radio" name="ov-imp-match" value="account_then_asset" checked> 优先按户号匹配，其次按电表资产号（推荐 · 换表不丢）</label>
+          <label class="ov-radio"><input type="radio" name="ov-imp-match" value="account_only"> 仅按户号精确匹配（终身唯一值）</label>
+          <label class="ov-radio"><input type="radio" name="ov-imp-match" value="asset_only"> 仅按电表资产号 / 表箱资产号匹配</label>
+        </div>
+        <div class="ts-ovital-opt">
+          <span>源坐标系</span>
+          <select id="ov-imp-coord">
+            <option value="auto">自动识别（默认 WGS-84 奥维/天地图）</option>
+            <option value="wgs84">WGS-84（天地图/卫星图直存）</option>
+            <option value="gcj02">GCJ-02（高德/腾讯底图自动纠偏）</option>
+          </select>
+        </div>
+        <label class="ts-ovital-opt" style="justify-content:flex-start;cursor:pointer">
+          <input type="checkbox" id="ov-imp-link-box" checked>
+          <span>同箱联动（命中单户时同步点亮同表箱电表）</span>
+        </label>
+        <label class="ts-ovital-opt" style="justify-content:flex-start;cursor:pointer">
+          <input type="checkbox" id="ov-imp-protect-manual" checked>
+          <span>保护已手工 🎯 微调校准过的坐标不被覆盖</span>
+        </label>
+        <div id="ov-imp-preview" class="ov-imp-preview hidden"></div>
+        <div class="modal-actions" style="flex-wrap:wrap;gap:7px">
+          <button id="ov-imp-preview-btn" type="button">🔍 预览匹配结果</button>
+          <button id="ov-imp-commit-btn" type="button" class="confirm" disabled>✓ 确认导入定位</button>
+          <button id="ov-imp-close-btn" type="button">关闭</button>
+        </div>
       </div>
-      <div class="ts-ovital-opt">
-        <span>坐标系</span>
-        <select id="ov-coord-select">
-          <option value="wgs84">WGS-84（奥维天地图影像推荐）</option>
-          <option value="gcj02">GCJ-02（高德/腾讯底图）</option>
-        </select>
+    </div>
+  </div>
+  <div id="gnss-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="gnss-title">
+    <div class="modal" style="text-align:center">
+      <h3 id="gnss-title">🛰 卫星多帧精定中…</h3>
+      <div id="gnss-acc-big" class="gnss-acc-big">搜星中…</div>
+      <p id="gnss-meta-line" style="font-size:12px;margin:4px 0 10px">正在等待纯卫星（GPS/北斗）信号，已屏蔽基站粗定位</p>
+      <div class="gnss-bar-wrap"><div id="gnss-bar-fill" class="gnss-bar-fill" style="width:8%"></div></div>
+      <div class="modal-actions" style="flex-wrap:wrap;gap:8px;margin-top:14px">
+        <button id="gnss-lock-btn" type="button" class="confirm" disabled>就用当前点</button>
+        <button id="gnss-pin-btn" type="button">🎯 卫星图选点</button>
+        <button id="gnss-cancel-btn" type="button">取消</button>
       </div>
-      <div class="ts-ovital-opt">
-        <span>点位与目录</span>
-        <select id="ov-mode-select">
-          <option value="box_cat">按表箱聚合 · 按分类分文件夹</option>
-          <option value="box_area">按表箱聚合 · 按台区分文件夹</option>
-          <option value="meter_cat">按单户展开 · 按分类分文件夹</option>
-          <option value="meter_area">按单户展开 · 按台区分文件夹</option>
-        </select>
+    </div>
+  </div>
+  <div id="pin-tuner-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="卫星图微调落点">
+    <div class="pin-tuner-shell">
+      <div class="pin-tuner-top">
+        <strong>🎯 拖动地图微调落点（1~2米）</strong>
+        <button id="pin-close-btn" type="button" class="pin-icon-btn">×</button>
       </div>
-      <label class="ts-ovital-opt" style="justify-content:flex-start;cursor:pointer">
-        <input type="checkbox" id="ov-mask-phone" checked>
-        <span>隐藏手机号（隐私脱敏）</span>
-      </label>
-      <div class="ts-ovital-note">💡 免费版奥维强烈建议选择 <strong>天地图影像</strong>（开启「显示路网或叠加层」），与 WGS-84 坐标几乎零偏移；超过 500 个点自动压缩为 .kmz。</div>
-      <div class="modal-actions" style="flex-wrap:wrap;gap:7px">
-        <button id="ov-btn-push" type="button" class="confirm" style="flex:1 1 100%">一键推送至奥维互动地图</button>
-        <button id="ov-btn-share" type="button">发微信/分享</button>
-        <button id="ov-btn-save" type="button">存本地</button>
-        <button id="ov-btn-close" type="button">关闭</button>
+      <div class="pin-layer-tabs">
+        <button type="button" class="pin-layer-btn active" data-pin-layer="qq_sat">腾讯高清</button>
+        <button type="button" class="pin-layer-btn" data-pin-layer="amap_sat">高德卫星</button>
+        <button type="button" class="pin-layer-btn" data-pin-layer="amap_vec">街道图</button>
+        <button type="button" class="pin-layer-btn" data-pin-layer="esri_sat">Esri原图</button>
+      </div>
+      <div id="pin-map-viewport" class="pin-map-viewport">
+        <div id="pin-tile-layer" class="pin-tile-layer"></div>
+        <div class="pin-crosshair" aria-hidden="true"><span></span></div>
+        <div id="pin-scale-bar" class="pin-scale-bar">10米</div>
+        <div class="pin-zoom-col">
+          <button id="pin-zoom-in" type="button" aria-label="放大">+</button>
+          <span id="pin-zoom-txt">18</span>
+          <button id="pin-zoom-out" type="button" aria-label="缩小">−</button>
+        </div>
+      </div>
+      <div class="pin-readout">
+        <div id="pin-coord-txt">35.000000, 118.000000 (WGS-84)</div>
+        <div id="pin-offset-txt" style="font-size:11px;opacity:.8">将十字准星对准表箱所在的精确墙角 / 电杆</div>
+      </div>
+      <div class="pin-actions">
+        <button id="pin-reloc-btn" type="button">📍 重新卫星定位</button>
+        <button id="pin-save-btn" type="button" class="confirm">✓ 锁定此落点 (±1m)</button>
+      </div>
+    </div>
+  </div>
+  <div id="survey-slot-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="sv-slot-title">
+    <div class="modal" style="text-align:left">
+      <h3 id="sv-slot-title">表位编辑</h3>
+      <label class="modal-label">电表资产号（可留空仅标备注）</label>
+      <input id="sv-slot-asset" class="modal-input" type="text" placeholder="扫入或输入22位资产号">
+      <label class="modal-label">户名 / 门牌备注（如：302室 / 东户）</label>
+      <input id="sv-slot-name" class="modal-input" type="text" placeholder="选填，后期导库可自动匹配">
+      <label class="modal-label">附加说明</label>
+      <input id="sv-slot-note" class="modal-input" type="text" placeholder="如：待换表 / 锁坏">
+      <div class="modal-actions" style="flex-wrap:wrap;gap:6px;margin-top:12px">
+        <button id="sv-slot-scan-btn" type="button">📷 扫码填入</button>
+        <button id="sv-slot-disable-btn" type="button">🚫 标故障位</button>
+        <button id="sv-slot-clear-btn" type="button" class="danger-outline">清空表位</button>
+        <button id="sv-slot-save-btn" type="button" class="confirm">保存</button>
+        <button id="sv-slot-cancel-btn" type="button">取消</button>
       </div>
     </div>
   </div>
