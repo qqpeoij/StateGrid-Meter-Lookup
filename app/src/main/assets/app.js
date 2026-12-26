@@ -1132,7 +1132,37 @@
   function drainPendingBarcode(){if(!ready||busy()||appOpenedPending||!pendingBarcode)return;const barcode=pendingBarcode;pendingBarcode='';boxHighlightId=null;closeDetail();resetAdvancedState();state.query=barcode;state.mode='scan';state.scroll=0;restoreScroll=null;$('search-input').value=state.query;updateFilters();switchTab('query');remember(state.query,'scan',0);search(false)}
   function drainPendingBatch(){if(!ready||busy()||appOpenedPending||!Array.isArray(pendingBatch)||!pendingBatch.length)return;const codes=pendingBatch;pendingBatch=null;lastBatchCodes=codes.slice();boxHighlightId=null;closeDetail();resetAdvancedState();clearResultContext();state.query='';state.mode='all';state.scroll=0;restoreScroll=null;$('search-input').value='';updateFilters();switchTab('query');if(!state.databaseId)return;loading=true;$('results').innerHTML='<div class="loading"><span class="spinner"></span>正在核对批量扫码条码</div>';$('results-count').textContent='';latestSearch=send('searchBatchScan',[JSON.stringify(codes),state.databaseId],{batch:true})}
   function flushAppOpened(){if(appOpenedPending&&ready&&!busy())showFreshHome()}
-  function finishInitialization(){if(ready||!stateLoaded||!statsLoaded||!validStats(stats))return;if(initialState.theme==='dark'||initialState.theme==='light')state.theme=initialState.theme;if(typeof initialState.highContrast==='boolean')state.highContrast=initialState.highContrast;if(initialState.boxFlipRowsUserSet===true&&typeof initialState.boxFlipRows==='boolean'){state.boxFlipRows=initialState.boxFlipRows;state.boxFlipRowsUserSet=true;}else{state.boxFlipRows=true;state.boxFlipRowsUserSet=false;}if(initialState.onboardingV31Done)state.onboardingV31Done=true;if(initialState.fontScale)state.fontScale=normalizeFontScale(initialState.fontScale);if(initialState.fontScaleUserSet===true||state.fontScale!=='normal')state.fontScaleUserSet=true;if(typeof initialState.autoCollapse==='boolean')state.autoCollapse=initialState.autoCollapse;if(typeof initialState.defaultAllFields==='boolean')state.defaultAllFields=initialState.defaultAllFields;if(typeof initialState.dialNudge==='boolean')state.dialNudge=initialState.dialNudge;if(initialState.recentQueriesByDb&&typeof initialState.recentQueriesByDb==='object')state.recentQueriesByDb=initialState.recentQueriesByDb;if(initialState.customFieldTags&&typeof initialState.customFieldTags==='object')state.customFieldTags=normalizeCustomTags(initialState.customFieldTags);if(Array.isArray(initialState.detailOuterTools))state.detailOuterTools=initialState.detailOuterTools.slice();if(Array.isArray(initialState.customTaskTags))state.customTaskTags=normalizeTagArray(initialState.customTaskTags,DEFAULT_TASK_TAGS);if(Array.isArray(initialState.surveySpecs)&&initialState.surveySpecs.length)state.surveySpecs=initialState.surveySpecs;if(initialState.uiPrefs&&typeof initialState.uiPrefs==='object')state.uiPrefs=initialState.uiPrefs;ready=true;renderCustomTagsSettings();renderDetailAndTaskPrefs();if(window.TSBridge&&window.TSBridge.available()){const cols=(getUiPrefs().homeDbCols||[]).join(',');if(cols)window.TSBridge.call('card.setCols',{colsCsv:cols}).catch(()=>{});}applyAppearance(state.theme==='dark');refreshNativeSettings();send('getPermissionsStatus',[]);send('loadCustomTagsSync',[]);send('getAppLockStatus',[]);send('getCrashStatus',[]);if(state.databaseId)latestTasks=send('listTasks',[taskFilter,state.databaseId]);if(!state.onboardingV31Done)openOnboarding();showFreshHome()}
+  function applyHydratedInitialState(src){
+    if(!src||typeof src!=='object')return;
+    if(src.theme==='dark'||src.theme==='light')state.theme=src.theme;
+    if(typeof src.highContrast==='boolean')state.highContrast=src.highContrast;
+    if(src.boxFlipRowsUserSet===true&&typeof src.boxFlipRows==='boolean'){state.boxFlipRows=src.boxFlipRows;state.boxFlipRowsUserSet=true;}else{state.boxFlipRows=true;state.boxFlipRowsUserSet=false;}
+    if(src.onboardingV31Done)state.onboardingV31Done=true;
+    if(src.fontScale)state.fontScale=normalizeFontScale(src.fontScale);
+    if(src.fontScaleUserSet===true||state.fontScale!=='normal')state.fontScaleUserSet=true;
+    if(typeof src.autoCollapse==='boolean')state.autoCollapse=src.autoCollapse;
+    if(typeof src.defaultAllFields==='boolean')state.defaultAllFields=src.defaultAllFields;
+    if(typeof src.dialNudge==='boolean')state.dialNudge=src.dialNudge;
+    if(src.recentQueriesByDb&&typeof src.recentQueriesByDb==='object')state.recentQueriesByDb=src.recentQueriesByDb;
+    if(src.customFieldTags&&typeof src.customFieldTags==='object')state.customFieldTags=normalizeCustomTags(src.customFieldTags);
+    if(Array.isArray(src.detailOuterTools))state.detailOuterTools=src.detailOuterTools.slice();
+    if(Array.isArray(src.customTaskTags))state.customTaskTags=normalizeTagArray(src.customTaskTags,DEFAULT_TASK_TAGS);
+    if(Array.isArray(src.surveySpecs)&&src.surveySpecs.length)state.surveySpecs=src.surveySpecs;
+    if(src.uiPrefs&&typeof src.uiPrefs==='object')state.uiPrefs=src.uiPrefs;
+  }
+  function scheduleDeferredInit(){
+    setTimeout(()=>{
+      if(!ready)return;
+      refreshNativeSettings();
+      send('getPermissionsStatus',[]);
+      send('loadCustomTagsSync',[]);
+      send('getAppLockStatus',[]);
+      send('getCrashStatus',[]);
+      if(state.databaseId)latestTasks=send('listTasks',[taskFilter,state.databaseId]);
+      refreshDatabases();
+    },1500);
+  }
+  function finishInitialization(){if(ready||!stateLoaded||!statsLoaded||!validStats(stats))return;applyHydratedInitialState(initialState);ready=true;renderCustomTagsSettings();renderDetailAndTaskPrefs();if(window.TSBridge&&window.TSBridge.available()){const cols=(getUiPrefs().homeDbCols||[]).join(',');if(cols)window.TSBridge.call('card.setCols',{colsCsv:cols}).catch(()=>{});}applyAppearance(state.theme==='dark');refreshNativeSettings();send('getPermissionsStatus',[]);send('loadCustomTagsSync',[]);send('getAppLockStatus',[]);send('getCrashStatus',[]);if(state.databaseId)latestTasks=send('listTasks',[taskFilter,state.databaseId]);if(!state.onboardingV31Done)openOnboarding();showFreshHome()}
   function updateFilters(){document.querySelectorAll('[data-mode]').forEach(el=>{let active=el.dataset.mode===state.mode||(state.mode==='boxExact'&&el.dataset.mode==='box');el.classList.toggle('active',active);el.setAttribute('aria-pressed',String(active));el.disabled=!ready||!state.databaseId});$('clear-search').classList.toggle('hidden',!state.query);$('search-input').inputMode=['account','asset','box','boxExact','scan'].includes(state.mode)?'numeric':'search';$('search-input').disabled=!ready||!state.databaseId;$('scan-button').disabled=!ready||!state.databaseId;$('batch-scan-button').disabled=!ready||!state.databaseId;$('advanced-toggle').disabled=!ready||!state.databaseId||!state.fields.length;renderQuickHistoryBar()}
   const TOOL_REGISTRY=[
     {
@@ -1751,7 +1781,7 @@
         const sw=$('empty-switch-all');if(sw)sw.onclick=()=>{state.mode='all';state.advanced.allFields=true;updateFilters();updateAdvancedUI();search(false);};
         const ca=$('empty-clear-adv');if(ca)ca.onclick=()=>clearAdvanced();
         const cs=$('empty-copy-scan');if(cs)cs.onclick=()=>copy(state.query.trim(),'条码已复制');
-        if((allDatabases||[]).length>1)latestOtherDb=send('searchOtherDatabases',[state.query.trim(),state.mode,state.databaseId]);
+        if((allDatabases||[]).length>1&&state.query.trim().length>=2){const oq=state.query.trim(),om=state.mode,odb=state.databaseId;setTimeout(()=>{if(state.query.trim()===oq&&state.mode===om&&state.databaseId===odb&&!currentRows.length)latestOtherDb=send('searchOtherDatabases',[oq,om,odb]);},450);}
       }else{
         $('results').innerHTML='<div class="empty"><div class="empty-icon">'+icon('db')+'</div><h3>准备好你的用户数据库</h3><p>导入 CSV 或 Excel (.xlsx) 文件，<br>就能随时查询用户、电表和表箱。</p><button class="empty-action" id="empty-import">导入 CSV / Excel 文件</button></div>';
         let b=$('empty-import');if(b)b.onclick=()=>native('importCsv');
@@ -1769,8 +1799,8 @@
     document.querySelectorAll('[data-row]').forEach(el=>el.onclick=()=>openDetail(currentRows[Number(el.dataset.row)],true));document.querySelectorAll('[data-copy-account]').forEach(el=>el.onclick=e=>{e.stopPropagation();if(state.query.trim())pushRecentQuery(state.query,state.mode);copy(normalize(currentRows[Number(el.dataset.copyAccount)]).account,'户号已复制')});document.querySelectorAll('[data-dial]').forEach(el=>el.onclick=()=>{if(state.query.trim())pushRecentQuery(state.query,state.mode);dial(normalize(currentRows[Number(el.dataset.dial)]).phone)});let b=$('load-more');if(b){b.disabled=loading;b.onclick=()=>search(true)}
   }
   function currentSearchAdvancedKey(q){const conds=effectiveAdvancedConditions(false),hasAdv=conds.length>0||!!(state.advanced&&state.advanced.allFields),useAll=state.mode==='all'&&!!((state.advanced&&state.advanced.allFields)||(q&&state.defaultAllFields));return (hasAdv||useAll)?JSON.stringify({conds,useAll}):''}
-  function search(append){if(!ready||busy())return;if(!state.databaseId){clearResultContext();boxHighlightId=null;currentRows=[];total=0;more=false;loading=false;state.query='';$('search-input').value='';updateFilters();renderRows();return;}if(append&&(!more||loading))return;if(!append){setHomeChromeCollapsed(false,true);if(state.mode!=='boxExact')boxHighlightId=null;}clearTimeout(timer);clearTimeout(spinnerTimer);loading=true;const query=state.query.trim();const offset=append?currentRows.length:0;if(!append){if(restoreScroll===null)$('results-scroll').scrollTop=0;updateBackToTop();if(!ready){$('results').innerHTML='<div class="loading"><span class="spinner"></span>正在查询</div>';$('results-count').textContent='';}else{spinnerTimer=setTimeout(()=>{if(loading){clearResultContext();$('results').innerHTML='<div class="loading"><span class="spinner"></span>正在查询</div>';$('results-count').textContent='';}},220);}}else renderRows();const conds=effectiveAdvancedConditions(false),advKey=currentSearchAdvancedKey(query),useAll=state.mode==='all'&&!!((state.advanced&&state.advanced.allFields)||(query&&state.defaultAllFields));const meta={query,mode:state.mode,append:!!append,advanced:advKey};latestSearch=advKey?send('searchAdvanced',[query,state.mode,60,offset,JSON.stringify(conds),useAll,state.databaseId],meta):send('search',[query,state.mode,60,offset,state.databaseId],meta);}
-  function queueSearch(){if(state.mode==='scan')state.mode='all';if(state.mode==='boxExact')state.mode='box';boxHighlightId=null;clearTimeout(timer);clearTimeout(recentSettleTimer);restoreScroll=null;state.scroll=0;updateFilters();save();timer=setTimeout(()=>search(false),isComposing?140:45)}
+  function search(append){if(!ready||busy())return;if(!state.databaseId){clearResultContext();boxHighlightId=null;currentRows=[];total=0;more=false;loading=false;state.query='';$('search-input').value='';updateFilters();renderRows();return;}if(append&&(!more||loading))return;if(!append){setHomeChromeCollapsed(false,true);if(state.mode!=='boxExact')boxHighlightId=null;}clearTimeout(timer);clearTimeout(spinnerTimer);loading=true;const query=state.query.trim();const offset=append?currentRows.length:0;if(!append){if(restoreScroll===null)$('results-scroll').scrollTop=0;updateBackToTop();if(!ready){$('results').innerHTML='<div class="loading"><span class="spinner"></span>正在查询</div>';$('results-count').textContent='';}else{spinnerTimer=setTimeout(()=>{if(loading){clearResultContext();$('results').innerHTML='<div class="loading"><span class="spinner"></span>正在查询</div>';$('results-count').textContent='';}},380);}}else renderRows();const conds=effectiveAdvancedConditions(false),advKey=currentSearchAdvancedKey(query),useAll=state.mode==='all'&&!!((state.advanced&&state.advanced.allFields)||(query&&state.defaultAllFields));const meta={query,mode:state.mode,append:!!append,advanced:advKey};latestSearch=advKey?send('searchAdvanced',[query,state.mode,60,offset,JSON.stringify(conds),useAll,state.databaseId],meta):send('search',[query,state.mode,60,offset,state.databaseId],meta);}
+  function queueSearch(){if(state.mode==='scan')state.mode='all';if(state.mode==='boxExact')state.mode='box';boxHighlightId=null;clearTimeout(timer);clearTimeout(recentSettleTimer);restoreScroll=null;state.scroll=0;updateFilters();save();timer=setTimeout(()=>search(false),isComposing?120:16)}
   function remember(q,mode,id){if(ready&&!busy()&&state.databaseId&&q.trim()){pushRecentQuery(q,mode);native('recordHistory',[q.trim(),mode,Number(id)||0,state.databaseId])}}
   function submit(){clearTimeout(timer);if(state.query.trim())remember(state.query,state.mode,0);searchInputFocused=false;$('search-input').blur();renderQuickHistoryBar();search(false)}
   function openDetail(raw,record){if(!ready||busy()||!state.databaseId)return;const r=normalize(raw);if(r.id==null)return;dialNudgeActive=false;detailEditMode=false;syncDetailEditToggle();activeFieldEdit=null;state.detailId=r.id;save();$('search-input').blur();$('detail').classList.remove('hidden');updateBackToTop();$('detail-content').innerHTML='<div class="loading"><span class="spinner"></span>正在打开用户资料</div>';$('copy-brief').disabled=true;if($('copy-verify-summary'))$('copy-verify-summary').disabled=true;$('copy-all').disabled=true;latestDetail=send('getDetail',[Number(r.id),state.databaseId],{recordId:r.id});if(record){let mode=state.query.trim()?state.mode:r.account?'account':'name';remember(state.query.trim()||r.account||r.name,mode,r.id)}}
@@ -2204,6 +2234,43 @@
     if(event.type==='nearbyBoxes'){if(event.error){toast(String(event.error));return}renderNearbyModal(data||{});return}
     // Request generation prevents a response from a previous database being shown after a switch.
     if(!meta||meta.generation!==generation)return;
+    if(event.type==='bootstrapHome'){
+      if(event.error||!data||!validStats(data.stats)){
+        send('loadState');refreshStats();return;
+      }
+      initialState=data.state&&typeof data.state==='object'?data.state:{};
+      stats=data.stats;
+      stateLoaded=true;
+      statsLoaded=true;
+      applyHydratedInitialState(initialState);
+      state.databaseId=String(stats.databaseId||'');
+      ready=true;
+      applyAppearance(state.theme==='dark');
+      renderCustomTagsSettings();
+      renderDetailAndTaskPrefs();
+      $('database-error').classList.add('hidden');
+      $('qr-overlay').classList.add('hidden');
+      $('confirm-modal').classList.add('hidden');
+      $('search-input').value='';
+      state.query='';state.mode='all';state.advanced=emptyAdvanced();state.detailId=null;state.scroll=0;
+      clearResultContext();
+      updateStats(stats);
+      updateFilters();
+      updateAdvancedUI();
+      historyRows=(Array.isArray(data.history)?data.history:[]).slice(0,50);
+      syncRecentFromHistoryRows(historyRows);
+      renderHistory();
+      const isr=data.initialSearch||{};
+      currentRows=Array.isArray(isr.items)?isr.items:[];
+      total=Number(isr.total!=null?isr.total:currentRows.length);
+      more=isr.hasMore!=null?!!isr.hasMore:currentRows.length<total;
+      loading=false;
+      renderRows();
+      if(!state.onboardingV31Done)openOnboarding();
+      window.onScanAvailable();
+      scheduleDeferredInit();
+      return;
+    }
     if(event.type==='state'){if(event.error){stateLoaded=true;initialState={};toast(String(event.error))}else{initialState=data&&typeof data==='object'?data:{};stateLoaded=true}finishInitialization();return}
     if(event.type==='switchDatabase'){if(id!==latestSwitch)return;switching=false;$('switch-modal').classList.add('hidden');if(event.error||!validStats(data)){toast(String(event.error||'切换未完成，请重试'));refreshStats();refreshDatabases();resumeCurrentView();return}invalidate();resetForDatabase(data);refreshDatabases();search(false);refreshHistory();toast('已切换到 '+(data.databaseName||data.source||'所选数据库'));return}
     if(event.type==='renameDatabase'){if(id!==latestRename)return;if(event.error||!validStats(data)){toast(String(event.error||'重命名失败，请重试'));return}if(String(data.databaseId)===state.databaseId)updateStats(data);refreshDatabases();toast('数据库名称已更新');return}
@@ -2228,7 +2295,7 @@
   };
   window.NativeResult=function(response){try{handleNativeResult(response)}finally{flushAppOpened();drainPendingBarcode();drainPendingBatch()}};
   window.onAppOpened=function(token){const opening=token==null?'':String(token);if(opening&&opening===lastAppOpenToken)return;if(opening)lastAppOpenToken=opening;showFreshHome()};
-  window.onNativeReady=function(){if(initializing)return;initializing=true;send('loadState');refreshStats()};
+  window.onNativeReady=function(){if(initializing)return;initializing=true;if(window.Android&&typeof window.Android.bootstrapHome==='function'){send('bootstrapHome',[])}else{send('loadState');refreshStats()}};
   window.onScanAvailable=function(){if(ready&&!busy()){if(pendingBarcode)drainPendingBarcode();else if(Array.isArray(pendingBatch)&&pendingBatch.length)drainPendingBatch();else native('consumeScan')}};
   window.persistState=function(){if(state.query.trim()&&total>0)pushRecentQuery(state.query,state.mode);state.scroll=$('results-scroll').scrollTop;saveNow()};
   window.onAfterDial=function(){if(state.dialNudge&&!$('detail').classList.contains('hidden')&&currentDetail){dialNudgeActive=true;renderDetail(currentDetail);}};

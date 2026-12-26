@@ -52,6 +52,15 @@ public final class DataStore {
     private volatile boolean ready;
     private volatile String activeId = "";
     private volatile FastSearchIndex memIndex;
+    private volatile boolean lastFastOpen;
+    private volatile Set<String> locatedKeysSnapshot = Collections.emptySet();
+    private final java.util.concurrent.ConcurrentHashMap<Long, String> activeManualTagsCache = new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.concurrent.ConcurrentHashMap<Long, String[]> activeTasksCache = new java.util.concurrent.ConcurrentHashMap<>();
+    private volatile String activeHomeCardColsCsv = "";
+    private volatile String overlaysDatasetId = "";
+    private volatile boolean overlaysReady = false;
+    private final java.util.concurrent.ConcurrentHashMap<String, Long> datasetCountCache = new java.util.concurrent.ConcurrentHashMap<>();
+    private volatile boolean cowRebuildRunning;
     private String scanProfileDatabaseId;
     private JSONObject cachedScanProfile;
     private String advancedCacheKey = "";
@@ -66,41 +75,64 @@ public final class DataStore {
 
     public DataStore(Context context) { this.context = context.getApplicationContext(); }
 
-    public synchronized void ensureSeed() throws IOException, JSONException {
+    public void ensureSeed() throws IOException, JSONException {
         if (ready) return;
-        try {
-            openDatabase();
-            migrateLegacy();
-            activeId = meta("activeDataset", "");
-            if (!"1".equals(meta(BUNDLED_SEED_MARKER, ""))) {
-                try (InputStream input = context.getAssets().open("seed.csv")) {
-                    importCsvStream(input, BUNDLED_TEMPLATE_NAME, false, BUNDLED_SEED_MARKER, null);
+        synchronized (this) {
+            if (ready) return;
+            long t0 = System.currentTimeMillis();
+            try {
+                openDatabase();
+                if (!lastFastOpen) {
+                    migrateLegacy();
                 }
-                putMeta("bundledTemplateRenamed:v3", "1");
-            } else {
-                if (!"1".equals(meta("bundledTemplateRenamed:v3", ""))) {
-                    try (SQLiteStatement st = db.compileStatement(
-                            "UPDATE datasets SET name=?,source=? WHERE name='测试用户数据库11条' AND source='测试用户数据库11条'")) {
-                        st.bindString(1, BUNDLED_TEMPLATE_NAME);
-                        st.bindString(2, BUNDLED_TEMPLATE_NAME);
-                        st.executeUpdateDelete();
+                activeId = meta("activeDataset", "");
+                if (!"1".equals(meta(BUNDLED_SEED_MARKER, ""))) {
+                    try (InputStream input = context.getAssets().open("seed.csv")) {
+                        importCsvStream(input, BUNDLED_TEMPLATE_NAME, false, BUNDLED_SEED_MARKER, null);
                     }
                     putMeta("bundledTemplateRenamed:v3", "1");
+                } else {
+                    if (!lastFastOpen && !"1".equals(meta("bundledTemplateRenamed:v3", ""))) {
+                        try (SQLiteStatement st = db.compileStatement(
+                                "UPDATE datasets SET name=?,source=? WHERE name='测试用户数据库11条' AND source='测试用户数据库11条'")) {
+                            st.bindString(1, BUNDLED_TEMPLATE_NAME);
+                            st.bindString(2, BUNDLED_TEMPLATE_NAME);
+                            st.executeUpdateDelete();
+                        }
+                        putMeta("bundledTemplateRenamed:v3", "1");
+                    }
+                    boolean activeOk = false;
+                    if (activeId != null && !activeId.isEmpty()) {
+                        try (Cursor ac = db.rawQuery("SELECT 1 FROM datasets WHERE id=? AND COALESCE(deletedAt,0)=0 LIMIT 1", new String[]{activeId})) {
+                            activeOk = ac.moveToFirst();
+                        }
+                    }
+                    if (!activeOk) {
+                        activeId = mostRecentDataset();
+                        putMeta("activeDataset", activeId);
+                    }
                 }
-                if (count("SELECT COUNT(*) FROM datasets WHERE id=? AND COALESCE(deletedAt,0)=0", new String[]{activeId}) == 0) {
-                    activeId = mostRecentDataset();
-                    putMeta("activeDataset", activeId);
-                }
+                ready = true;
+                try { android.util.Log.i("TSBOOT", "ensureSeed ms=" + (System.currentTimeMillis() - t0) + " fastOpen=" + lastFastOpen); }
+                catch (Throwable ignored) {}
+            } catch (IOException | JSONException | RuntimeException error) {
+                closeDatabase();
+                ready = false;
+                throw error;
             }
-            purgeExpiredTrashedDatabases(7L * 24L * 3600L * 1000L);
-            clearStaleImportCache(24L * 3600L * 1000L);
-            cleanAllDatasetsV423Locked();
-            ready = true;
-        } catch (IOException | JSONException | RuntimeException error) {
-            closeDatabase();
-            ready = false;
-            throw error;
         }
+    }
+
+    /** Deferred non-critical housekeeping run well after cold start so search gets 100% CPU/IO on launch. */
+    public void runDeferredStartupMaintenance() {
+        try {
+            synchronized (this) {
+                if (!ready || db == null) return;
+                purgeExpiredTrashedDatabases(7L * 24L * 3600L * 1000L);
+                clearStaleImportCache(24L * 3600L * 1000L);
+                cleanAllDatasetsV423Locked();
+            }
+        } catch (Throwable ignored) {}
     }
 
     private void requireReady() {
@@ -120,8 +152,15 @@ public final class DataStore {
         try (Cursor wal = db.rawQuery("PRAGMA journal_mode=WAL", null)) { wal.moveToFirst(); } catch (RuntimeException ignored) {}
         try { db.execSQL("PRAGMA synchronous=NORMAL"); } catch (RuntimeException ignored) {}
         try { db.execSQL("PRAGMA temp_store=MEMORY"); } catch (RuntimeException ignored) {}
-        try { db.execSQL("PRAGMA cache_size=-8000"); } catch (RuntimeException ignored) {}
+        try { db.execSQL("PRAGMA cache_size=-16000"); } catch (RuntimeException ignored) {}
         db.setForeignKeyConstraintsEnabled(true);
+        try {
+            if (db.getVersion() >= 5 && "v453".equals(meta("schema_fast_ver", ""))) {
+                lastFastOpen = true;
+                return;
+            }
+        } catch (RuntimeException ignored) {}
+        lastFastOpen = false;
         db.beginTransaction();
         try {
             db.execSQL("CREATE TABLE IF NOT EXISTS datasets(id TEXT PRIMARY KEY,name TEXT NOT NULL,source TEXT NOT NULL,headers TEXT NOT NULL,encoding TEXT NOT NULL,createdAt INTEGER NOT NULL,isDemo INTEGER NOT NULL DEFAULT 0)");
@@ -155,6 +194,7 @@ public final class DataStore {
             upgradeV410Tags();
             upgradeV450SurveyAndLocations();
             cn.tongshi.lookup.core.db.SchemaMigrations.runPostOpenMigrations(context, db);
+            putMeta("schema_fast_ver", "v453");
             db.setVersion(5);
             db.setTransactionSuccessful();
         } finally { db.endTransaction(); }
@@ -223,7 +263,10 @@ public final class DataStore {
 
     private void upgradeAssetTailIndex() {
         ensureColumn("records", "assetTail5", "TEXT NOT NULL DEFAULT ''");
-        db.execSQL("UPDATE records SET assetTail5=LOWER(CASE WHEN LENGTH(asset)>=5 THEN SUBSTR(asset,LENGTH(asset)-4) ELSE asset END) WHERE assetTail5='' AND asset<>''");
+        if (!"1".equals(meta("assetTail5Backfilled:v1", ""))) {
+            db.execSQL("UPDATE records SET assetTail5=LOWER(CASE WHEN LENGTH(asset)>=5 THEN SUBSTR(asset,LENGTH(asset)-4) ELSE asset END) WHERE assetTail5='' AND asset<>''");
+            putMeta("assetTail5Backfilled:v1", "1");
+        }
         db.execSQL("CREATE INDEX IF NOT EXISTS records_asset_tail5 ON records(dataset_id,assetTail5)");
     }
 
@@ -439,9 +482,88 @@ public final class DataStore {
         if (!hasStatus) db.execSQL("ALTER TABLE notes ADD COLUMN status TEXT NOT NULL DEFAULT ''");
     }
 
-    public synchronized String activeDatabaseId() {
-        requireReady();
-        return activeId;
+    public String activeDatabaseId() {
+        if (ready) return activeId;
+        synchronized (this) {
+            requireReady();
+            return activeId;
+        }
+    }
+
+    private long cachedDatasetRowCountLocked(String datasetId) {
+        if (datasetId == null || datasetId.isEmpty()) return 0L;
+        FastSearchIndex cur = this.memIndex;
+        if (cur != null && datasetId.equals(cur.datasetId)) {
+            long sz = cur.size;
+            datasetCountCache.put(datasetId, sz);
+            return sz;
+        }
+        Long mem = datasetCountCache.get(datasetId);
+        if (mem != null && mem >= 0L) return mem;
+        String stored = meta("ds_row_count:" + datasetId, "");
+        if (!stored.isEmpty()) {
+            try {
+                long parsed = Long.parseLong(stored);
+                if (parsed >= 0L) {
+                    datasetCountCache.put(datasetId, parsed);
+                    return parsed;
+                }
+            } catch (NumberFormatException ignored) {}
+        }
+        long cnt = count("SELECT COUNT(*) FROM records WHERE dataset_id=?", new String[]{datasetId});
+        if (cnt >= 0L) {
+            datasetCountCache.put(datasetId, cnt);
+            putMeta("ds_row_count:" + datasetId, String.valueOf(cnt));
+        }
+        return cnt;
+    }
+
+    private void invalidateDatasetRowCountLocked(String datasetId) {
+        if (datasetId == null || datasetId.isEmpty()) return;
+        datasetCountCache.remove(datasetId);
+        try { db.delete("meta", "key=?", new String[]{"ds_row_count:" + datasetId}); }
+        catch (RuntimeException ignored) {}
+    }
+
+    private void refreshLocatedKeysCacheLocked() {
+        Set<String> next = new HashSet<>();
+        try (Cursor c = db.rawQuery("SELECT boxAsset FROM box_locations", null)) {
+            while (c.moveToNext()) {
+                String b = c.getString(0);
+                if (b == null) continue;
+                int alt = b.indexOf("#alt");
+                String norm = (alt > 0 ? b.substring(0, alt) : b).trim().toLowerCase(Locale.ROOT);
+                if (!norm.isEmpty()) next.add(norm);
+            }
+        } catch (RuntimeException ignored) {}
+        locatedKeysSnapshot = next;
+    }
+
+    private void refreshActiveOverlaysLocked(String datasetId) {
+        refreshLocatedKeysCacheLocked();
+        activeHomeCardColsCsv = meta("homeCardCols", "");
+        activeManualTagsCache.clear();
+        activeTasksCache.clear();
+        if (datasetId != null && !datasetId.isEmpty()) {
+            try (Cursor c = db.rawQuery("SELECT record_id,COALESCE(tags,'') FROM record_tags WHERE dataset_id=?",
+                    new String[]{datasetId})) {
+                while (c.moveToNext()) {
+                    String tags = c.getString(1);
+                    if (tags != null && !tags.isEmpty()) activeManualTagsCache.put(c.getLong(0), tags);
+                }
+            } catch (RuntimeException ignored) {}
+            try (Cursor c = db.rawQuery("SELECT record_id,COALESCE(tags,''),COALESCE(note,'') FROM task_items WHERE dataset_id=?",
+                    new String[]{datasetId})) {
+                while (c.moveToNext()) {
+                    activeTasksCache.put(c.getLong(0), new String[]{
+                            c.getString(1) == null ? "" : c.getString(1),
+                            c.getString(2) == null ? "" : c.getString(2)
+                    });
+                }
+            } catch (RuntimeException ignored) {}
+        }
+        overlaysDatasetId = datasetId == null ? "" : datasetId;
+        overlaysReady = true;
     }
 
     public synchronized JSONObject stats() throws JSONException {
@@ -453,7 +575,7 @@ public final class DataStore {
             if (!cursor.moveToFirst()) throw new IllegalStateException("当前数据库不存在，请重新选择数据库。");
             long noteCount = count("SELECT COUNT(*) FROM notes WHERE dataset_id=? AND (remark<>'' OR phone<>'' OR COALESCE(status,'')<>'')", new String[]{activeId});
             return new JSONObject().put("databaseId", activeId).put("databaseName", cursor.getString(0))
-                    .put("count", count("SELECT COUNT(*) FROM records WHERE dataset_id=?", new String[]{activeId}))
+                    .put("count", cachedDatasetRowCountLocked(activeId))
                     .put("noteCount", noteCount)
                     .put("source", cursor.getString(1)).put("updatedAt", cursor.getLong(2)).put("isDemo", cursor.getInt(3) == 1)
                     .put("encrypted", false).put("fields", fields());
@@ -484,10 +606,13 @@ public final class DataStore {
     public synchronized JSONArray listDatabases() throws JSONException {
         requireReady();
         JSONArray result = new JSONArray();
-        try (Cursor cursor = db.rawQuery("SELECT d.id,d.name,d.source,d.createdAt,d.isDemo,(SELECT COUNT(*) FROM records r WHERE r.dataset_id=d.id),(SELECT COUNT(*) FROM notes n WHERE n.dataset_id=d.id AND (n.remark<>'' OR n.phone<>'' OR COALESCE(n.status,'')<>'')) FROM datasets d WHERE COALESCE(d.deletedAt,0)=0 ORDER BY d.createdAt DESC,d.rowid DESC", null)) {
-            while (cursor.moveToNext()) result.put(new JSONObject().put("id", cursor.getString(0)).put("name", cursor.getString(1))
-                    .put("source", cursor.getString(2)).put("createdAt", cursor.getLong(3)).put("isDemo", cursor.getInt(4) == 1)
-                    .put("count", cursor.getLong(5)).put("noteCount", cursor.getLong(6)).put("active", activeId.equals(cursor.getString(0))));
+        try (Cursor cursor = db.rawQuery("SELECT d.id,d.name,d.source,d.createdAt,d.isDemo,(SELECT COUNT(*) FROM notes n WHERE n.dataset_id=d.id AND (n.remark<>'' OR n.phone<>'' OR COALESCE(n.status,'')<>'')) FROM datasets d WHERE COALESCE(d.deletedAt,0)=0 ORDER BY d.createdAt DESC,d.rowid DESC", null)) {
+            while (cursor.moveToNext()) {
+                String dId = cursor.getString(0);
+                result.put(new JSONObject().put("id", dId).put("name", cursor.getString(1))
+                        .put("source", cursor.getString(2)).put("createdAt", cursor.getLong(3)).put("isDemo", cursor.getInt(4) == 1)
+                        .put("count", cachedDatasetRowCountLocked(dId)).put("noteCount", cursor.getLong(5)).put("active", activeId.equals(dId)));
+            }
         }
         return result;
     }
@@ -1063,11 +1188,12 @@ public final class DataStore {
             if (idxFile.exists()) //noinspection ResultOfMethodCallIgnored
                 idxFile.delete();
         } catch (Throwable ignored) {}
+        invalidateDatasetRowCountLocked(dsId);
         if (dsId.equals(activeId)) {
-            memIndex = null;
             cachedScanProfile = null;
             advancedCacheKey = "";
             advancedCacheIds.clear();
+            scheduleCopyOnWriteIndexRebuild(dsId);
         }
         try {
             android.util.Log.i("TSCLEAN", "CLEAN_V423 ds=" + dsId + " removedGw=" + removedGw + " fixedNames=" + fixNameIds.size());
@@ -1171,14 +1297,18 @@ public final class DataStore {
 
     public JSONObject search(String query, String requestedMode, int requestedLimit, int requestedOffset) throws JSONException {
         FastSearchIndex idx = this.memIndex;
-        if (ready && idx != null && !idx.datasetId.isEmpty() && idx.datasetId.equals(this.activeId)) {
+        if (ready && overlaysReady && idx != null && !idx.datasetId.isEmpty()
+                && idx.datasetId.equals(this.activeId) && idx.datasetId.equals(this.overlaysDatasetId)) {
             String mode = normalizeMode(requestedMode);
             if (!"scan".equals(mode)) {
-                JSONObject res = idx.search(query, mode, Math.max(1, Math.min(200, requestedLimit)), Math.max(0, requestedOffset));
-                synchronized (this) {
-                    if (ready && idx.datasetId.equals(this.activeId)) {
-                        enrichSearchResultSafe(idx.datasetId, res);
-                    }
+                long t0 = System.currentTimeMillis();
+                JSONObject res = idx.searchEnriched(
+                        query, mode, Math.max(1, Math.min(200, requestedLimit)), Math.max(0, requestedOffset), false,
+                        activeHomeCardColsCsv, locatedKeysSnapshot, activeManualTagsCache, activeTasksCache);
+                long ms = System.currentTimeMillis() - t0;
+                if (ms >= 8) {
+                    try { android.util.Log.i("TSSEARCH", "ram mode=" + mode + " total=" + res.optLong("total") + " ms=" + ms); }
+                    catch (Throwable ignored) {}
                 }
                 return res;
             }
@@ -1189,9 +1319,9 @@ public final class DataStore {
             if (built != null) {
                 String mode = normalizeMode(requestedMode);
                 if (!"scan".equals(mode)) {
-                    JSONObject res = built.search(query, mode, Math.max(1, Math.min(200, requestedLimit)), Math.max(0, requestedOffset));
-                    enrichSearchResultSafe(activeId, res);
-                    return res;
+                    return built.searchEnriched(
+                            query, mode, Math.max(1, Math.min(200, requestedLimit)), Math.max(0, requestedOffset), false,
+                            activeHomeCardColsCsv, locatedKeysSnapshot, activeManualTagsCache, activeTasksCache);
                 }
             }
             JSONObject res = searchIn(activeId, query, requestedMode, requestedLimit, requestedOffset, null);
@@ -1200,9 +1330,70 @@ public final class DataStore {
         }
     }
 
+    /** Single-shot cold-start bundle: returns state + stats + first 60 home cards + history in 1 bridge call. */
+    public JSONObject bootstrapHome() throws JSONException {
+        long t0 = System.currentTimeMillis();
+        JSONObject uiState;
+        JSONObject st;
+        JSONArray hist;
+        JSONObject initialSearch;
+        synchronized (this) {
+            requireReady();
+            ensureMemIndexLocked(activeId);
+            uiState = loadUiState();
+            st = stats();
+            hist = history();
+        }
+        initialSearch = search("", "all", 60, 0);
+        try { android.util.Log.i("TSBOOT", "bootstrapHome ms=" + (System.currentTimeMillis() - t0) + " rows=" + st.optLong("count")); }
+        catch (Throwable ignored) {}
+        return new JSONObject()
+                .put("state", uiState)
+                .put("stats", st)
+                .put("initialSearch", initialSearch)
+                .put("history", hist);
+    }
+
     public synchronized void warmSearchIndex() {
         requireReady();
         ensureMemIndexLocked(activeId);
+    }
+
+    /** Atomically rebuilds and swaps the active in-memory index in background without ever blanking memIndex. */
+    private void scheduleCopyOnWriteIndexRebuild(final String targetDatasetId) {
+        if (targetDatasetId == null || targetDatasetId.isEmpty() || !targetDatasetId.equals(this.activeId)) return;
+        if (cowRebuildRunning) return;
+        cowRebuildRunning = true;
+        Thread t = new Thread(() -> {
+            try {
+                final SQLiteDatabase targetDb;
+                final int expectedRows;
+                final int rev;
+                synchronized (DataStore.this) {
+                    if (!ready || db == null || !targetDatasetId.equals(activeId)) return;
+                    targetDb = db;
+                    expectedRows = (int) Math.min(MEM_INDEX_MAX_ROWS, cachedDatasetRowCountLocked(targetDatasetId));
+                    rev = indexRev(targetDatasetId);
+                }
+                long t0 = System.currentTimeMillis();
+                FastSearchIndex rebuilt = FastSearchIndex.build(targetDb, targetDatasetId, expectedRows);
+                synchronized (DataStore.this) {
+                    if (ready && targetDatasetId.equals(activeId)) {
+                        refreshActiveOverlaysLocked(targetDatasetId);
+                        memIndex = rebuilt;
+                    }
+                }
+                saveIndexAsync(rebuilt, rev);
+                try { android.util.Log.i("TSIDX", "COW_SWAP rows=" + rebuilt.size + " rev=" + rev + " ms=" + (System.currentTimeMillis() - t0)); }
+                catch (Throwable ignored) {}
+            } catch (Throwable ignored) {
+            } finally {
+                cowRebuildRunning = false;
+            }
+        }, "tsidx-cow");
+        t.setDaemon(true);
+        t.setPriority(Thread.MIN_PRIORITY);
+        t.start();
     }
 
     /** Delayed non-blocking autoTags backfill (safe chunks of 1500 rows so UI never stalls). */
@@ -1339,20 +1530,27 @@ public final class DataStore {
     private FastSearchIndex ensureMemIndexLocked(String datasetId) {
         if (datasetId == null || datasetId.isEmpty()) return null;
         FastSearchIndex cur = this.memIndex;
-        if (cur != null && datasetId.equals(cur.datasetId)) return cur;
-        long rowCount = count("SELECT COUNT(*) FROM records WHERE dataset_id=?", new String[]{datasetId});
+        if (cur != null && datasetId.equals(cur.datasetId)) {
+            if (!overlaysReady || !datasetId.equals(overlaysDatasetId)) {
+                refreshActiveOverlaysLocked(datasetId);
+            }
+            return cur;
+        }
+        long rowCount = cachedDatasetRowCountLocked(datasetId);
         if (rowCount < 0 || rowCount > MEM_INDEX_MAX_ROWS) return null;
         int rev = indexRev(datasetId);
         File snap = indexFile(datasetId);
         long t0 = System.currentTimeMillis();
         FastSearchIndex loaded = FastSearchIndex.loadFromFile(snap, datasetId, (int) rowCount, rev);
         if (loaded != null) {
+            refreshActiveOverlaysLocked(datasetId);
             try { android.util.Log.i("TSIDX", "HIT rows=" + loaded.size + " ms=" + (System.currentTimeMillis() - t0)); }
             catch (Throwable ignored) {}
             if (datasetId.equals(this.activeId)) this.memIndex = loaded;
             return loaded;
         }
         FastSearchIndex built = FastSearchIndex.build(db, datasetId, (int) rowCount);
+        refreshActiveOverlaysLocked(datasetId);
         try { android.util.Log.i("TSIDX", "BUILD rows=" + built.size + " ms=" + (System.currentTimeMillis() - t0)); }
         catch (Throwable ignored) {}
         if (datasetId.equals(this.activeId)) {
@@ -1620,24 +1818,25 @@ public final class DataStore {
 
         if (filters.isEmpty() && allFields) {
             FastSearchIndex idx = this.memIndex;
-            if (ready && idx != null && !idx.datasetId.isEmpty() && idx.datasetId.equals(this.activeId)) {
-                JSONObject res = idx.search(q, mode, limit, offset, true);
-                synchronized (this) {
-                    if (ready && idx.datasetId.equals(this.activeId)) {
-                        attachAllFieldHints(res.getJSONArray("items"), splitTokens(q));
-                        enrichSearchResultSafe(idx.datasetId, res);
-                    }
-                }
+            if (ready && overlaysReady && idx != null && !idx.datasetId.isEmpty()
+                    && idx.datasetId.equals(this.activeId) && idx.datasetId.equals(this.overlaysDatasetId)) {
+                long t0 = System.currentTimeMillis();
+                JSONObject res = idx.searchEnriched(
+                        q, mode, limit, offset, true,
+                        activeHomeCardColsCsv, locatedKeysSnapshot, activeManualTagsCache, activeTasksCache);
+                long ms = System.currentTimeMillis() - t0;
+                try { android.util.Log.i("TSSEARCH", "ramAll qlen=" + q.length() + " total=" + res.optLong("total") + " ms=" + ms); }
+                catch (Throwable ignored) {}
                 return res.put("advanced", true);
             }
             synchronized (this) {
                 requireReady();
                 FastSearchIndex built = ensureMemIndexLocked(activeId);
                 if (built != null) {
-                    JSONObject res = built.search(q, mode, limit, offset, true);
-                    attachAllFieldHints(res.getJSONArray("items"), splitTokens(q));
-                    enrichSearchResultSafe(activeId, res);
-                    return res.put("advanced", true);
+                    return built.searchEnriched(
+                            q, mode, limit, offset, true,
+                            activeHomeCardColsCsv, locatedKeysSnapshot, activeManualTagsCache, activeTasksCache)
+                            .put("advanced", true);
                 }
                 List<Long> matched = fastAllFieldsIds(activeId, q);
                 long total = matched.size();
@@ -2558,19 +2757,24 @@ public final class DataStore {
         return audits;
     }
 
-    /** Searches non-active local databases when current library yields zero results. */
-    public synchronized JSONArray searchOtherDatabases(String query, String requestedMode) throws JSONException {
-        requireReady();
+    /** Searches non-active local databases without holding DataStore monitor (WAL concurrent read, capped scan). */
+    public JSONArray searchOtherDatabases(String query, String requestedMode) throws JSONException {
         JSONArray out = new JSONArray();
         String q = query == null ? "" : query.trim();
-        if (q.isEmpty() || activeId.isEmpty()) return out;
-        String mode = normalizeMode(requestedMode);
-        List<String[]> others = new ArrayList<>();
-        try (Cursor c = db.rawQuery(
-                "SELECT id,name FROM datasets WHERE id<>? AND COALESCE(deletedAt,0)=0 ORDER BY createdAt DESC,rowid DESC LIMIT 8",
-                new String[]{activeId})) {
-            while (c.moveToNext()) others.add(new String[]{c.getString(0), c.getString(1)});
+        if (q.length() < 2) return out;
+        final SQLiteDatabase targetDb;
+        final List<String[]> others = new ArrayList<>();
+        synchronized (this) {
+            requireReady();
+            if (activeId.isEmpty() || db == null) return out;
+            targetDb = db;
+            try (Cursor c = db.rawQuery(
+                    "SELECT id,name FROM datasets WHERE id<>? AND COALESCE(deletedAt,0)=0 ORDER BY createdAt DESC,rowid DESC LIMIT 6",
+                    new String[]{activeId})) {
+                while (c.moveToNext()) others.add(new String[]{c.getString(0), c.getString(1)});
+            }
         }
+        String mode = normalizeMode(requestedMode);
         String pattern = likePattern(q);
         String pyPattern = PinyinHelper.isAsciiLetters(q) ? likePattern(q.toLowerCase(Locale.ROOT)) : "";
         for (String[] ds : others) {
@@ -2608,14 +2812,17 @@ public final class DataStore {
                 sb.append(')');
                 where = sb.toString();
             }
-            long total = count("SELECT COUNT(*) FROM records WHERE dataset_id=? AND " + where, array(args));
-            if (total > 0) {
-                String sample = "";
-                try (Cursor s = db.rawQuery("SELECT name FROM records WHERE dataset_id=? AND " + where + " ORDER BY id LIMIT 1", array(args))) {
-                    if (s.moveToFirst()) sample = s.getString(0);
+            int found = 0;
+            String sample = "";
+            try (Cursor s = targetDb.rawQuery("SELECT name FROM records WHERE dataset_id=? AND " + where + " LIMIT 20", array(args))) {
+                while (s.moveToNext()) {
+                    if (found == 0) sample = s.getString(0);
+                    found++;
                 }
+            } catch (RuntimeException ignored) {}
+            if (found > 0) {
                 out.put(new JSONObject().put("databaseId", dbId).put("databaseName", dbName)
-                        .put("count", total).put("sampleName", sample));
+                        .put("count", found).put("sampleName", sample));
             }
         }
         return out;
@@ -2725,6 +2932,7 @@ public final class DataStore {
             st.bindString(8, cleanSource);
             st.executeInsert();
         }
+        refreshLocatedKeysCacheLocked();
         return getBoxLocation(box);
     }
 
@@ -3087,11 +3295,14 @@ public final class DataStore {
         requireReady();
         String target = (datasetId == null || datasetId.trim().isEmpty()) ? activeId : datasetId.trim();
         JSONObject merged = WebDavSync.mergeSyncPayload(db, target, raw, envPassword);
+        if (merged.optInt("locationsMerged", 0) > 0 || merged.optInt("locationsDeleted", 0) > 0) {
+            refreshLocatedKeysCacheLocked();
+        }
         if ((merged.optInt("notesMerged", 0) > 0 || merged.optInt("overridesMerged", 0) > 0) && target.equals(activeId)) {
             advancedCacheKey = "";
             advancedCacheIds.clear();
             bumpIndexRev(target);
-            memIndex = null;
+            scheduleCopyOnWriteIndexRebuild(target);
         }
         if (merged.optInt("overridesMerged", 0) > 0 && target.equals(activeId)) {
             cachedScanProfile = null;
@@ -3343,6 +3554,7 @@ public final class DataStore {
             st.bindLong(2, System.currentTimeMillis());
             st.executeInsert();
         }
+        refreshLocatedKeysCacheLocked();
     }
 
     // --- Field evidence photos ---
@@ -3868,6 +4080,8 @@ public final class DataStore {
             }
         }
         activeId = targetId;
+        invalidateDatasetRowCountLocked(targetId);
+        refreshActiveOverlaysLocked(targetId);
         clearAdvancedCache();
         return stats();
     }
@@ -4107,6 +4321,7 @@ public final class DataStore {
                 new String[]{target, String.valueOf(recordId)}) > 0;
         if (exists) {
             db.delete("task_items", "dataset_id=? AND record_id=?", new String[]{target, String.valueOf(recordId)});
+            if (target.equals(activeId)) activeTasksCache.remove(recordId);
         } else {
             ContentValues cv = new ContentValues();
             cv.put("dataset_id", target);
@@ -4114,6 +4329,7 @@ public final class DataStore {
             cv.put("sort_order", (int) count("SELECT COUNT(*) FROM task_items WHERE dataset_id=?", new String[]{target}));
             cv.put("addedAt", System.currentTimeMillis());
             db.insertWithOnConflict("task_items", null, cv, SQLiteDatabase.CONFLICT_REPLACE);
+            if (target.equals(activeId)) activeTasksCache.put(recordId, new String[]{"", ""});
         }
         long total = count("SELECT COUNT(*) FROM task_items WHERE dataset_id=?", new String[]{target});
         return new JSONObject().put("inTask", !exists).put("totalTasks", total);
@@ -4175,6 +4391,7 @@ public final class DataStore {
         } finally {
             db.endTransaction();
         }
+        if (target.equals(activeId)) refreshActiveOverlaysLocked(activeId);
         return new JSONObject().put("added", added).put("alreadyIn", alreadyIn).put("unmatched", unmatched)
                 .put("totalTasks", count("SELECT COUNT(*) FROM task_items WHERE dataset_id=?", new String[]{target}));
     }
@@ -4203,6 +4420,7 @@ public final class DataStore {
             cv.put("note", cleanNote);
             db.insertWithOnConflict("task_items", null, cv, SQLiteDatabase.CONFLICT_REPLACE);
         }
+        if (target.equals(activeId)) activeTasksCache.put(recordId, new String[]{cleanTags, cleanNote});
         long total = count("SELECT COUNT(*) FROM task_items WHERE dataset_id=?", new String[]{target});
         return new JSONObject().put("inTask", true).put("taskTags", cleanTags).put("taskNote", cleanNote).put("totalTasks", total);
     }
@@ -4211,6 +4429,7 @@ public final class DataStore {
         requireReady();
         String target = (databaseId == null || databaseId.isEmpty()) ? activeId : databaseId;
         db.delete("task_items", "dataset_id=? AND record_id=?", new String[]{target, String.valueOf(recordId)});
+        if (target.equals(activeId)) activeTasksCache.remove(recordId);
         long total = count("SELECT COUNT(*) FROM task_items WHERE dataset_id=?", new String[]{target});
         return new JSONObject().put("inTask", false).put("totalTasks", total);
     }
@@ -4266,6 +4485,7 @@ public final class DataStore {
         } else {
             db.delete("task_items", "dataset_id=?", new String[]{target});
         }
+        if (target.equals(activeId)) refreshActiveOverlaysLocked(activeId);
     }
 
     /** Indexed O(log N) tail lookup for worn/unscannable meter barcodes (5+ digits hit records_asset_tail5). */
@@ -4586,7 +4806,7 @@ public final class DataStore {
         }
         advancedCacheKey = "";
         advancedCacheIds.clear();
-        if (dst.equals(activeId)) { bumpIndexRev(dst); memIndex = null; }
+        if (dst.equals(activeId)) { bumpIndexRev(dst); scheduleCopyOnWriteIndexRebuild(dst); }
         return new JSONObject().put("migrated", migrated).put("skipped", skipped).put("unmatched", unmatched)
                 .put("noteCount", count("SELECT COUNT(*) FROM notes WHERE dataset_id=? AND (remark<>'' OR phone<>'' OR COALESCE(status,'')<>'')", new String[]{dst}));
     }
@@ -4884,7 +5104,7 @@ public final class DataStore {
         ContentValues values = new ContentValues(); values.put("key", key); values.put("value", value);
         db.insertWithOnConflict("meta", null, values, SQLiteDatabase.CONFLICT_REPLACE);
     }
-    private static String displayLabel(String label) {
+    static String displayLabel(String label) {
         if ("custNo".equalsIgnoreCase(label)) return "户号";
         if ("custName".equalsIgnoreCase(label)) return "户名";
         if ("custClsName".equalsIgnoreCase(label)) return "用电类别";
@@ -5420,6 +5640,7 @@ public final class DataStore {
         String clean = colsCsv == null ? "" : colsCsv.trim();
         if (clean.length() > 2000) clean = clean.substring(0, 2000);
         putMeta("homeCardCols", clean);
+        activeHomeCardColsCsv = clean;
         return new JSONObject().put("colsCsv", clean);
     }
 
@@ -5597,6 +5818,10 @@ public final class DataStore {
             st.bindString(3, clean);
             st.bindLong(4, now);
             st.executeInsert();
+        }
+        if (target.equals(activeId)) {
+            if (clean.isEmpty()) activeManualTagsCache.remove(recordId);
+            else activeManualTagsCache.put(recordId, clean);
         }
         advancedCacheKey = "";
         JSONObject out = new JSONObject().put("recordId", recordId).put("updatedAt", now);
@@ -6122,7 +6347,10 @@ public final class DataStore {
                 }
             }
             if (locSt != null) locSt.close();
-            if (commit) db.setTransactionSuccessful();
+            if (commit) {
+                db.setTransactionSuccessful();
+                refreshLocatedKeysCacheLocked();
+            }
         } finally {
             if (commit) db.endTransaction();
         }
@@ -6229,10 +6457,7 @@ public final class DataStore {
         if (activeId == null || activeId.isEmpty()) return;
         bumpIndexRev(activeId);
         advancedCacheKey = "";
-        memIndex = null;
-        try {
-            warmSearchIndex();
-        } catch (Throwable ignored) {}
+        scheduleCopyOnWriteIndexRebuild(activeId);
     }
 
     SQLiteDatabase rawDbForSyncLocked() {

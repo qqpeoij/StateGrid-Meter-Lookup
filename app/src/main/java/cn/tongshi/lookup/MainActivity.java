@@ -64,6 +64,8 @@ public class MainActivity extends Activity {
     private final ExecutorService searchExecutor=Executors.newSingleThreadExecutor();
     private final ExecutorService networkExecutor=Executors.newFixedThreadPool(2);
     private final AtomicInteger latestSearchSeq=new AtomicInteger();
+    private final long activityCreatedAt=SystemClock.elapsedRealtime();
+    private volatile long lastSearchActivityAt=0L;
     private final AtomicBoolean webDavResyncQueued=new AtomicBoolean(false);
     private String pendingMergeDatasetId;
     private final AtomicBoolean importing=new AtomicBoolean(false);
@@ -112,6 +114,17 @@ public class MainActivity extends Activity {
         activeInstance=this;
         CrashReporter.install(this);
         CsvParser.applyRemoteAliases(AppSettings.remoteHeaderAliases(this));
+        // Parallel cold-start prewarm: open DB fast-path + deserialize .tsidx v3 BEFORE WebView finishes booting
+        store=new DataStore(getApplicationContext());
+        activeDataStore=store;
+        searchExecutor.execute(()->{
+            try{
+                store.ensureSeed();
+                store.warmSearchIndex();
+            }catch(Exception|LinkageError e){
+                seedError=message(e);
+            }
+        });
         if(state!=null){
             exportDatabaseId=state.getString("exportDatabaseId");
             exportName=state.getString("exportName");
@@ -133,8 +146,14 @@ public class MainActivity extends Activity {
         applyWindowAppearance(false);
         updateWindowSecurityFlag();
         applyAudioStreamControl();
-        ScanSoundPlayer.warmup(this);
-        ScanSpeech.warmup(this);
+        new Handler(Looper.getMainLooper()).postDelayed(()->{
+            if(!destroyed&&!isFinishing()){
+                new Thread(()->{
+                    try{ScanSoundPlayer.warmup(getApplicationContext());}catch(Throwable ignored){}
+                    try{ScanSpeech.warmup(getApplicationContext());}catch(Throwable ignored){}
+                },"ts-audio-warm").start();
+            }
+        },1200);
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         web=new WebView(this); web.setBackgroundColor(0xfff5f7f3); setContentView(web);
         WebSettings settings=web.getSettings(); settings.setJavaScriptEnabled(true);
@@ -144,7 +163,7 @@ public class MainActivity extends Activity {
         web.addJavascriptInterface(new Bridge(),"Android");
         coreBridge=new cn.tongshi.lookup.core.bridge.BridgeRouter(this,web)
                 .register("system.info",params->new JSONObject()
-                        .put("version","4.5.2")
+                        .put("version","4.5.3")
                         .put("schemaVersion",cn.tongshi.lookup.core.db.SchemaMigrations.TARGET_SCHEMA_VERSION)
                         .put("sdkInt",Build.VERSION.SDK_INT))
                 .register("card.setCols",params->store.setHomeCardColumns(params.optString("colsCsv","")))
@@ -369,11 +388,18 @@ public class MainActivity extends Activity {
                         JSONObject n=pendingRemoteNotice;pendingRemoteNotice=null;
                         send("remoteNotice","",n,null);
                     }
-                    new Handler(Looper.getMainLooper()).postDelayed(()->{if(!destroyed&&!isFinishing())triggerBackgroundWebDavSync(false,true);},1500);
+                    new Handler(Looper.getMainLooper()).postDelayed(()->{if(!destroyed&&!isFinishing())triggerBackgroundWebDavSync(false,true);},8000);
                 }
             }
         });
-        worker.execute(()->{try{store=new DataStore(getApplicationContext());store.ensureSeed();activeDataStore=store;searchExecutor.execute(()->{try{if(!destroyed&&store!=null)store.warmSearchIndex();}catch(Throwable ignored){}});}catch(Exception|LinkageError e){seedError=message(e);}});
+        new Handler(Looper.getMainLooper()).postDelayed(()->{
+            if(!destroyed&&!isFinishing()&&store!=null){
+                Thread maint=new Thread(()->store.runDeferredStartupMaintenance(),"ts-maint");
+                maint.setDaemon(true);
+                maint.setPriority(Thread.MIN_PRIORITY);
+                maint.start();
+            }
+        },10000);
         web.loadUrl(PAGE);
         if(AppLock.isEnabled(this)){appLockedNow=true;web.setVisibility(View.INVISIBLE);}
         maybeAutoCheckUpdate();
@@ -425,7 +451,9 @@ public class MainActivity extends Activity {
             if(appLockedNow)showAppLockPrompt();
         }
         if(pageFinished){
-            triggerBackgroundWebDavSync(false,true);
+            if(SystemClock.elapsedRealtime()-activityCreatedAt>=8000L){
+                triggerBackgroundWebDavSync(false,true);
+            }
             try{send("permissionsStatus","",buildPermissionsStatusJson(),null);}catch(JSONException ignored){}
         }
     }
@@ -782,11 +810,26 @@ public class MainActivity extends Activity {
         }catch(JSONException ignored){}
     }
     public class Bridge {
+        @JavascriptInterface public void bootstrapHome(String id){
+            lastSearchActivityAt=SystemClock.elapsedRealtime();
+            if(destroyed)return;
+            searchExecutor.execute(()->{
+                try{
+                    if(store==null)store=new DataStore(getApplicationContext());
+                    store.ensureSeed();activeDataStore=store;seedError=null;
+                    send("bootstrapHome",id,store.bootstrapHome(),null);
+                }catch(Exception|LinkageError e){
+                    send("bootstrapHome",id,null,message(e));
+                }
+            });
+        }
         @JavascriptInterface public void search(String q,String mode,int limit,int offset,String databaseId,String id){
+            lastSearchActivityAt=SystemClock.elapsedRealtime();
             searchTask(id,offset==0,()->{requireDatabase(databaseId);return store.search(q,mode,Math.min(100,Math.max(1,limit)),Math.max(0,offset));});
         }
         @JavascriptInterface public void searchAdvanced(String q,String mode,int limit,int offset,
                                                         String filtersJson,boolean allFields,String databaseId,String id){
+            lastSearchActivityAt=SystemClock.elapsedRealtime();
             searchTask(id,offset==0,()->{requireDatabase(databaseId);return store.searchAdvanced(q,mode,Math.min(100,Math.max(1,limit)),Math.max(0,offset),filtersJson,allFields);});
         }
         @JavascriptInterface public void countAdvanced(String q,String mode,String filtersJson,boolean allFields,String databaseId,String id){
@@ -1923,6 +1966,12 @@ public class MainActivity extends Activity {
         if(!AppSettings.isWebDavConfigured(this)||!AppSettings.isWebDavAutoSync(this))return;
         long now=System.currentTimeMillis();
         if(!forceImmediate&&!AppSettings.isWebDavPendingUpload(this)&&now-lastAutoSyncCheckAt<5L*60L*1000L)return;
+        if(!forceImmediate&&SystemClock.elapsedRealtime()-lastSearchActivityAt<5000L){
+            new Handler(Looper.getMainLooper()).postDelayed(()->{
+                if(!destroyed&&!isFinishing())triggerBackgroundWebDavSync(false,true);
+            },6000);
+            return;
+        }
         if(!webDavSyncing.compareAndSet(false,true)){
             if(forceImmediate){
                 webDavResyncQueued.set(true);

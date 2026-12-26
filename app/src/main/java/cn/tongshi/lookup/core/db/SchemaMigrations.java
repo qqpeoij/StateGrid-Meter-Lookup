@@ -30,8 +30,20 @@ public final class SchemaMigrations {
         int migratedMedia = 0;
         if (db == null || ctx == null) return 0;
         try {
-            migratedMedia = MediaStoreManager.migrateLegacyBase64(ctx, db);
-            setMeta(db, META_MEDIA_MIGRATED, "1:" + System.currentTimeMillis() + ":" + migratedMedia);
+            boolean mediaDone = false;
+            try (Cursor c = db.rawQuery("SELECT value FROM meta WHERE key=?", new String[]{META_MEDIA_MIGRATED})) {
+                if (c.moveToFirst()) {
+                    String v = c.getString(0);
+                    mediaDone = v != null && v.startsWith("1:");
+                }
+            } catch (Exception ignored) {}
+            if (mediaDone && currentVersion(db) >= TARGET_SCHEMA_VERSION) {
+                return 0;
+            }
+            if (!mediaDone) {
+                migratedMedia = MediaStoreManager.migrateLegacyBase64(ctx, db);
+                setMeta(db, META_MEDIA_MIGRATED, "1:" + System.currentTimeMillis() + ":" + migratedMedia);
+            }
             if (currentVersion(db) < TARGET_SCHEMA_VERSION) {
                 setMeta(db, META_SCHEMA_VER, String.valueOf(TARGET_SCHEMA_VERSION));
             }
