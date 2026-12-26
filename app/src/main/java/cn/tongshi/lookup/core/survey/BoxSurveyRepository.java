@@ -189,12 +189,15 @@ public final class BoxSurveyRepository {
                 totalBoxes++;
                 String bid = c.getString(0);
                 int tSlots = Math.max(1, c.getInt(3));
+                int maxSlotIdx = tSlots;
                 int inst = 0, dis = 0, mtd = 0, unm = 0;
                 List<String> previewNames = new ArrayList<>();
                 try (Cursor sc = d.rawQuery(
-                        "SELECT state,asset,custName,matchedDb FROM survey_slots WHERE box_id=? ORDER BY slotIndex ASC",
+                        "SELECT state,asset,custName,matchedDb,slotIndex FROM survey_slots WHERE box_id=? ORDER BY slotIndex ASC",
                         new String[]{bid})) {
                     while (sc.moveToNext()) {
+                        int sIdx = sc.getInt(4);
+                        if (sIdx > maxSlotIdx) maxSlotIdx = sIdx;
                         String st = sc.getString(0);
                         if ("meter".equals(st)) {
                             inst++;
@@ -210,6 +213,7 @@ public final class BoxSurveyRepository {
                         }
                     }
                 }
+                tSlots = Math.max(tSlots, maxSlotIdx);
                 int vac = Math.max(0, tSlots - inst - dis);
                 totalSlots += tSlots;
                 installedMeters += inst;
@@ -313,6 +317,16 @@ public final class BoxSurveyRepository {
             }
         } else {
             if (boxNo.isEmpty()) boxNo = "未命名表箱";
+            // Never shrink totalSlots below highest occupied slot index
+            int maxOccupied = 0;
+            try (Cursor mc = d.rawQuery("SELECT MAX(slotIndex) FROM survey_slots WHERE box_id=? AND state IN ('meter','disabled')", new String[]{id})) {
+                if (mc.moveToFirst()) maxOccupied = mc.getInt(0);
+            }
+            if (maxOccupied > totalSlots) {
+                totalSlots = maxOccupied;
+                gridRows = Math.max(gridRows, (totalSlots + gridCols - 1) / gridCols);
+                specLabel = totalSlots + "位(" + gridRows + "×" + gridCols + ")";
+            }
             // Only overwrite GPS if provided (non-zero) or explicitly flagged clearGps
             boolean hasIncomingGps = params.has("lat") && params.has("lng")
                     && (Math.abs(lat) > 0.0001 || Math.abs(lng) > 0.0001 || params.optBoolean("clearGps", false));
@@ -596,7 +610,18 @@ public final class BoxSurveyRepository {
         int slotIdx = Math.max(1, params.optInt("slotIndex", 1));
         String state = params.optString("state", "empty").trim();
         if ("empty".equals(state)) {
+            long nowEmpty = System.currentTimeMillis();
+            String pidEmpty = "";
+            try (Cursor pc = d.rawQuery("SELECT project_id FROM survey_boxes WHERE id=?", new String[]{boxId})) {
+                if (pc.moveToFirst()) pidEmpty = pc.getString(0);
+            }
             d.delete("survey_slots", "box_id=? AND slotIndex=?", new String[]{boxId, String.valueOf(slotIdx)});
+            try (SQLiteStatement tb = d.compileStatement("UPDATE survey_boxes SET updatedAt=? WHERE id=?")) {
+                tb.bindLong(1, nowEmpty);
+                tb.bindString(2, boxId);
+                tb.executeUpdateDelete();
+            }
+            if (!pidEmpty.isEmpty()) touchProject(d, pidEmpty, nowEmpty);
             return getBox(boxId);
         }
         String projectId = "";
@@ -642,6 +667,11 @@ public final class BoxSurveyRepository {
             ins.bindLong(13, now);
             ins.executeInsert();
         }
+        try (SQLiteStatement tb = d.compileStatement("UPDATE survey_boxes SET updatedAt=? WHERE id=?")) {
+            tb.bindLong(1, now);
+            tb.bindString(2, boxId);
+            tb.executeUpdateDelete();
+        }
         touchProject(d, projectId, now);
         return getBox(boxId);
     }
@@ -650,8 +680,12 @@ public final class BoxSurveyRepository {
         SQLiteDatabase d = db();
         if (slotA == slotB || slotA < 1 || slotB < 1) return getBox(boxId);
         int gridCols = 3;
-        try (Cursor c = d.rawQuery("SELECT gridCols FROM survey_boxes WHERE id=?", new String[]{boxId})) {
-            if (c.moveToFirst()) gridCols = Math.max(1, c.getInt(0));
+        String projectId = "";
+        try (Cursor c = d.rawQuery("SELECT gridCols,project_id FROM survey_boxes WHERE id=?", new String[]{boxId})) {
+            if (c.moveToFirst()) {
+                gridCols = Math.max(1, c.getInt(0));
+                projectId = c.getString(1);
+            }
         }
         JSONObject rowA = readRawSlot(d, boxId, slotA);
         JSONObject rowB = readRawSlot(d, boxId, slotB);
@@ -661,6 +695,12 @@ public final class BoxSurveyRepository {
             d.delete("survey_slots", "box_id=? AND slotIndex IN (?,?)", new String[]{boxId, String.valueOf(slotA), String.valueOf(slotB)});
             if (rowA != null) writeRawSlot(d, boxId, slotB, gridCols, rowA, now);
             if (rowB != null) writeRawSlot(d, boxId, slotA, gridCols, rowB, now);
+            try (SQLiteStatement tb = d.compileStatement("UPDATE survey_boxes SET updatedAt=? WHERE id=?")) {
+                tb.bindLong(1, now);
+                tb.bindString(2, boxId);
+                tb.executeUpdateDelete();
+            }
+            if (!projectId.isEmpty()) touchProject(d, projectId, now);
             d.setTransactionSuccessful();
         } finally {
             d.endTransaction();
@@ -837,12 +877,16 @@ public final class BoxSurveyRepository {
         JSONArray boxes = proj.optJSONArray("boxes");
         if (boxes == null) return new JSONObject().put("updatedRecords", 0);
 
+        int[] colIdx = store.findBoxRowColIndices(activeDb);
+        int boxColIdx = colIdx[0], rowColIdx = colIdx[1], colColIdx = colIdx[2];
+
         d.beginTransaction();
         try (SQLiteStatement upRec = d.compileStatement(
-                "UPDATE records SET boxAsset=?,boxRow=?,boxColumn=? WHERE dataset_id=? AND id=?")) {
+                "UPDATE records SET boxAsset=?,boxRow=?,boxColumn=?,raw=? WHERE dataset_id=? AND id=?")) {
             for (int i = 0; i < boxes.length(); i++) {
                 JSONObject bx = getBox(boxes.getJSONObject(i).getString("id"));
                 String boxNo = bx.optString("boxNo", "").trim();
+                boolean isPlaceholderBoxNo = boxNo.isEmpty() || boxNo.matches("^箱-\\d+$") || "未命名表箱".equals(boxNo);
                 boolean hasGps = bx.optBoolean("hasGps", false);
                 double lat = bx.optDouble("lat", 0), lng = bx.optDouble("lng", 0);
                 double acc = bx.optDouble("accuracy", 0);
@@ -850,26 +894,92 @@ public final class BoxSurveyRepository {
                 String locLbl = bx.optString("locLabel", boxNo);
                 String remark = bx.optString("remark", "").trim();
 
-                if (hasGps && !boxNo.isEmpty()) {
-                    store.saveBoxLocation(boxNo, lat, lng, acc, locLbl, cleanAuthor, locSrc);
-                    gpsSyncedBoxes++;
+                // Collect effective box keys synced for this survey box (real boxNo or existing DB boxAsset)
+                Set<String> syncedBoxKeys = new HashSet<>();
+                if (!isPlaceholderBoxNo && !boxNo.isEmpty()) {
+                    syncedBoxKeys.add(boxNo);
                 }
-                if (!remark.isEmpty() && !boxNo.isEmpty()) {
-                    try (SQLiteStatement pr = d.compileStatement(
-                            "INSERT OR IGNORE INTO box_profiles(boxAsset,tags,note,updatedAt,author) VALUES(?,?,?,?,?)")) {
-                        pr.bindString(1, boxNo);
-                        pr.bindString(2, "[]");
-                        pr.bindString(3, remark);
-                        pr.bindLong(4, now);
-                        pr.bindString(5, cleanAuthor);
-                        pr.executeInsert();
+
+                JSONArray slots = bx.optJSONArray("slots");
+                if (slots != null) {
+                    for (int j = 0; j < slots.length(); j++) {
+                        JSONObject s = slots.getJSONObject(j);
+                        if (!"meter".equals(s.optString("state"))) continue;
+                        String sAcc = s.optString("account", "").trim();
+                        String sAsset = s.optString("asset", "").trim();
+                        long recId = -1;
+                        String existingBox = "", existingRaw = "[]";
+                        // Strictly account first, then meter asset
+                        if (!sAcc.isEmpty()) {
+                            try (Cursor rc = d.rawQuery("SELECT id,boxAsset,raw FROM records WHERE dataset_id=? AND account=? COLLATE NOCASE LIMIT 1",
+                                    new String[]{activeDb, sAcc})) {
+                                if (rc.moveToFirst()) {
+                                    recId = rc.getLong(0);
+                                    existingBox = BoxAssetSanitizer.cleanBoxAsset(rc.getString(1));
+                                    existingRaw = rc.getString(2);
+                                }
+                            }
+                        }
+                        if (recId < 0 && !sAsset.isEmpty()) {
+                            try (Cursor rc = d.rawQuery("SELECT id,account,boxAsset,raw FROM records WHERE dataset_id=? AND asset=? COLLATE NOCASE LIMIT 1",
+                                    new String[]{activeDb, sAsset})) {
+                                if (rc.moveToFirst()) {
+                                    recId = rc.getLong(0);
+                                    if (sAcc.isEmpty()) sAcc = rc.getString(1);
+                                    existingBox = BoxAssetSanitizer.cleanBoxAsset(rc.getString(2));
+                                    existingRaw = rc.getString(3);
+                                }
+                            }
+                        }
+                        if (recId < 0) {
+                            unmatched++;
+                            continue;
+                        }
+                        // Never clobber a real existing DB boxAsset with a temporary "箱-01" placeholder name
+                        String targetBoxNo = (isPlaceholderBoxNo && !existingBox.isEmpty()) ? existingBox : boxNo;
+                        if (!targetBoxNo.isEmpty()) syncedBoxKeys.add(targetBoxNo);
+                        String rowStr = String.valueOf(s.optInt("rowNo"));
+                        String colStr = String.valueOf(s.optInt("colNo"));
+                        String updatedRaw = updateRawBoxRowCol(existingRaw, boxColIdx, targetBoxNo, rowColIdx, rowStr, colColIdx, colStr);
+
+                        upRec.clearBindings();
+                        upRec.bindString(1, targetBoxNo);
+                        upRec.bindString(2, rowStr);
+                        upRec.bindString(3, colStr);
+                        upRec.bindString(4, updatedRaw);
+                        upRec.bindString(5, activeDb);
+                        upRec.bindLong(6, recId);
+                        upRec.executeUpdateDelete();
+                        if (hasGps && !sAcc.isEmpty()) {
+                            store.saveBoxLocationRespectingManual("acct:" + sAcc, lat, lng, acc, locLbl, cleanAuthor, locSrc);
+                        }
+                        updatedRecords++;
                     }
                 }
-                // Copy BOTH survey box near-photo AND street far-photo to main box_photos if main box lacks them
-                if (!boxNo.isEmpty()) {
+
+                if (syncedBoxKeys.isEmpty() && !boxNo.isEmpty()) syncedBoxKeys.add(boxNo);
+                boolean boxGpsWritten = false;
+                for (String targetKey : syncedBoxKeys) {
+                    if (hasGps) {
+                        if (store.saveBoxLocationRespectingManual(targetKey, lat, lng, acc, locLbl, cleanAuthor, locSrc)) {
+                            boxGpsWritten = true;
+                        }
+                    }
+                    if (!remark.isEmpty()) {
+                        try (SQLiteStatement pr = d.compileStatement(
+                                "INSERT OR IGNORE INTO box_profiles(boxAsset,tags,note,updatedAt,author) VALUES(?,?,?,?,?)")) {
+                            pr.bindString(1, targetKey);
+                            pr.bindString(2, "[]");
+                            pr.bindString(3, remark);
+                            pr.bindLong(4, now);
+                            pr.bindString(5, cleanAuthor);
+                            pr.executeInsert();
+                        }
+                    }
+                    // Copy BOTH survey box near-photo AND street far-photo to main box_photos if main box lacks them
                     String[][] photoPairs = {
-                            {"survey:" + bx.getString("id"), boxNo, bx.optBoolean("hasPhoto", false) ? "1" : ""},
-                            {"survey:" + bx.getString("id") + ":street", boxNo + ":street", bx.optBoolean("hasStreetPhoto", false) ? "1" : ""}
+                            {"survey:" + bx.getString("id"), targetKey, bx.optBoolean("hasPhoto", false) ? "1" : ""},
+                            {"survey:" + bx.getString("id") + ":street", targetKey + ":street", bx.optBoolean("hasStreetPhoto", false) ? "1" : ""}
                     };
                     for (String[] pair : photoPairs) {
                         if (pair[2].isEmpty()) continue;
@@ -897,47 +1007,7 @@ public final class BoxSurveyRepository {
                         } catch (Exception ignored) {}
                     }
                 }
-
-                JSONArray slots = bx.optJSONArray("slots");
-                if (slots == null) continue;
-                for (int j = 0; j < slots.length(); j++) {
-                    JSONObject s = slots.getJSONObject(j);
-                    if (!"meter".equals(s.optString("state"))) continue;
-                    String sAcc = s.optString("account", "").trim();
-                    String sAsset = s.optString("asset", "").trim();
-                    long recId = -1;
-                    // Strictly account first, then meter asset
-                    if (!sAcc.isEmpty()) {
-                        try (Cursor rc = d.rawQuery("SELECT id FROM records WHERE dataset_id=? AND account=? COLLATE NOCASE LIMIT 1",
-                                new String[]{activeDb, sAcc})) {
-                            if (rc.moveToFirst()) recId = rc.getLong(0);
-                        }
-                    }
-                    if (recId < 0 && !sAsset.isEmpty()) {
-                        try (Cursor rc = d.rawQuery("SELECT id,account FROM records WHERE dataset_id=? AND asset=? COLLATE NOCASE LIMIT 1",
-                                new String[]{activeDb, sAsset})) {
-                            if (rc.moveToFirst()) {
-                                recId = rc.getLong(0);
-                                if (sAcc.isEmpty()) sAcc = rc.getString(1);
-                            }
-                        }
-                    }
-                    if (recId < 0) {
-                        unmatched++;
-                        continue;
-                    }
-                    upRec.clearBindings();
-                    upRec.bindString(1, boxNo);
-                    upRec.bindString(2, String.valueOf(s.optInt("rowNo")));
-                    upRec.bindString(3, String.valueOf(s.optInt("colNo")));
-                    upRec.bindString(4, activeDb);
-                    upRec.bindLong(5, recId);
-                    upRec.executeUpdateDelete();
-                    if (hasGps && !sAcc.isEmpty()) {
-                        store.saveBoxLocation("acct:" + sAcc, lat, lng, acc, locLbl, cleanAuthor, locSrc);
-                    }
-                    updatedRecords++;
-                }
+                if (boxGpsWritten) gpsSyncedBoxes++;
             }
             d.setTransactionSuccessful();
         } finally {
@@ -950,6 +1020,23 @@ public final class BoxSurveyRepository {
                 .put("updatedRecords", updatedRecords)
                 .put("gpsSyncedBoxes", gpsSyncedBoxes)
                 .put("unmatchedMeters", unmatched);
+    }
+
+    private static String updateRawBoxRowCol(String rawJson, int boxCol, String boxVal, int rowCol, String rowVal, int colCol, String colVal) {
+        if (rawJson == null || rawJson.isEmpty() || (boxCol < 0 && rowCol < 0 && colCol < 0)) {
+            return rawJson == null ? "[]" : rawJson;
+        }
+        try {
+            JSONArray arr = new JSONArray(rawJson);
+            int maxIdx = Math.max(boxCol, Math.max(rowCol, colCol));
+            while (arr.length() <= maxIdx) arr.put("");
+            if (boxCol >= 0) arr.put(boxCol, boxVal == null ? "" : boxVal);
+            if (rowCol >= 0) arr.put(rowCol, rowVal == null ? "" : rowVal);
+            if (colCol >= 0) arr.put(colCol, colVal == null ? "" : colVal);
+            return arr.toString();
+        } catch (Exception e) {
+            return rawJson;
+        }
     }
 
     private void recomputeSlotRowCols(SQLiteDatabase d, String boxId, int gridCols) {

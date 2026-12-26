@@ -416,40 +416,15 @@ public final class GnssPrecisionEngine {
             // 2. Check fresh cached NETWORK_PROVIDER / FUSED_PROVIDER (<= 25s old) for near-instant indoor response
             Location cachedHybrid = findFreshHybridCache();
             if (cachedHybrid != null) {
-                deliverFastHybrid(myToken, cachedHybrid.getLatitude(), cachedHybrid.getLongitude(),
-                        cachedHybrid.getAccuracy(), "network", gpsEnabled);
                 if (gpsEnabled) {
                     startSilentGpsTail(myToken, SILENT_UPGRADE_MS);
-                } else {
-                    finishSilentUpgrade(myToken, false);
                 }
+                deliverFastHybrid(myToken, cachedHybrid.getLatitude(), cachedHybrid.getLongitude(),
+                        cachedHybrid.getAccuracy(), "network", upgradeGpsListener != null);
                 return;
             }
 
-            // 3. No fresh cache: race NETWORK_PROVIDER (fast) and GPS_PROVIDER (precise) concurrently
-            if (netEnabled) {
-                upgradeNetListener = new LocationListener() {
-                    @Override public void onLocationChanged(Location loc) {
-                        if (!upgradeActive || myToken != upgradeToken || !isValidHybridLocation(loc)) return;
-                        pendingNetCandidate = loc;
-                        // Give GPS a tiny 400ms grace only if GPS is already warmed; else deliver immediately!
-                        if (!fastDelivered) {
-                            deliverFastHybrid(myToken, loc.getLatitude(), loc.getLongitude(),
-                                    loc.getAccuracy(), "network", gpsEnabled);
-                            stopNetListener();
-                        }
-                    }
-                    @Override public void onStatusChanged(String p, int s, Bundle e) {}
-                    @Override public void onProviderEnabled(String p) {}
-                    @Override public void onProviderDisabled(String p) {}
-                };
-                try {
-                    lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 500L, 0f, upgradeNetListener, Looper.getMainLooper());
-                } catch (Throwable ignored) {
-                    upgradeNetListener = null;
-                }
-            }
-
+            // 3. No fresh cache: register GPS_PROVIDER first so gpsListening is accurately known before NETWORK races
             if (gpsEnabled) {
                 registerGnssCallbackIfNeeded();
                 upgradeGpsListener = new LocationListener() {
@@ -458,14 +433,10 @@ public final class GnssPrecisionEngine {
                         pushWarmSample(loc);
                         if (!fastDelivered) {
                             upgradeSamples.add(new FixSample(loc.getLatitude(), loc.getLongitude(), loc.getAccuracy(), SystemClock.elapsedRealtime()));
+                            boolean wantMore = loc.getAccuracy() > 3.5;
                             deliverFastHybrid(myToken, loc.getLatitude(), loc.getLongitude(),
-                                    loc.getAccuracy(), "gnss", loc.getAccuracy() > 3.5);
+                                    loc.getAccuracy(), "gnss", wantMore);
                             stopNetListener();
-                            if (loc.getAccuracy() <= 3.5) {
-                                finishSilentUpgrade(myToken, false);
-                            } else {
-                                scheduleSilentEnd(myToken, SILENT_UPGRADE_MS);
-                            }
                             return;
                         }
                         handleSilentGpsFrame(myToken, loc);
@@ -480,20 +451,44 @@ public final class GnssPrecisionEngine {
                     upgradeGpsListener = null;
                 }
             }
+            final boolean gpsListening = (upgradeGpsListener != null);
+
+            if (netEnabled) {
+                upgradeNetListener = new LocationListener() {
+                    @Override public void onLocationChanged(Location loc) {
+                        if (!upgradeActive || myToken != upgradeToken || !isValidHybridLocation(loc)) return;
+                        pendingNetCandidate = loc;
+                        if (!fastDelivered) {
+                            stopNetListener();
+                            deliverFastHybrid(myToken, loc.getLatitude(), loc.getLongitude(),
+                                    loc.getAccuracy(), "network", gpsListening);
+                        }
+                    }
+                    @Override public void onStatusChanged(String p, int s, Bundle e) {}
+                    @Override public void onProviderEnabled(String p) {}
+                    @Override public void onProviderDisabled(String p) {}
+                };
+                try {
+                    lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 500L, 0f, upgradeNetListener, Looper.getMainLooper());
+                } catch (Throwable ignored) {
+                    upgradeNetListener = null;
+                }
+            }
 
             upgradeFastDeadlineTask = () -> {
                 if (!upgradeActive || myToken != upgradeToken || fastDelivered) return;
                 if (pendingNetCandidate != null) {
-                    deliverFastHybrid(myToken, pendingNetCandidate.getLatitude(), pendingNetCandidate.getLongitude(),
-                            pendingNetCandidate.getAccuracy(), "network", gpsEnabled);
+                    Location cand = pendingNetCandidate;
                     stopNetListener();
+                    deliverFastHybrid(myToken, cand.getLatitude(), cand.getLongitude(),
+                            cand.getAccuracy(), "network", gpsListening);
                 } else {
                     // Fallback to slightly older network cache (<= 5 min) just so UI doesn't stall indoors
                     Location fallbackNet = findFallbackNetworkCache(300_000L);
                     if (fallbackNet != null) {
-                        deliverFastHybrid(myToken, fallbackNet.getLatitude(), fallbackNet.getLongitude(),
-                                fallbackNet.getAccuracy(), "network", gpsEnabled);
                         stopNetListener();
+                        deliverFastHybrid(myToken, fallbackNet.getLatitude(), fallbackNet.getLongitude(),
+                                fallbackNet.getAccuracy(), "network", gpsListening);
                     }
                 }
             };
@@ -557,11 +552,14 @@ public final class GnssPrecisionEngine {
         currentBestAcc = acc;
         if (upgradeFastDeadlineTask != null) { main.removeCallbacks(upgradeFastDeadlineTask); upgradeFastDeadlineTask = null; }
         if (upgradeHardTimeoutTask != null) { main.removeCallbacks(upgradeHardTimeoutTask); upgradeHardTimeoutTask = null; }
+        boolean canContinue = willUpgrade && upgradeGpsListener != null;
         if (upgradeCb != null) {
-            upgradeCb.onFastFix(lat, lng, acc, source, !willUpgrade);
+            upgradeCb.onFastFix(lat, lng, acc, source, !canContinue);
         }
-        if (willUpgrade && upgradeGpsListener != null) {
+        if (canContinue) {
             scheduleSilentEnd(myToken, SILENT_UPGRADE_MS);
+        } else {
+            finishSilentUpgrade(myToken, false);
         }
     }
 

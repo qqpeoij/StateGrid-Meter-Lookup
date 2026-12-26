@@ -721,11 +721,14 @@ public final class MeterCheckScannerActivity extends Activity implements Texture
 
     @Override public void onSurfaceTextureUpdated(SurfaceTexture st) {}
 
+    private boolean gnssWarmupHeld;
+
     @Override protected void onResume() {
         super.onResume();
         try {
-            if (cn.tongshi.lookup.core.location.GnssPrecisionEngine.hasFinePermission(this)) {
+            if (!gnssWarmupHeld && cn.tongshi.lookup.core.location.GnssPrecisionEngine.hasFinePermission(this)) {
                 cn.tongshi.lookup.core.location.GnssPrecisionEngine.getInstance(this).startWarmup();
+                gnssWarmupHeld = true;
             }
         } catch (Throwable ignored) {}
         if (previewView != null && previewView.isAvailable()
@@ -738,7 +741,10 @@ public final class MeterCheckScannerActivity extends Activity implements Texture
     @Override protected void onPause() {
         ui.removeCallbacks(resumeContinuousFocusRunnable);
         ui.removeCallbacks(hideJumpPillRunnable);
-        try { cn.tongshi.lookup.core.location.GnssPrecisionEngine.getInstance(this).stopWarmup(); } catch (Throwable ignored) {}
+        if (gnssWarmupHeld) {
+            gnssWarmupHeld = false;
+            try { cn.tongshi.lookup.core.location.GnssPrecisionEngine.getInstance(this).stopWarmup(); } catch (Throwable ignored) {}
+        }
         releaseCamera();
         super.onPause();
     }
@@ -747,7 +753,10 @@ public final class MeterCheckScannerActivity extends Activity implements Texture
         destroyed.set(true);
         ui.removeCallbacks(resumeContinuousFocusRunnable);
         ui.removeCallbacks(hideJumpPillRunnable);
-        try { cn.tongshi.lookup.core.location.GnssPrecisionEngine.getInstance(this).stopWarmup(); } catch (Throwable ignored) {}
+        if (gnssWarmupHeld) {
+            gnssWarmupHeld = false;
+            try { cn.tongshi.lookup.core.location.GnssPrecisionEngine.getInstance(this).stopWarmup(); } catch (Throwable ignored) {}
+        }
         releaseCamera();
         decoderExec.shutdownNow();
         photoExec.shutdownNow();

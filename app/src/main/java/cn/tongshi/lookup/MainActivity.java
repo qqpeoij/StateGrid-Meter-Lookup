@@ -91,7 +91,7 @@ public class MainActivity extends Activity {
     private boolean pageFinished,homeRequested,dialReturnPending,updateCheckedThisRun,appLockedNow,lockDialogShowing;
     private long lastStoppedAt,openingSequence;
     private float rawSystemFontScale=1.0f;
-    private String pendingLocBox,pendingLocLabel,pendingLocId,pendingLocAccount="",pendingLocAsset="",pendingNearbyDbId,pendingNearbyId;
+    private String pendingLocBox,pendingLocLabel,pendingLocId,pendingLocAccount="",pendingLocAsset="",pendingLocMode="converge",pendingLocTargetMode="detail",pendingLocBoxId="",pendingNearbyDbId,pendingNearbyId;
     private JSONObject pendingRemoteNotice;
     private String pendingPhotoDbId,pendingPhotoAccount,pendingPhotoName,pendingPhotoTail,pendingPhotoBox,pendingPhotoTempName;
     private long pendingPhotoRecordId;
@@ -144,7 +144,7 @@ public class MainActivity extends Activity {
         web.addJavascriptInterface(new Bridge(),"Android");
         coreBridge=new cn.tongshi.lookup.core.bridge.BridgeRouter(this,web)
                 .register("system.info",params->new JSONObject()
-                        .put("version","4.5.0")
+                        .put("version","4.5.1")
                         .put("schemaVersion",cn.tongshi.lookup.core.db.SchemaMigrations.TARGET_SCHEMA_VERSION)
                         .put("sdkInt",Build.VERSION.SDK_INT))
                 .register("card.setCols",params->store.setHomeCardColumns(params.optString("colsCsv","")))
@@ -2196,6 +2196,7 @@ public class MainActivity extends Activity {
         },"tongshi-auto-gps").start();
     }
     private void requestSaveBoxLocation(String boxAsset,String account,String asset,String label,String callbackId){
+        pendingLocMode="converge";pendingLocTargetMode="detail";pendingLocBoxId="";
         pendingLocBox=boxAsset;pendingLocAccount=account==null?"":account;pendingLocAsset=asset==null?"":asset;pendingLocLabel=label;pendingLocId=callbackId;
         if(cn.tongshi.lookup.core.location.GnssPrecisionEngine.isCoarseOnly(this)){
             showCoarseLocationWarningDialog();
@@ -2222,6 +2223,7 @@ public class MainActivity extends Activity {
             return;
         }
         if(!cn.tongshi.lookup.core.location.GnssPrecisionEngine.hasFinePermission(this)){
+            pendingLocMode="converge";pendingLocTargetMode=targetMode==null?"detail":targetMode;pendingLocBoxId="";
             pendingLocBox=boxAsset;pendingLocAccount=account;pendingLocAsset=asset;pendingLocLabel=label;pendingLocId="";
             requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION,Manifest.permission.ACCESS_COARSE_LOCATION},REQ_LOCATION);
             return;
@@ -2294,6 +2296,7 @@ public class MainActivity extends Activity {
             return;
         }
         if(!cn.tongshi.lookup.core.location.GnssPrecisionEngine.hasFinePermission(this)){
+            pendingLocMode="fast";pendingLocTargetMode=targetMode==null?"detail":targetMode;pendingLocBoxId=boxId==null?"":boxId;
             pendingLocBox=boxAsset;pendingLocAccount=account;pendingLocAsset=asset;pendingLocLabel=label;pendingLocId="";
             requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION,Manifest.permission.ACCESS_COARSE_LOCATION},REQ_LOCATION);
             return;
@@ -2560,13 +2563,33 @@ public class MainActivity extends Activity {
                     }
                     byte[] bytes=bos.toByteArray();
                     if(bytes.length>64){
-                        try(FileOutputStream fos=new FileOutputStream(cached)){fos.write(bytes);}
+                        File tmp=new File(cacheDir,cached.getName()+"."+Thread.currentThread().getId()+".tmp");
+                        try(FileOutputStream fos=new FileOutputStream(tmp)){fos.write(bytes);fos.flush();}
+                        if(!tmp.renameTo(cached)){
+                            //noinspection ResultOfMethodCallIgnored
+                            tmp.delete();
+                        }
+                        trimMapTileCacheIfNeeded(cacheDir);
                         return new WebResourceResponse(mime,null,new ByteArrayInputStream(bytes));
                     }
                 }
             }finally{conn.disconnect();}
         }catch(Exception ignored){}
         return new WebResourceResponse("text/plain","UTF-8",404,"Tile unavailable",null,new ByteArrayInputStream(new byte[0]));
+    }
+    private final AtomicInteger tileWriteCounter=new AtomicInteger(0);
+    private void trimMapTileCacheIfNeeded(File cacheDir){
+        if(tileWriteCounter.incrementAndGet()%40!=0)return;
+        try{
+            File[] files=cacheDir.listFiles();
+            if(files==null||files.length<=450)return;
+            java.util.Arrays.sort(files,(a,b)->Long.compare(a.lastModified(),b.lastModified()));
+            int drop=files.length-300;
+            for(int i=0;i<drop;i++){
+                //noinspection ResultOfMethodCallIgnored
+                files[i].delete();
+            }
+        }catch(Throwable ignored){}
     }
     @SuppressWarnings("MissingPermission")
     private JSONObject resolveMapCenterHint() throws JSONException {
@@ -2963,10 +2986,20 @@ public class MainActivity extends Activity {
             if(provider!=null && results.length>0 && results[0]==android.content.pm.PackageManager.PERMISSION_GRANTED)saveImage(provider);
             else{savingImage.set(false);send("saveImage","",null,"未获得保存图片权限，可截图保存收款码。");}
         }else if(request==REQ_LOCATION){
-            boolean ok=false;
-            for(int r:results)if(r==PackageManager.PERMISSION_GRANTED)ok=true;
-            if(ok)fetchAndSaveLocation();
-            else send("boxLocationSaved",pendingLocId,null,"未授予位置权限，无法记录坐标");
+            if(cn.tongshi.lookup.core.location.GnssPrecisionEngine.hasFinePermission(this)){
+                if("fast".equals(pendingLocMode)){
+                    startFastHybridLocate(pendingLocTargetMode,pendingLocBox,pendingLocAccount,pendingLocAsset,pendingLocLabel,pendingLocBoxId);
+                }else{
+                    startInteractiveGnssConvergence(pendingLocTargetMode,pendingLocBox,pendingLocAccount,pendingLocAsset,pendingLocLabel);
+                }
+            }else if(cn.tongshi.lookup.core.location.GnssPrecisionEngine.isCoarseOnly(this)){
+                showCoarseLocationWarningDialog();
+                String ev="fast".equals(pendingLocMode)?"fastLocSaved":"boxLocationSaved";
+                send(ev,pendingLocId,null,"当前仅授予了模糊位置，请在系统设置中开启「确切位置」");
+            }else{
+                String ev="fast".equals(pendingLocMode)?"fastLocSaved":"boxLocationSaved";
+                send(ev,pendingLocId,null,"未授予位置权限，无法记录坐标");
+            }
         }else if(request==REQ_CAMERA_PHOTO){
             if(results.length>0&&results[0]==PackageManager.PERMISSION_GRANTED)launchCameraForPhoto();
             else toast("未授予相机权限，无法拍照留证");
@@ -3208,6 +3241,6 @@ public class MainActivity extends Activity {
         web.evaluateJavascript("window.handleBack ? window.handleBack() : false",handled->{if(!"true".equals(handled))moveTaskToBack(true);});
     }
     @Override protected void onPause(){super.onPause();if(web!=null)web.evaluateJavascript("window.persistState && window.persistState()",null);}
-    @Override protected void onDestroy(){destroyed=true;if(activeInstance==this)activeInstance=null;if(activeDataStore==store)activeDataStore=null;if(coreBridge!=null){coreBridge.shutdown();coreBridge=null;}if(web!=null){web.removeJavascriptInterface("TSCoreBridge");web.removeJavascriptInterface("Android");web.destroy();web=null;}
+    @Override protected void onDestroy(){destroyed=true;try{cn.tongshi.lookup.core.location.GnssPrecisionEngine eng=cn.tongshi.lookup.core.location.GnssPrecisionEngine.getInstance(this);eng.cancelSession();eng.cancelSilentUpgrade();}catch(Throwable ignored){}if(activeInstance==this)activeInstance=null;if(activeDataStore==store)activeDataStore=null;if(coreBridge!=null){coreBridge.shutdown();coreBridge=null;}if(web!=null){web.removeJavascriptInterface("TSCoreBridge");web.removeJavascriptInterface("Android");web.destroy();web=null;}
         searchExecutor.shutdownNow();worker.execute(()->{if(store!=null)store.close();});worker.shutdown();networkExecutor.shutdownNow();super.onDestroy();}
 }

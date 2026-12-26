@@ -416,7 +416,7 @@ public final class WebDavSync {
 
         JSONArray boxPhotoIndex = new JSONArray();
         try (Cursor c = db.rawQuery(
-                "SELECT boxAsset,sha1,updatedAt,COALESCE(author,'') FROM box_photos ORDER BY updatedAt DESC", null)) {
+                "SELECT boxAsset,sha1,updatedAt,COALESCE(author,'') FROM box_photos WHERE boxAsset NOT LIKE 'survey:%' COLLATE NOCASE ORDER BY updatedAt DESC", null)) {
             while (c.moveToNext()) {
                 boxPhotoIndex.put(new JSONObject()
                         .put("boxAsset", c.getString(0))
@@ -492,11 +492,15 @@ public final class WebDavSync {
         boolean customTagsMerged = false;
         Map<String, Long> localLocTs = new HashMap<>();
         Map<String, String> localLocSrc = new HashMap<>();
-        try (Cursor c = db.rawQuery("SELECT boxAsset,updatedAt,COALESCE(source,'') FROM box_locations", null)) {
+        Map<String, Double> localLocAcc = new HashMap<>();
+        try (Cursor c = db.rawQuery("SELECT boxAsset,updatedAt,COALESCE(source,''),accuracy FROM box_locations", null)) {
             while (c.moveToNext()) {
                 String k = c.getString(0).trim().toLowerCase(Locale.ROOT);
                 localLocTs.put(k, c.getLong(1));
                 localLocSrc.put(k, c.getString(2));
+                double acc = 0;
+                try { acc = Double.parseDouble(c.getString(3)); } catch (Exception ignored) {}
+                localLocAcc.put(k, acc);
             }
         }
         Map<String, Long> localDelTs = new HashMap<>();
@@ -555,14 +559,19 @@ public final class WebDavSync {
                         Long delTs = localDelTs.get(key);
                         if (delTs != null && delTs >= remoteTs) continue;
                         String curSrc = localLocSrc.get(key);
-                        if ("manual".equalsIgnoreCase(curSrc) && "auto".equalsIgnoreCase(remoteSrc)) continue;
+                        double curAcc = localLocAcc.containsKey(key) ? localLocAcc.get(key) : 0.0;
+                        double remoteAcc = lo.optDouble("accuracy", 0);
+                        boolean localManual = DataStore.isManualCalibrated(curSrc, curAcc);
+                        boolean remoteManual = DataStore.isManualCalibrated(remoteSrc, remoteAcc);
+                        // Protect local manual (±1m) pin from ANY non-manual remote source (auto/network/gnss/kml/legacy)
+                        if (localManual && !remoteManual) continue;
                         Long curTs = localLocTs.get(key);
                         if (curTs != null && curTs >= remoteTs) continue;
                         st.clearBindings();
                         st.bindString(1, box);
                         st.bindString(2, String.valueOf(lat));
                         st.bindString(3, String.valueOf(lng));
-                        st.bindString(4, String.valueOf(lo.optDouble("accuracy", 0)));
+                        st.bindString(4, String.valueOf(remoteAcc));
                         st.bindString(5, trimMax(lo.optString("label", ""), 120));
                         st.bindLong(6, remoteTs);
                         st.bindString(7, trimMax(lo.optString("author", ""), 24));
@@ -570,6 +579,7 @@ public final class WebDavSync {
                         st.executeInsert();
                         localLocTs.put(key, remoteTs);
                         localLocSrc.put(key, remoteSrc);
+                        localLocAcc.put(key, remoteAcc);
                         locMerged++;
                     }
                 }
@@ -973,7 +983,7 @@ public final class WebDavSync {
             try (Cursor c = db.rawQuery("SELECT key,value FROM meta WHERE key LIKE 'uploadedBoxImg:%'", null)) {
                 while (c.moveToNext()) uploadedSha.put(c.getString(0), c.getString(1));
             } catch (RuntimeException ignored) {}
-            try (Cursor c = db.rawQuery("SELECT boxAsset,sha1,jpeg_b64 FROM box_photos WHERE sha1<>'' AND jpeg_b64<>''", null)) {
+            try (Cursor c = db.rawQuery("SELECT boxAsset,sha1,jpeg_b64 FROM box_photos WHERE sha1<>'' AND jpeg_b64<>'' AND boxAsset NOT LIKE 'survey:%' COLLATE NOCASE", null)) {
                 while (c.moveToNext()) {
                     String box = c.getString(0);
                     String sha = c.getString(1);

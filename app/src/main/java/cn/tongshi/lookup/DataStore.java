@@ -3135,30 +3135,118 @@ public final class DataStore {
         requireReady();
         String target = (databaseId == null || databaseId.isEmpty()) ? activeId : databaseId;
         boolean hasOrigin = !Double.isNaN(curLat) && !Double.isNaN(curLng) && (Math.abs(curLat) > 0.0001 || Math.abs(curLng) > 0.0001);
-        List<JSONObject> list = new ArrayList<>();
+        List<Object[]> rawRows = new ArrayList<>();
+        Set<String> presentBoxKeys = new HashSet<>();
         try (Cursor c = db.rawQuery("SELECT boxAsset,lat,lng,accuracy,label,updatedAt FROM box_locations", null)) {
             while (c.moveToNext()) {
                 String box = c.getString(0);
-                if (box.toLowerCase(Locale.ROOT).contains("#alt")) continue;
+                if (box == null || box.trim().isEmpty()) continue;
+                String low = box.trim().toLowerCase(Locale.ROOT);
+                if (low.contains("#alt")) continue;
                 double lat = Double.parseDouble(c.getString(1));
                 double lng = Double.parseDouble(c.getString(2));
                 double acc = Double.parseDouble(c.getString(3));
                 String label = c.getString(4);
                 long updatedAt = c.getLong(5);
-                long meters = target.isEmpty() ? 0 : count("SELECT COUNT(*) FROM records WHERE dataset_id=? AND boxAsset=? COLLATE NOCASE", new String[]{target, box});
-                String sampleArea = "", sampleName = "";
+                rawRows.add(new Object[]{box.trim(), lat, lng, acc, label, updatedAt});
+                if (!low.startsWith("acct:") && !low.startsWith("meter:")) {
+                    presentBoxKeys.add(low);
+                }
+            }
+        }
+        List<JSONObject> list = new ArrayList<>();
+        Set<String> emittedKeys = new HashSet<>();
+        for (Object[] row : rawRows) {
+            String key = (String) row[0];
+            String low = key.toLowerCase(Locale.ROOT);
+            double lat = (Double) row[1];
+            double lng = (Double) row[2];
+            double acc = (Double) row[3];
+            String label = (String) row[4];
+            long updatedAt = (Long) row[5];
+
+            String displayBox = key;
+            String kind = "box";
+            long meters = 0;
+            long recordId = 0;
+            String sampleArea = "", sampleName = "";
+
+            if (low.startsWith("acct:")) {
+                String accNo = key.substring(5).trim();
+                kind = "account";
+                if (!target.isEmpty() && !accNo.isEmpty()) {
+                    try (Cursor sc = db.rawQuery(
+                            "SELECT id,name,area,boxAsset FROM records WHERE dataset_id=? AND account=? COLLATE NOCASE LIMIT 1",
+                            new String[]{target, accNo})) {
+                        if (sc.moveToFirst()) {
+                            recordId = sc.getLong(0);
+                            sampleName = cn.tongshi.lookup.core.repo.BoxAssetSanitizer.cleanCell(sc.getString(1));
+                            sampleArea = cn.tongshi.lookup.core.repo.BoxAssetSanitizer.cleanCell(sc.getString(2));
+                            String recBox = cn.tongshi.lookup.core.repo.BoxAssetSanitizer.cleanBoxAsset(sc.getString(3));
+                            if (!recBox.isEmpty()) {
+                                String recBoxLow = recBox.toLowerCase(Locale.ROOT);
+                                // Avoid duplicate entry when this customer's box is already in box_locations!
+                                if (presentBoxKeys.contains(recBoxLow) || !emittedKeys.add("box:" + recBoxLow)) {
+                                    continue;
+                                }
+                                displayBox = recBox;
+                                kind = "box";
+                                meters = count("SELECT COUNT(*) FROM records WHERE dataset_id=? AND boxAsset=? COLLATE NOCASE", new String[]{target, recBox});
+                            } else {
+                                displayBox = sampleName.isEmpty() ? ("户号 " + accNo) : sampleName;
+                                meters = 1;
+                            }
+                        } else {
+                            // Orphan acct: key not in active dataset — skip clutter if any box locations exist
+                            continue;
+                        }
+                    }
+                } else {
+                    continue;
+                }
+            } else if (low.startsWith("meter:")) {
+                String assetNo = key.substring(6).trim();
+                kind = "meter";
+                if (!target.isEmpty() && !assetNo.isEmpty()) {
+                    try (Cursor sc = db.rawQuery(
+                            "SELECT id,name,area,boxAsset FROM records WHERE dataset_id=? AND asset=? COLLATE NOCASE LIMIT 1",
+                            new String[]{target, assetNo})) {
+                        if (sc.moveToFirst()) {
+                            recordId = sc.getLong(0);
+                            sampleName = cn.tongshi.lookup.core.repo.BoxAssetSanitizer.cleanCell(sc.getString(1));
+                            sampleArea = cn.tongshi.lookup.core.repo.BoxAssetSanitizer.cleanCell(sc.getString(2));
+                            String recBox = cn.tongshi.lookup.core.repo.BoxAssetSanitizer.cleanBoxAsset(sc.getString(3));
+                            if (!recBox.isEmpty() && presentBoxKeys.contains(recBox.toLowerCase(Locale.ROOT))) {
+                                continue;
+                            }
+                            displayBox = sampleName.isEmpty() ? ("电表 " + assetNo) : sampleName;
+                            meters = 1;
+                        } else {
+                            continue;
+                        }
+                    }
+                } else {
+                    continue;
+                }
+            } else {
+                if (!emittedKeys.add("box:" + low)) continue;
+                meters = target.isEmpty() ? 0 : count("SELECT COUNT(*) FROM records WHERE dataset_id=? AND boxAsset=? COLLATE NOCASE", new String[]{target, key});
                 if (meters > 0) {
-                    try (Cursor sc = db.rawQuery("SELECT name,area FROM records WHERE dataset_id=? AND boxAsset=? COLLATE NOCASE LIMIT 1", new String[]{target, box})) {
-                        if (sc.moveToFirst()) { sampleName = sc.getString(0); sampleArea = sc.getString(1); }
+                    try (Cursor sc = db.rawQuery("SELECT name,area FROM records WHERE dataset_id=? AND boxAsset=? COLLATE NOCASE LIMIT 1", new String[]{target, key})) {
+                        if (sc.moveToFirst()) {
+                            sampleName = cn.tongshi.lookup.core.repo.BoxAssetSanitizer.cleanCell(sc.getString(0));
+                            sampleArea = cn.tongshi.lookup.core.repo.BoxAssetSanitizer.cleanCell(sc.getString(1));
+                        }
                     }
                 }
-                double dist = hasOrigin ? CoordTransform.haversineMeters(curLat, curLng, lat, lng) : -1;
-                list.add(new JSONObject()
-                        .put("boxAsset", box).put("lat", lat).put("lng", lng).put("accuracy", acc)
-                        .put("label", label).put("updatedAt", updatedAt).put("meterCount", meters)
-                        .put("sampleName", sampleName).put("sampleArea", sampleArea)
-                        .put("distanceMeters", dist < 0 ? -1 : Math.round(dist)));
             }
+            double dist = hasOrigin ? CoordTransform.haversineMeters(curLat, curLng, lat, lng) : -1;
+            list.add(new JSONObject()
+                    .put("boxAsset", displayBox).put("kind", kind).put("recordId", recordId)
+                    .put("lat", lat).put("lng", lng).put("accuracy", acc)
+                    .put("label", label).put("updatedAt", updatedAt).put("meterCount", meters)
+                    .put("sampleName", sampleName).put("sampleArea", sampleArea)
+                    .put("distanceMeters", dist < 0 ? -1 : Math.round(dist)));
         }
         list.sort((a, b) -> {
             long da = a.optLong("distanceMeters", -1), db2 = b.optLong("distanceMeters", -1);
@@ -6003,6 +6091,34 @@ public final class DataStore {
                     .put("boxAsset", cn.tongshi.lookup.core.repo.BoxAssetSanitizer.cleanBoxAsset(c.getString(5)))
                     .put("voltage", voltage);
         }
+    }
+
+    public synchronized int[] findBoxRowColIndices(String datasetId) {
+        requireReady();
+        String[] h = loadDatasetHeaders(datasetId);
+        List<String> list = java.util.Arrays.asList(h);
+        return new int[]{
+                CsvParser.findBoxAssetColumn(list),
+                CsvParser.findBoxRowColumn(list),
+                CsvParser.findBoxColumnColumn(list)
+        };
+    }
+
+    /** Saves a location key while protecting any existing manual (±1m) calibration unless incoming is also manual. */
+    public synchronized boolean saveBoxLocationRespectingManual(
+            String key, double lat, double lng, double accuracy, String label, String author, String source)
+            throws JSONException {
+        requireReady();
+        String k = key == null ? "" : key.trim();
+        if (k.isEmpty()) return false;
+        JSONObject ex = getBoxLocation(k);
+        if (ex != null) {
+            boolean exManual = isManualCalibrated(ex.optString("source", ""), ex.optDouble("accuracy", 0));
+            boolean inManual = isManualCalibrated(source, accuracy);
+            if (exManual && !inManual) return false;
+        }
+        saveBoxLocation(k, lat, lng, accuracy, label, author, source);
+        return true;
     }
 
     public synchronized String getActiveDatasetIdSafe() {

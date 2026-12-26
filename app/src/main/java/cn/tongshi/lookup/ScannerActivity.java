@@ -665,13 +665,16 @@ public final class ScannerActivity extends Activity implements SurfaceHolder.Cal
                 .show();
     }
 
+    private boolean gnssWarmupHeld;
+
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
         if (finished) return;
         try {
-            if (cn.tongshi.lookup.core.location.GnssPrecisionEngine.hasFinePermission(this)) {
+            if (!gnssWarmupHeld && cn.tongshi.lookup.core.location.GnssPrecisionEngine.hasFinePermission(this)) {
                 cn.tongshi.lookup.core.location.GnssPrecisionEngine.getInstance(this).startWarmup();
+                gnssWarmupHeld = true;
             }
         } catch (Throwable ignored) {}
         if (beepEnabled && !mutedWarnShown && ScanSoundPlayer.isActiveStreamMuted(this)) {
@@ -703,7 +706,10 @@ public final class ScannerActivity extends Activity implements SurfaceHolder.Cal
 
     @Override protected void onPause() {
         resumed = false;
-        try { cn.tongshi.lookup.core.location.GnssPrecisionEngine.getInstance(this).stopWarmup(); } catch (Throwable ignored) {}
+        if (gnssWarmupHeld) {
+            gnssWarmupHeld = false;
+            try { cn.tongshi.lookup.core.location.GnssPrecisionEngine.getInstance(this).stopWarmup(); } catch (Throwable ignored) {}
+        }
         closeCamera();
         // Never deliver a decoded image into another app or after the user leaves this screen.
         if (photoDecoding || ocrDecoding) {
