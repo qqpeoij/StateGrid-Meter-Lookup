@@ -151,7 +151,7 @@
       visit:normalizeTagArray(src.visit,DEFAULT_CUSTOM_TAGS.visit)
     };
   }
-  const state={query:'',mode:'all',tab:'query',detailId:null,scroll:0,databaseId:'',fields:[],advanced:emptyAdvanced(),theme:'light',highContrast:false,fontScale:'normal',fontScaleUserSet:false,autoCollapse:true,defaultAllFields:false,dialNudge:true,boxFlipRows:true,boxFlipRowsUserSet:false,boxCopyFull:false,recentQueriesByDb:{},customFieldTags:null,detailOuterTools:null,customTaskTags:null,surveySpecs:null,uiPrefs:null};
+  const state={query:'',mode:'all',tab:'query',detailId:null,scroll:0,databaseId:'',fields:[],advanced:emptyAdvanced(),theme:'light',highContrast:false,fontScale:'normal',fontScaleUserSet:false,autoCollapse:true,defaultAllFields:false,dialNudge:true,boxFlipRows:true,boxFlipRowsUserSet:false,boxCopyFull:false,recentQueriesByDb:{},customFieldTags:null,detailOuterTools:null,customTaskTags:null,surveySpecs:null,lastSurveySpec:null,uiPrefs:null};
   const DEFAULT_SEARCH_PLACEHOLDER='户号 / 户名 / 电表资产号 / 表箱资产号';
   const MAX_RECENT_QUERIES=12;
   let ready=false,initializing=false,stateLoaded=false,statsLoaded=false,initialState={},requestSequence=0,generation=0,latestSearch='',latestDetail='',latestHistory='',latestStats='',latestDatabases='',latestDiagnostics='',latestMigrate='',latestSwitch='',latestDelete='',latestRename='',latestSuggest='',latestAdvCount='',latestPresets='',latestNote='',latestOtherDb='',latestDiff='',latestTasks='',taskFilter='all',taskTagFilter='',taskAddRecord=null,taskAddSelected=new Set(),tasksData=null,activePhoto=null,activeNotice=null,onboardingSlide=0,appLockState={enabled:false,biometric:true,biometricSupported:false},permStatus={camera:false,location:false,audio:false,storage:true,allGranted:false},detailEditMode=false,activeFieldEdit=null,activeBoxProfileKey='',selectedBoxProfileTags=new Set(),activeBoxPhotoKey='',activeBoxSummary=null,lastRequestedBoxSummaryKey='',currentRows=[],currentDetail=null,total=0,more=false,loading=false,importing=false,switching=false,historyRows=[],allDatabases=[],stats={},diagnosticsData=null,otherDbMatches=[],diffData=null,diffActiveTab='added',noteModalStatus='',timer=null,spinnerTimer=null,saveTimer=null,recentSettleTimer=null,isComposing=false,searchInputFocused=false,toastTimer=null,suggestTimer=null,suggestBlurTimer=null,countTimer=null,restoreScroll=null,requests={},provider='wechat',pendingImport=false,appOpenedPending=false,lastAppOpenToken='',pendingBarcode='',lastScanFromPhoto=false,lastBatchFromPhoto=false,pendingBatch=null,lastBatchCodes=[],resultContext={matchType:'',boxAsset:'',totalScanned:0,matchedBoxes:[],boxAudits:[],unmatched:[]},homeChromeCollapsed=false,chromeScrollFrame=0,chromeAnimating=false,chromeAnimTimer=0,chromeAnimToken=0,activeSuggest=null,suppressSuggestFocusOnce=false,suggestTouchMoved=false,suggestMultiMode={},filterPresets=[],boxHighlightId=null,boxHighlightScrolled=false,inputModalHandler=null,modalReturnFocus=null,advPreviewTotal=null,dialNudgeActive=false,confirmHandler=null,nativeSettings={scanBeepEnabled:true,scanSoundLoud:true,scanAudioStream:'media',scanVibrateEnabled:true,scanDefaultTorch:false,scanCloseupZoom:false,autoCheckUpdate:true,scanTtsEnabled:true,scanTtsFields:'name,tail',scanTtsTailLen:5,autoScanGps:true,webDavConfigured:false,webDavUrl:'',webDavUser:'',webDavPassMasked:'',webDavHasKey:false,webDavAutoSync:true,webDavLastSyncAt:0,webDavAuthor:'',webDavPendingUpload:false,amapKey:'',amapKeySet:false,amapKeyMasked:'',batchCooldownMs:1800,preserveOnBackground:true,mediaMuted:false,streamMuted:false,streamPercent:80,alarmStream:false};
@@ -1148,6 +1148,7 @@
     if(Array.isArray(src.detailOuterTools))state.detailOuterTools=src.detailOuterTools.slice();
     if(Array.isArray(src.customTaskTags))state.customTaskTags=normalizeTagArray(src.customTaskTags,DEFAULT_TASK_TAGS);
     if(Array.isArray(src.surveySpecs)&&src.surveySpecs.length)state.surveySpecs=src.surveySpecs;
+    if(src.lastSurveySpec&&typeof src.lastSurveySpec==='object'&&src.lastSurveySpec.label)state.lastSurveySpec=src.lastSurveySpec;
     if(src.uiPrefs&&typeof src.uiPrefs==='object')state.uiPrefs=src.uiPrefs;
   }
   function scheduleDeferredInit(){
@@ -1176,8 +1177,8 @@
     {
       id:'box-survey',
       title:'新台区表箱建档',
-      badge:'新功能',
-      desc:'无库也能先扫资产号 · 几表位/空位统计 · 可视化行列 · 后期匹配回写',
+      badge:'一趟完活',
+      desc:'自动定位 · 零打字隐患标签 · 漏扫核对 · 群汇报 · 多人协作合并',
       icon:'box',
       action:()=>openSurveyView()
     },
@@ -2138,6 +2139,14 @@
     if(event.type==='silentGpsEnded'){handleSilentGpsEndedEvent(data);return}
     if(event.type==='kmlFileStaged'){if(event.error){toast(String(event.error),{type:'error'});return}if(data&&data.fileName){openOvitalModal('import');if($('ov-imp-file-pill')){$('ov-imp-file-pill').textContent='已选文件：'+data.fileName;$('ov-imp-file-pill').classList.remove('hidden');}runKmlImportPreview();}return}
     if(event.type==='surveyScanResult'){handleSurveyScanResult(data);return}
+    if(event.type==='surveyBundleMerged'){
+      if(event.error){toast(String(event.error),{type:'error'});return}
+      const d=data||{};
+      toast('协作包合并完成：新增 '+Number(d.boxesAdded||0)+' 箱、融合 '+Number(d.boxesMerged||0)+' 箱、新增 '+Number(d.metersAdded||0)+' 块表'+(Number(d.photosMerged||0)?'、补图 '+d.photosMerged+' 张':''),{type:'success'});
+      if(d.projectId)loadSurveyProject(d.projectId);
+      else loadSurveyProjects();
+      return;
+    }
     if(event.type==='autoGpsRecorded'){if(data&&data.saved&&data.addedAlt){const d=Number(data.distanceMeters||0);const distTxt=d>=1000?((d/1000).toFixed(1)+' 公里'):(d+' 米');const lbl=data.location&&data.location.label?(' · '+data.location.label):'';toast('检测到位置偏差约 '+distTxt+'，已保留原位置并新增备选位置'+lbl);if(currentDetail&&Array.isArray(data.allLocations)&&data.allLocations.length){const base=data.allLocations[0].boxAsset;if(currentDetail.boxAsset===base||('meter:'+currentDetail.asset)===base){currentDetail.boxLocation=data.allLocations[0];currentDetail.altLocations=data.allLocations.slice(1);renderDetail(currentDetail);}}scheduleAutoWebDavSync();return}if(data&&data.saved&&data.location){const acc=Math.round(Number(data.location.accuracy||0));const lbl=data.location.label?(' · '+data.location.label):'';toast('已自动记录 GPS 定位'+lbl+(acc>0?'（±'+acc+'m）':''));if(currentDetail&&(currentDetail.boxAsset===data.location.boxAsset||('meter:'+currentDetail.asset)===data.location.boxAsset)){currentDetail.boxLocation=data.location;renderDetail(currentDetail);}scheduleAutoWebDavSync();}return}
     if(event.type==='webDavSaved'){if(event.error){toast('配置保存或测试失败：'+String(event.error));if($('webdav-status'))$('webdav-status').textContent='连接失败：'+String(event.error);return}if(data&&data.settings){nativeSettings=Object.assign({},nativeSettings,data.settings);syncSettingsUI();}if($('webdav-pass'))$('webdav-pass').value='';toast('坚果云 / WebDAV 配置已保存并连接成功');return}
     if(event.type==='webDavConfigImported'){if(event.error){toast('二维码导入失败：'+String(event.error));return}if(data&&data.settings){nativeSettings=Object.assign({},nativeSettings,data.settings);syncSettingsUI();}toast('已通过二维码导入坚果云同步配置并验证连通');if(state.tab==='query')send('syncWebDavNow',[state.databaseId]);return}
@@ -2151,8 +2160,8 @@
     if(event.type==='boxPhotoSaved'){
       if(event.error){toast(String(event.error));return}
       const savedKey=String(data&&data.boxAsset||'');
-      if(svBox&&savedKey===('survey:'+svBox.id)){svBox.hasPhoto=true;svBox.photoSha1=String(data.sha1||'');renderSurveyBox();if($('box-photo-overlay')&&!$('box-photo-overlay').classList.contains('hidden')&&activeBoxPhotoKey===savedKey)$('box-photo-large').src='https://tongshi.local/box-photo?box='+encodeURIComponent(savedKey)+'&v='+encodeURIComponent(data.sha1||Date.now());toast('表箱近景照已保存',{type:'success'});return}
-      if(svBox&&savedKey===('survey:'+svBox.id+':street')){svBox.hasStreetPhoto=true;svBox.streetPhotoSha1=String(data.sha1||'');renderSurveyBox();if($('box-photo-overlay')&&!$('box-photo-overlay').classList.contains('hidden')&&activeBoxPhotoKey===savedKey)$('box-photo-large').src='https://tongshi.local/box-photo?box='+encodeURIComponent(savedKey)+'&v='+encodeURIComponent(data.sha1||Date.now());toast('街道远景照已保存',{type:'success'});return}
+      if(svBox&&savedKey===('survey:'+svBox.id)){svBox.hasPhoto=true;svBox.photoSha1=String(data.sha1||'');if(!svBox.hasStreetPhoto)svShowStreetChain=true;renderSurveyBox();if(!svBox.hasGps)triggerSurveyAutoLocate(svBox.id);if($('box-photo-overlay')&&!$('box-photo-overlay').classList.contains('hidden')&&activeBoxPhotoKey===savedKey)$('box-photo-large').src='https://tongshi.local/box-photo?box='+encodeURIComponent(savedKey)+'&v='+encodeURIComponent(data.sha1||Date.now());toast('表箱近景照已保存',{type:'success'});return}
+      if(svBox&&savedKey===('survey:'+svBox.id+':street')){svBox.hasStreetPhoto=true;svBox.streetPhotoSha1=String(data.sha1||'');svShowStreetChain=false;renderSurveyBox();if(!svBox.hasGps)triggerSurveyAutoLocate(svBox.id);if($('box-photo-overlay')&&!$('box-photo-overlay').classList.contains('hidden')&&activeBoxPhotoKey===savedKey)$('box-photo-large').src='https://tongshi.local/box-photo?box='+encodeURIComponent(savedKey)+'&v='+encodeURIComponent(data.sha1||Date.now());toast('街道远景照已保存',{type:'success'});return}
       const isStreet=savedKey.toLowerCase().endsWith(':street');
       const baseKey=isStreet?savedKey.slice(0,-7):savedKey;
       if(currentDetail){
@@ -2299,7 +2308,7 @@
   window.onScanAvailable=function(){if(ready&&!busy()){if(pendingBarcode)drainPendingBarcode();else if(Array.isArray(pendingBatch)&&pendingBatch.length)drainPendingBatch();else native('consumeScan')}};
   window.persistState=function(){if(state.query.trim()&&total>0)pushRecentQuery(state.query,state.mode);state.scroll=$('results-scroll').scrollTop;saveNow()};
   window.onAfterDial=function(){if(state.dialNudge&&!$('detail').classList.contains('hidden')&&currentDetail){dialNudgeActive=true;renderDetail(currentDetail);}};
-  window.handleBack=function(){if(busy())return true;if($('survey-more-menu')&&!$('survey-more-menu').classList.contains('hidden')){$('survey-more-menu').classList.add('hidden');if($('survey-more-btn'))$('survey-more-btn').setAttribute('aria-expanded','false');return true}if($('pin-tuner-modal')&&!$('pin-tuner-modal').classList.contains('hidden')){$('pin-tuner-modal').classList.add('hidden');return true}if($('gnss-modal')&&!$('gnss-modal').classList.contains('hidden')){cancelGnssModal();return true}if($('survey-slot-modal')&&!$('survey-slot-modal').classList.contains('hidden')){$('survey-slot-modal').classList.add('hidden');return true}if($('ovital-modal')&&!$('ovital-modal').classList.contains('hidden')){$('ovital-modal').classList.add('hidden');return true}if($('cat-tags-modal')&&!$('cat-tags-modal').classList.contains('hidden')){$('cat-tags-modal').classList.add('hidden');return true}if($('task-add-modal')&&!$('task-add-modal').classList.contains('hidden')){$('task-add-modal').classList.add('hidden');return true}if($('detail-more-menu')&&!$('detail-more-menu').classList.contains('hidden')){$('detail-more-menu').classList.add('hidden');if($('detail-more-btn'))$('detail-more-btn').setAttribute('aria-expanded','false');return true}if($('box-photo-overlay')&&!$('box-photo-overlay').classList.contains('hidden')){$('box-photo-overlay').classList.add('hidden');return true}if($('photo-overlay')&&!$('photo-overlay').classList.contains('hidden')){$('photo-overlay').classList.add('hidden');return true}if($('field-edit-modal')&&!$('field-edit-modal').classList.contains('hidden')){$('field-edit-modal').classList.add('hidden');activeFieldEdit=null;return true}if($('box-profile-modal')&&!$('box-profile-modal').classList.contains('hidden')){$('box-profile-modal').classList.add('hidden');return true}if($('tail-keypad-modal')&&!$('tail-keypad-modal').classList.contains('hidden')){$('tail-keypad-modal').classList.add('hidden');return true}if($('sms-template-modal')&&!$('sms-template-modal').classList.contains('hidden')){$('sms-template-modal').classList.add('hidden');return true}if($('area-stats-modal')&&!$('area-stats-modal').classList.contains('hidden')){$('area-stats-modal').classList.add('hidden');return true}if($('snapshots-modal')&&!$('snapshots-modal').classList.contains('hidden')){$('snapshots-modal').classList.add('hidden');return true}if($('task-import-modal')&&!$('task-import-modal').classList.contains('hidden')){$('task-import-modal').classList.add('hidden');return true}if($('nearby-modal')&&!$('nearby-modal').classList.contains('hidden')){$('nearby-modal').classList.add('hidden');return true}if($('privacy-modal')&&!$('privacy-modal').classList.contains('hidden')){$('privacy-modal').classList.add('hidden');return true}if($('tasks-modal')&&!$('tasks-modal').classList.contains('hidden')){$('tasks-modal').classList.add('hidden');return true}if($('onboarding-modal')&&!$('onboarding-modal').classList.contains('hidden')){finishOnboarding();return true}if($('diff-modal')&&!$('diff-modal').classList.contains('hidden')){$('diff-modal').classList.add('hidden');return true}if(!$('migrate-modal').classList.contains('hidden')){closeMigrateModal();return true}if(!$('note-modal').classList.contains('hidden')){closeNoteModal();return true}if(!$('input-modal').classList.contains('hidden')){closeInputModal();return true}if(!$('advanced-modal').classList.contains('hidden')){closeAdvanced(false);return true}if(!$('qr-overlay').classList.contains('hidden')){$('qr-overlay').classList.add('hidden');return true;}if(!$('confirm-modal').classList.contains('hidden')){$('confirm-modal').classList.add('hidden');return true}if(!$('detail').classList.contains('hidden')){closeDetail();return true}if($('view-survey')&&!$('view-survey').classList.contains('hidden')){handleSurveyBack();return true}if(state.tab!=='query'){if(state.tab==='settings'&&activeSettingsCat){activeSettingsCat='';syncSettingsView();return true}switchTab('query');return true}if(state.query.trim()){if(total>0)pushRecentQuery(state.query,state.mode);state.query='';if(state.mode==='scan'||state.mode==='boxExact')state.mode='all';$('search-input').value='';searchInputFocused=false;$('search-input').blur();updateFilters();search(false);return true}window.persistState();return false};
+  window.handleBack=function(){if(busy())return true;if(!$('confirm-modal').classList.contains('hidden')){$('confirm-modal').classList.add('hidden');return true}if(!$('input-modal').classList.contains('hidden')){closeInputModal();return true}if($('survey-more-menu')&&!$('survey-more-menu').classList.contains('hidden')){$('survey-more-menu').classList.add('hidden');if($('survey-more-btn'))$('survey-more-btn').setAttribute('aria-expanded','false');return true}if($('sv-trash-modal')&&!$('sv-trash-modal').classList.contains('hidden')){$('sv-trash-modal').classList.add('hidden');return true}if($('sv-leave-modal')&&!$('sv-leave-modal').classList.contains('hidden')){$('sv-leave-modal').classList.add('hidden');return true}if($('sv-collab-modal')&&!$('sv-collab-modal').classList.contains('hidden')){$('sv-collab-modal').classList.add('hidden');return true}if($('sv-area-pick-modal')&&!$('sv-area-pick-modal').classList.contains('hidden')){$('sv-area-pick-modal').classList.add('hidden');return true}if($('sv-missing-modal')&&!$('sv-missing-modal').classList.contains('hidden')){$('sv-missing-modal').classList.add('hidden');return true}if($('pin-tuner-modal')&&!$('pin-tuner-modal').classList.contains('hidden')){$('pin-tuner-modal').classList.add('hidden');return true}if($('gnss-modal')&&!$('gnss-modal').classList.contains('hidden')){cancelGnssModal();return true}if($('survey-slot-modal')&&!$('survey-slot-modal').classList.contains('hidden')){$('survey-slot-modal').classList.add('hidden');return true}if($('ovital-modal')&&!$('ovital-modal').classList.contains('hidden')){$('ovital-modal').classList.add('hidden');return true}if($('cat-tags-modal')&&!$('cat-tags-modal').classList.contains('hidden')){$('cat-tags-modal').classList.add('hidden');return true}if($('task-add-modal')&&!$('task-add-modal').classList.contains('hidden')){$('task-add-modal').classList.add('hidden');return true}if($('detail-more-menu')&&!$('detail-more-menu').classList.contains('hidden')){$('detail-more-menu').classList.add('hidden');if($('detail-more-btn'))$('detail-more-btn').setAttribute('aria-expanded','false');return true}if($('box-photo-overlay')&&!$('box-photo-overlay').classList.contains('hidden')){$('box-photo-overlay').classList.add('hidden');return true}if($('photo-overlay')&&!$('photo-overlay').classList.contains('hidden')){$('photo-overlay').classList.add('hidden');return true}if($('field-edit-modal')&&!$('field-edit-modal').classList.contains('hidden')){$('field-edit-modal').classList.add('hidden');activeFieldEdit=null;return true}if($('box-profile-modal')&&!$('box-profile-modal').classList.contains('hidden')){$('box-profile-modal').classList.add('hidden');return true}if($('tail-keypad-modal')&&!$('tail-keypad-modal').classList.contains('hidden')){$('tail-keypad-modal').classList.add('hidden');return true}if($('sms-template-modal')&&!$('sms-template-modal').classList.contains('hidden')){$('sms-template-modal').classList.add('hidden');return true}if($('area-stats-modal')&&!$('area-stats-modal').classList.contains('hidden')){$('area-stats-modal').classList.add('hidden');return true}if($('snapshots-modal')&&!$('snapshots-modal').classList.contains('hidden')){$('snapshots-modal').classList.add('hidden');return true}if($('task-import-modal')&&!$('task-import-modal').classList.contains('hidden')){$('task-import-modal').classList.add('hidden');return true}if($('nearby-modal')&&!$('nearby-modal').classList.contains('hidden')){$('nearby-modal').classList.add('hidden');return true}if($('privacy-modal')&&!$('privacy-modal').classList.contains('hidden')){$('privacy-modal').classList.add('hidden');return true}if($('tasks-modal')&&!$('tasks-modal').classList.contains('hidden')){$('tasks-modal').classList.add('hidden');return true}if($('onboarding-modal')&&!$('onboarding-modal').classList.contains('hidden')){finishOnboarding();return true}if($('diff-modal')&&!$('diff-modal').classList.contains('hidden')){$('diff-modal').classList.add('hidden');return true}if(!$('migrate-modal').classList.contains('hidden')){closeMigrateModal();return true}if(!$('note-modal').classList.contains('hidden')){closeNoteModal();return true}if(!$('input-modal').classList.contains('hidden')){closeInputModal();return true}if(!$('advanced-modal').classList.contains('hidden')){closeAdvanced(false);return true}if(!$('qr-overlay').classList.contains('hidden')){$('qr-overlay').classList.add('hidden');return true;}if(!$('confirm-modal').classList.contains('hidden')){$('confirm-modal').classList.add('hidden');return true}if(!$('detail').classList.contains('hidden')){closeDetail();return true}if($('view-survey')&&!$('view-survey').classList.contains('hidden')){handleSurveyBack();return true}if(state.tab!=='query'){if(state.tab==='settings'&&activeSettingsCat){activeSettingsCat='';syncSettingsView();return true}switchTab('query');return true}if(state.query.trim()){if(total>0)pushRecentQuery(state.query,state.mode);state.query='';if(state.mode==='scan'||state.mode==='boxExact')state.mode='all';$('search-input').value='';searchInputFocused=false;$('search-input').blur();updateFilters();search(false);return true}window.persistState();return false};
   $('search-input').value=state.query;updateFilters();switchTab(state.tab);
   $('search-input').addEventListener('compositionstart',()=>{isComposing=true});
   $('search-input').addEventListener('compositionend',e=>{isComposing=false;state.query=e.target.value;queueSearch()});
@@ -3475,6 +3484,16 @@
       toast(e.message||'定位失败，请检查定位权限',{type:'error'});
     });
   }
+  function triggerSurveyAutoLocate(boxId){
+    if(!window.TSBridge||!window.TSBridge.available())return;
+    if(!svBox||String(svBox.id)!==String(boxId)||svBox.hasGps||svBox.locSource==='manual')return;
+    const key='survey:'+String(boxId);
+    if(silentUpgradingKey===key)return;
+    silentUpgradingKey=key;
+    window.TSBridge.call('location.fastLocate',{targetMode:'survey',boxId:String(boxId),silent:true}).catch(()=>{
+      if(silentUpgradingKey===key)silentUpgradingKey='';
+    });
+  }
   function handleFastLocSavedEvent(err,data){
     if(err){
       silentUpgradingKey='';
@@ -3489,9 +3508,11 @@
       if(svBox.locSource==='manual'){silentUpgradingKey='';return;}
       if(!upg)silentUpgradingKey='';
       saveSurveyBoxPatch({lat:Number(data.lat),lng:Number(data.lng),accuracy:Number(data.accuracy||30),locSource:src||'network',locLabel:''});
-      toast(src==='gnss'
-        ?('🛰 卫星精定完成（±'+acc+'m）'+(upg?' · 后台继续收敛中':''))
-        :('📶 已快速定位（±'+acc+'m）'+(upg?' · 后台静默搜星升精中':'')),{type:'success'});
+      if(!data.silent){
+        toast(src==='gnss'
+          ?('🛰 卫星精定完成（±'+acc+'m）'+(upg?' · 后台继续收敛中':''))
+          :('📶 已快速定位（±'+acc+'m）'+(upg?' · 后台静默搜星升精中':'')),{type:'success'});
+      }
       return;
     }
     if(data.targetMode==='detail'){
@@ -3519,7 +3540,9 @@
       if(svBox.locSource==='manual')return;
       const oldA=Math.round(Number(svBox.accuracy||0));
       saveSurveyBoxPatch({lat:Number(data.lat),lng:Number(data.lng),accuracy:acc,locSource:'gnss',locLabel:''});
-      toast('🛰 已静默升精：'+(oldA>0?'±'+oldA+'m → ':'')+'±'+acc.toFixed(1)+'m',{type:'success'});
+      if(!oldA||acc<=oldA-2){
+        toast('🛰 坐标已静默升精：'+(oldA>0?'±'+oldA+'m → ':'')+'±'+acc.toFixed(1)+'m',{type:'success'});
+      }
       return;
     }
     if(data.targetMode==='detail'&&data.upgraded&&data.location){
@@ -3548,11 +3571,17 @@
     if(key&&silentUpgradingKey===key){
       silentUpgradingKey='';
       if(data.targetMode==='detail'&&currentDetail)renderDetail(currentDetail);
-      if(data.targetMode==='survey'&&svBox)renderSurveyBox();
+      if(data.targetMode==='survey'&&svBox){
+        const gt=$('survey-screen-box')&&$('survey-screen-box').querySelector('.sv-gps-txt');
+        if(gt){
+          if(svBox.hasGps)gt.textContent=gt.textContent.replace('·升精中…','');
+          else gt.textContent='📍 尚未记录位置';
+        }
+      }
     }
   }
 
-  /* --- v4.5.0 New District Meter Box Ledger Collection ("新台区表箱建档") --- */
+  /* --- v4.6.0 One-Trip Zero-Typing Box Survey ("新台区表箱建档") --- */
   const DEFAULT_SV_SPECS=[
     {label:'1位(1×1)',t:1,r:1,c:1},
     {label:'2位(1×2)',t:2,r:1,c:2},
@@ -3565,6 +3594,16 @@
     {label:'三相1位',t:1,r:1,c:1},
     {label:'三相2位',t:2,r:1,c:2},
     {label:'三相4位',t:4,r:2,c:2}
+  ];
+  const SV_BOX_ACCESS_TAGS=['路边好找','需带梯子','院内/需开门','锁坏/难开','高挂箱','墙角/巷内'];
+  const SV_BOX_HAZARD_TAGS=['⚠ 门坏/无锁','⚠ 进线老化','⚠ 表箱锈蚀','⚠ 表位满需扩容','⚠ 光伏接入','⚠ 充电桩接入'];
+  const SV_SLOT_STATUS_OPTS=[
+    {id:'replace',label:'🔧 待换表',short:'待换',hazard:true},
+    {id:'issue',label:'⚠ 异常/黑屏',short:'异常',hazard:true},
+    {id:'fault',label:'🔥 严重故障',short:'故障',hazard:true},
+    {id:'pv',label:'☀ 光伏表',short:'光伏',cls:'pv'},
+    {id:'ev',label:'🔌 充电桩',short:'充电桩',cls:'ev'},
+    {id:'vacant_home',label:'🏚 空房/停电',short:'空房'}
   ];
   function getSurveySpecs(){
     if(Array.isArray(state.surveySpecs)&&state.surveySpecs.length){
@@ -3579,8 +3618,17 @@
     state.surveySpecs=next;
     save();
   }
+  function rememberLastSurveySpec(sp){
+    if(!sp||!sp.label)return;
+    state.lastSurveySpec={label:sp.label,t:Number(sp.t||sp.totalSlots||6),r:Number(sp.r||sp.gridRows||3),c:Number(sp.c||sp.gridCols||2)};
+    save();
+  }
   function slotCode(s){return s?(s.rowNo+'-'+s.colNo):'';}
-  let svScreen='projects',svProjects=[],svTrashed=[],svTrashOpen=false,svProject=null,svBox=null,svFilter='all',svSwapMode=false,svSwapA=0,svEditingSlot=null,svManageSpecs=false,svSpecsExpanded=false;
+  function isSurveyHazardTag(t){
+    const s=String(t||'');
+    return s.indexOf('⚠')>=0||s.indexOf('坏')>=0||s.indexOf('老化')>=0||s.indexOf('锈')>=0||s.indexOf('扩容')>=0||s.indexOf('破')>=0||s.indexOf('无锁')>=0;
+  }
+  let svScreen='projects',svProjects=[],svTrashed=[],svTrashedBoxes=[],svProject=null,svBox=null,svFilter='all',svSwapMode=false,svSwapA=0,svEditingSlot=null,svEditingSlotStatus='',svManageSpecs=false,svSpecsExpanded=false,svShowStreetChain=false,svSuggestedArea='',svMissingCache=null,svAreaListCache=[];
   function closeSurveyMoreMenu(){
     if($('survey-more-menu'))$('survey-more-menu').classList.add('hidden');
     if($('survey-more-btn'))$('survey-more-btn').setAttribute('aria-expanded','false');
@@ -3593,8 +3641,8 @@
   }
   function handleSurveyBack(){
     closeSurveyMoreMenu();
-    if(svScreen==='box'){svScreen='project';svBox=null;svSwapMode=false;svSwapA=0;loadSurveyProject(svProject.id);return;}
-    if(svScreen==='project'){svScreen='projects';svProject=null;loadSurveyProjects();return;}
+    if(svScreen==='box'){svScreen='project';svBox=null;svSwapMode=false;svSwapA=0;svShowStreetChain=false;loadSurveyProject(svProject.id);return;}
+    if(svScreen==='project'){svScreen='projects';svProject=null;svSuggestedArea='';loadSurveyProjects();return;}
     switchTab('sponsor');
   }
   if($('survey-back-btn'))$('survey-back-btn').onclick=()=>handleSurveyBack();
@@ -3628,13 +3676,14 @@
     if(isOpen){closeSurveyMoreMenu();return;}
     if(svScreen==='project'&&svProject){
       menu.innerHTML='<button type="button" data-svm="rename">✏️ 重命名台区</button>'
+        +'<button type="button" data-svm="bind-area">🔗 关联主库台区（查漏扫）</button>'
         +'<button type="button" data-svm="backup">📊 导出备份 CSV</button>'
         +'<div class="menu-divider"></div>'
-        +'<button type="button" class="menu-danger" data-svm="trash-proj">🗑 移入回收站（7天可还原）</button>';
+        +'<button type="button" class="menu-danger" data-svm="trash-proj">🗑 移入回收站（30天可还原）</button>';
     }else if(svScreen==='box'&&svBox){
       menu.innerHTML='<button type="button" data-svm="clear-slots">🧹 清空本箱已扫表位</button>'
         +'<div class="menu-divider"></div>'
-        +'<button type="button" class="menu-danger" data-svm="del-box">🗑 删除此表箱</button>';
+        +'<button type="button" class="menu-danger" data-svm="del-box">🗑 删除此表箱（进回收站）</button>';
     }else{
       return;
     }
@@ -3650,40 +3699,36 @@
             svProject=proj;renderSurveyProject();toast('已重命名台区',{type:'success'});
           }).catch(e=>toast(e.message||'修改失败',{type:'error'}));
         });
+      }else if(act==='bind-area'&&svProject){
+        openSurveyAreaPickModal();
       }else if(act==='backup'&&svProject){
         window.TSBridge.call('survey.exportCsv',{projectId:svProject.id,action:'save'}).catch(e=>toast(e.message||'导出失败',{type:'error'}));
       }else if(act==='trash-proj'&&svProject){
-        const hasData=(Number(svProject.totalBoxes||0)>0||Number(svProject.installedMeters||0)>0);
-        promptStrongDelete(
-          '移入 7 天回收站？',
-          '「'+svProject.name+'」包含 '+svProject.totalBoxes+' 个表箱、'+svProject.installedMeters+' 块电表。移入后 7 天内可在建档首页底部回收站一键还原。',
+        openConfirmDialog(
+          '确认移入 30 天回收站？',
+          '「'+esc(svProject.name)+'」包含 '+svProject.totalBoxes+' 个表箱、'+svProject.installedMeters+' 块电表。<br><br>移入后 30 天内可在建档首页「回收站」一键还原。',
           '移入回收站',
-          hasData,
           ()=>window.TSBridge.call('survey.trashProject',{id:svProject.id}).then(()=>{
-            toast('已移入回收站（7天内可随时还原）');
+            toast('已移入回收站（30天内可随时还原）');
             svProject=null;loadSurveyProjects();
           }).catch(e=>toast(e.message||'操作失败',{type:'error'}))
         );
       }else if(act==='clear-slots'&&svBox){
-        const hasMeters=Number(svBox.installedCount||0)>0||Number(svBox.disabledCount||0)>0;
-        promptStrongDelete(
-          '清空本箱已扫表位？',
-          '将清空「'+svBox.boxNo+'」内已录的 '+svBox.installedCount+' 块电表（保留表箱规格、GPS坐标与照片）。',
+        openConfirmDialog(
+          '确认清空本箱已扫表位？',
+          '将清空「'+esc(svBox.boxNo)+'」内已录的 '+svBox.installedCount+' 块电表（保留表箱规格、GPS坐标与照片）。',
           '确认清空',
-          hasMeters,
           ()=>window.TSBridge.call('survey.clearBoxSlots',{id:svBox.id}).then(bx=>{
             svBox=bx;renderSurveyBox();toast('已清空表位');
           }).catch(e=>toast(e.message||'清空失败',{type:'error'}))
         );
       }else if(act==='del-box'&&svBox){
-        const hasData=(Number(svBox.installedCount||0)>0||!!svBox.hasPhoto||!!svBox.hasStreetPhoto||!!svBox.hasGps);
-        promptStrongDelete(
-          '删除此表箱？',
-          '将永久删除「'+svBox.boxNo+'」（含 '+svBox.installedCount+' 块电表、坐标与照片）。',
+        openConfirmDialog(
+          '确认删除此表箱？',
+          '将把「'+esc(svBox.boxNo)+'」（含 '+svBox.installedCount+' 块电表、定位与双图）移入 30 天回收站，误删可随时在建档首页「回收站」一键还原。',
           '确认删除',
-          hasData,
-          ()=>window.TSBridge.call('survey.deleteBox',{id:svBox.id}).then(()=>{
-            toast('表箱已删除');svScreen='project';svBox=null;loadSurveyProject(svProject.id);
+          ()=>window.TSBridge.call('survey.trashBox',{id:svBox.id}).then(()=>{
+            toast('表箱已移入回收站（30天内可还原）');svScreen='project';svBox=null;svShowStreetChain=false;loadSurveyProject(svProject.id);
           }).catch(e=>toast(e.message||'删除失败',{type:'error'}))
         );
       }
@@ -3694,11 +3739,56 @@
     const m=$('survey-more-menu'),b=$('survey-more-btn');
     if(m&&!m.classList.contains('hidden')&&!m.contains(e.target)&&(!b||!b.contains(e.target)))closeSurveyMoreMenu();
   });
+  function renderSurveyStickyBar(){
+    const bar=$('survey-sticky-next');
+    if(!bar)return;
+    if(svScreen!=='box'||!svBox){bar.classList.add('hidden');return;}
+    bar.classList.remove('hidden');
+    const okGps=!!svBox.hasGps,okNear=!!svBox.hasPhoto,okStreet=!!svBox.hasStreetPhoto,okMeters=Number(svBox.installedCount||0)>0;
+    bar.innerHTML='<div class="sv-sticky-checks">'
+      +'<span class="sv-chk'+(okGps?' ok':'')+'">'+(okGps?'✓':'○')+'定位</span>'
+      +'<span class="sv-chk'+(okNear?' ok':'')+'">'+(okNear?'✓':'○')+'近景</span>'
+      +'<span class="sv-chk'+(okStreet?' ok':'')+'">'+(okStreet?'✓':'○')+'街道</span>'
+      +'<span class="sv-chk'+(okMeters?' ok':'')+'">⚡'+Number(svBox.installedCount||0)+'块</span>'
+      +'</div>'
+      +'<button type="button" id="sv-btn-done-next" class="sv-next-btn">✅ 本箱搞定 → 下一箱</button>';
+    if($('sv-btn-done-next'))$('sv-btn-done-next').onclick=()=>onSurveyFinishAndNext();
+  }
+  function onSurveyFinishAndNext(){
+    if(!svBox)return;
+    const missing=[];
+    if(!svBox.hasGps)missing.push({key:'gps',txt:'📍 尚未记录表箱 GPS 定位',btn:'马上定位'});
+    if(!svBox.hasPhoto)missing.push({key:'near',txt:'📦 尚未拍「表箱近景照」',btn:'拍表箱照'});
+    if(!svBox.hasStreetPhoto)missing.push({key:'street',txt:'🛣 尚未拍「街道远景照」',btn:'拍街道照'});
+    if(Number(svBox.installedCount||0)===0)missing.push({key:'meters',txt:'⚡ 箱内还没有录电表',btn:'去连扫'});
+    if(!missing.length){
+      toast('✅ 本箱资料齐全，已开启下一箱',{type:'success'});
+      createNewSurveyBox();
+      return;
+    }
+    const list=$('sv-leave-items');
+    if(list){
+      list.innerHTML=missing.map(m=>'<div class="sv-leave-row"><span>'+m.txt+'</span><button type="button" class="sv-leave-fix" data-sv-fix="'+m.key+'">'+m.btn+'</button></div>').join('');
+      list.querySelectorAll('[data-sv-fix]').forEach(btn=>btn.onclick=()=>{
+        const k=btn.dataset.svFix;
+        $('sv-leave-modal').classList.add('hidden');
+        if(k==='gps')triggerFastLocate({targetMode:'survey',boxId:svBox.id});
+        else if(k==='near')native('captureBoxPhoto',['survey:'+svBox.id,true]);
+        else if(k==='street')native('captureBoxPhoto',['survey:'+svBox.id+':street',true]);
+        else if(k==='meters')native('scanForSurvey',[true,JSON.stringify({action:'meters',targetSlotIndex:0})]);
+      });
+    }
+    $('sv-leave-modal').classList.remove('hidden');
+  }
+  if($('sv-leave-stay'))$('sv-leave-stay').onclick=()=>$('sv-leave-modal').classList.add('hidden');
+  if($('sv-leave-skip'))$('sv-leave-skip').onclick=()=>{$('sv-leave-modal').classList.add('hidden');createNewSurveyBox();};
+  if($('sv-leave-modal'))$('sv-leave-modal').addEventListener('click',e=>{if(e.target===$('sv-leave-modal'))$('sv-leave-modal').classList.add('hidden');});
+
   function syncSurveyHeader(){
     const t=$('survey-title'),sub=$('survey-subtitle'),act=$('survey-head-action'),moreBtn=$('survey-more-btn');
     closeSurveyMoreMenu();
     if(svScreen==='projects'){
-      t.textContent='新台区表箱建档';sub.textContent='无库先盲扫资产号 · 后期一键匹配';
+      t.textContent='新台区表箱建档';sub.textContent='自动定位 · 零打字标隐患 · 查漏扫协作';
       if(act){act.textContent='+ 新建台区';act.classList.remove('hidden');}
       if(moreBtn)moreBtn.classList.add('hidden');
       $('survey-screen-projects').classList.remove('hidden');$('survey-screen-project').classList.add('hidden');$('survey-screen-box').classList.add('hidden');
@@ -3713,54 +3803,127 @@
       if(moreBtn)moreBtn.classList.remove('hidden');
       $('survey-screen-projects').classList.add('hidden');$('survey-screen-project').classList.add('hidden');$('survey-screen-box').classList.remove('hidden');
     }
+    renderSurveyStickyBar();
   }
+  function openSurveyTrashModal(){
+    renderSurveyTrashModal();
+    if($('sv-trash-modal'))$('sv-trash-modal').classList.remove('hidden');
+  }
+  function renderSurveyTrashModal(){
+    const list=$('sv-trash-list'),emptyBtn=$('sv-trash-empty-btn');
+    if(!list)return;
+    const totalCount=svTrashed.length+svTrashedBoxes.length;
+    if(emptyBtn)emptyBtn.disabled=(totalCount===0);
+    if(!totalCount){
+      list.innerHTML='<div style="padding:20px 10px;text-align:center;opacity:.7;font-size:12.5px">回收站目前是空的<br><span style="font-size:11px">删除的台区或表箱都会暂存于此，保留 30 天</span></div>';
+      return;
+    }
+    const projHtml=svTrashed.map(tp=>'<div class="sv-trash-item">'
+      +'<div style="min-width:0;flex:1"><div><span class="sv-trash-tag">台区</span><strong>'+esc(tp.name)+'</strong></div>'
+      +'<div style="opacity:.72;margin-top:3px">'+tp.boxCount+' 箱 · '+tp.meterCount+' 块表 · 剩 '+tp.daysLeft+' 天过期</div></div>'
+      +'<div class="sv-trash-actions"><button type="button" class="sv-trash-restore" data-sv-restore-p="'+esc(tp.id)+'">一键还原</button><button type="button" class="sv-trash-purge" data-sv-purge-p="'+esc(tp.id)+'">彻底删</button></div>'
+      +'</div>').join('');
+    const boxHtml=svTrashedBoxes.map(tb=>'<div class="sv-trash-item">'
+      +'<div style="min-width:0;flex:1"><div><span class="sv-trash-tag box">表箱</span><strong>'+esc(tb.boxNo)+'</strong> <small style="opacity:.7">'+esc(tb.specLabel||'')+'</small></div>'
+      +'<div style="opacity:.72;margin-top:3px">所属：'+esc(tb.projectName)+' · '+tb.meterCount+' 块表 · 剩 '+tb.daysLeft+' 天过期</div></div>'
+      +'<div class="sv-trash-actions"><button type="button" class="sv-trash-restore" data-sv-restore-b="'+esc(tb.id)+'">一键还原</button><button type="button" class="sv-trash-purge" data-sv-purge-b="'+esc(tb.id)+'">彻底删</button></div>'
+      +'</div>').join('');
+    list.innerHTML=projHtml+boxHtml;
+    list.querySelectorAll('[data-sv-restore-p]').forEach(btn=>btn.onclick=()=>{
+      window.TSBridge.call('survey.restoreProject',{id:btn.dataset.svRestoreP}).then(()=>{
+        toast('已成功还原台区采集本',{type:'success'});reloadSurveyTrashAndProjects();
+      }).catch(e=>toast(e.message||'还原失败',{type:'error'}));
+    });
+    list.querySelectorAll('[data-sv-purge-p]').forEach(btn=>btn.onclick=()=>{
+      const tp=svTrashed.find(x=>x.id===btn.dataset.svPurgeP);
+      openConfirmDialog('彻底删除此台区？','将永久销毁「'+esc(tp?tp.name:'该台区')+'」且无法恢复。','永久删除',()=>{
+        window.TSBridge.call('survey.deleteProject',{id:btn.dataset.svPurgeP}).then(()=>{
+          toast('已彻底删除');reloadSurveyTrashAndProjects();
+        }).catch(e=>toast(e.message||'删除失败',{type:'error'}));
+      });
+    });
+    list.querySelectorAll('[data-sv-restore-b]').forEach(btn=>btn.onclick=()=>{
+      window.TSBridge.call('survey.restoreBox',{id:btn.dataset.svRestoreB}).then(()=>{
+        toast('已成功还原表箱到原台区',{type:'success'});reloadSurveyTrashAndProjects();
+      }).catch(e=>toast(e.message||'还原失败',{type:'error'}));
+    });
+    list.querySelectorAll('[data-sv-purge-b]').forEach(btn=>btn.onclick=()=>{
+      const tb=svTrashedBoxes.find(x=>x.id===btn.dataset.svPurgeB);
+      openConfirmDialog('彻底删除此表箱？','将永久销毁「'+esc(tb?tb.boxNo:'该表箱')+'」及内含照片与记录，无法恢复。','永久删除',()=>{
+        window.TSBridge.call('survey.deleteBox',{id:btn.dataset.svPurgeB}).then(()=>{
+          toast('表箱已彻底删除');reloadSurveyTrashAndProjects();
+        }).catch(e=>toast(e.message||'删除失败',{type:'error'}));
+      });
+    });
+  }
+  function reloadSurveyTrashAndProjects(){
+    Promise.all([
+      window.TSBridge.call('survey.listProjects',{}),
+      window.TSBridge.call('survey.listTrashedProjects',{}).catch(()=>[]),
+      window.TSBridge.call('survey.listTrashedBoxes',{}).catch(()=>[])
+    ]).then(([list,trashed,trashedBoxes])=>{
+      svProjects=Array.isArray(list)?list:[];
+      svTrashed=Array.isArray(trashed)?trashed:[];
+      svTrashedBoxes=Array.isArray(trashedBoxes)?trashedBoxes:[];
+      renderSurveyProjectsScreen();
+      if($('sv-trash-modal')&&!$('sv-trash-modal').classList.contains('hidden'))renderSurveyTrashModal();
+    }).catch(e=>toast(e.message||'刷新失败',{type:'error'}));
+  }
+  if($('sv-trash-close-btn'))$('sv-trash-close-btn').onclick=()=>$('sv-trash-modal').classList.add('hidden');
+  if($('sv-trash-modal'))$('sv-trash-modal').addEventListener('click',e=>{if(e.target===$('sv-trash-modal'))$('sv-trash-modal').classList.add('hidden');});
+  if($('sv-trash-empty-btn'))$('sv-trash-empty-btn').onclick=()=>{
+    const totalCount=svTrashed.length+svTrashedBoxes.length;
+    if(!totalCount)return;
+    promptStrongDelete(
+      '清空全部回收站？',
+      '将永久销毁回收站内全部 '+svTrashed.length+' 个台区和 '+svTrashedBoxes.length+' 个表箱（含所有表位与照片），不可恢复。',
+      '确认清空',
+      true,
+      ()=>window.TSBridge.call('survey.emptyTrash',{}).then(()=>{
+        toast('已彻底清空回收站');
+        reloadSurveyTrashAndProjects();
+      }).catch(e=>toast(e.message||'清空失败',{type:'error'}))
+    );
+  };
+
   function renderSurveyProjectsScreen(){
     const host=$('survey-screen-projects');if(!host)return;
     let html='';
     if(!svProjects.length){
-      html='<div class="sv-card" style="text-align:center;padding:24px 16px"><strong>还没有新接管台区采集本</strong><p style="font-size:12px;opacity:.75;margin:8px 0 14px">支持没有数据库时先去现场扫电表资产号、记表箱几表位与空位；等营销台账导出后一键自动匹配回填！</p><button type="button" id="sv-empty-new" class="setting-action-btn">+ 新建第一个接管台区</button></div>';
+      html='<div class="sv-card" style="text-align:center;padding:24px 16px"><strong>还没有新接管台区采集本</strong><p style="font-size:12px;opacity:.75;margin:8px 0 14px">支持没有数据库时先去现场扫电表资产号、自动定位拍双图、零打字标隐患；后期一键匹配主库或合并同事建档包！</p><button type="button" id="sv-empty-new" class="setting-action-btn">+ 新建第一个接管台区</button></div>';
     }else{
       html=svProjects.map(p=>'<div class="sv-card" data-sv-pid="'+esc(p.id)+'">'
         +'<div class="sv-card-top"><strong>'+esc(p.name)+'</strong><span class="sv-badge '+(p.vacantCount>0?'vac':'full')+'">'+(p.vacantCount>0?'剩 '+p.vacantCount+' 空位':'已满箱')+'</span></div>'
-        +'<p style="font-size:12px;opacity:.78;margin:6px 0 0">📦 '+p.boxCount+' 箱 · ⚡ 已装 '+p.meterCount+'/'+p.totalSlots+' 位'+(p.unmatchedCount?' · <span style="color:#b45309">待匹配 '+p.unmatchedCount+'</span>':'')+'</p>'
+        +'<p style="font-size:12px;opacity:.78;margin:6px 0 0">📦 '+p.boxCount+' 箱 · ⚡ 已装 '+p.meterCount+'/'+p.totalSlots+' 位'
+        +(p.boundArea?' · 🔗 '+esc(p.boundArea):'')
+        +(p.unmatchedCount?' · <span style="color:#b45309">待匹配 '+p.unmatchedCount+'</span>':'')+'</p>'
         +'</div>').join('');
     }
-    if(svTrashed.length){
-      html+='<div class="sv-trash-box">'
-        +'<button type="button" id="sv-trash-toggle" class="sv-trash-toggle"><span>🗑 回收站（'+svTrashed.length+' 个台区 · 7天内可还原）</span><span>'+(svTrashOpen?'▴':'▾')+'</span></button>'
-        +(svTrashOpen?('<div style="margin-top:6px">'+svTrashed.map(tp=>'<div class="sv-trash-item">'
-          +'<div style="min-width:0"><strong>'+esc(tp.name)+'</strong><div style="opacity:.72;margin-top:2px">'+tp.boxCount+' 箱 · '+tp.meterCount+' 块表 · 剩 '+tp.daysLeft+' 天过期</div></div>'
-          +'<div class="sv-trash-actions"><button type="button" class="sv-trash-restore" data-sv-restore="'+esc(tp.id)+'">一键还原</button><button type="button" class="sv-trash-purge" data-sv-purge="'+esc(tp.id)+'">彻底删</button></div>'
-          +'</div>').join('')+'</div>'):'')
-        +'</div>';
-    }
+    html+='<button type="button" id="sv-import-bundle-root" class="sv-import-banner">📥 导入同事的建档协作包（.tssurvey.zip）</button>';
+    const trashTotal=svTrashed.length+svTrashedBoxes.length;
+    html+='<button type="button" id="sv-trash-entry-btn" class="sv-trash-entry">'
+      +'<span class="sv-trash-entry-left"><span style="font-size:20px;line-height:1">🗑</span><span><strong>回收站</strong><small>'
+      +(trashTotal>0?('包含 '+svTrashed.length+' 个台区、'+svTrashedBoxes.length+' 个表箱 · 30 天内可还原'):'删除的台区与表箱自动保留 30 天')
+      +'</small></span></span>'
+      +'<span class="sv-trash-count'+(trashTotal>0?' has':'')+'">'+(trashTotal>0?(trashTotal+' 项 ›'):'空 ›')+'</span>'
+      +'</button>';
     host.innerHTML=html;
     if($('sv-empty-new'))$('sv-empty-new').onclick=()=>promptNewSurveyProject();
+    if($('sv-import-bundle-root'))$('sv-import-bundle-root').onclick=()=>window.TSBridge.call('survey.pickImportBundle',{projectId:''}).catch(e=>toast(e.message||'无法打开文件选择',{type:'error'}));
+    if($('sv-trash-entry-btn'))$('sv-trash-entry-btn').onclick=()=>openSurveyTrashModal();
     host.querySelectorAll('[data-sv-pid]').forEach(el=>el.onclick=()=>loadSurveyProject(el.dataset.svPid));
-    if($('sv-trash-toggle'))$('sv-trash-toggle').onclick=()=>{svTrashOpen=!svTrashOpen;renderSurveyProjectsScreen();};
-    host.querySelectorAll('[data-sv-restore]').forEach(btn=>btn.onclick=()=>{
-      window.TSBridge.call('survey.restoreProject',{id:btn.dataset.svRestore}).then(()=>{
-        toast('已成功还原台区采集本',{type:'success'});loadSurveyProjects();
-      }).catch(e=>toast(e.message||'还原失败',{type:'error'}));
-    });
-    host.querySelectorAll('[data-sv-purge]').forEach(btn=>btn.onclick=()=>{
-      const tp=svTrashed.find(x=>x.id===btn.dataset.svPurge);
-      promptStrongDelete('彻底删除此采集本？','将永久销毁「'+(tp?tp.name:'该台区')+'」且无法再恢复。','永久删除',true,()=>{
-        window.TSBridge.call('survey.deleteProject',{id:btn.dataset.svPurge}).then(()=>{
-          toast('已彻底删除');loadSurveyProjects();
-        }).catch(e=>toast(e.message||'删除失败',{type:'error'}));
-      });
-    });
   }
   function loadSurveyProjects(){
     svScreen='projects';syncSurveyHeader();
     if(!window.TSBridge||!window.TSBridge.available()){$('survey-screen-projects').innerHTML='<div class="sv-card">请在安卓 App 内使用新台区表箱建档。</div>';return;}
     Promise.all([
       window.TSBridge.call('survey.listProjects',{}),
-      window.TSBridge.call('survey.listTrashedProjects',{}).catch(()=>[])
-    ]).then(([list,trashed])=>{
+      window.TSBridge.call('survey.listTrashedProjects',{}).catch(()=>[]),
+      window.TSBridge.call('survey.listTrashedBoxes',{}).catch(()=>[])
+    ]).then(([list,trashed,trashedBoxes])=>{
       svProjects=Array.isArray(list)?list:[];
       svTrashed=Array.isArray(trashed)?trashed:[];
+      svTrashedBoxes=Array.isArray(trashedBoxes)?trashedBoxes:[];
       renderSurveyProjectsScreen();
     }).catch(e=>toast(e.message||'读取失败',{type:'error'}));
   }
@@ -3778,15 +3941,120 @@
       svProject=proj;renderSurveyProject();
     }).catch(e=>toast(e.message||'加载失败',{type:'error'}));
   }
+  function openSurveyAreaPickModal(){
+    if(!svProject)return;
+    $('sv-area-search').value='';
+    $('sv-area-list').innerHTML='<div style="padding:12px;text-align:center;opacity:.7;font-size:12px">正在读取主库台区列表…</div>';
+    $('sv-area-pick-modal').classList.remove('hidden');
+    window.TSBridge.call('survey.listMainDbAreas',{query:''}).then(arr=>{
+      svAreaListCache=Array.isArray(arr)?arr:[];
+      renderSurveyAreaPickList('');
+    }).catch(e=>{
+      $('sv-area-list').innerHTML='<div style="padding:12px;text-align:center;opacity:.7;font-size:12px">'+(e.message||'当前主库暂无台区数据')+'</div>';
+    });
+  }
+  function renderSurveyAreaPickList(q){
+    const host=$('sv-area-list');if(!host)return;
+    const kw=String(q||'').trim().toLowerCase();
+    const list=svAreaListCache.filter(a=>!kw||String(a.area||'').toLowerCase().includes(kw)).slice(0,120);
+    if(!list.length){host.innerHTML='<div style="padding:14px;text-align:center;opacity:.7;font-size:12px">未找到匹配台区</div>';return;}
+    host.innerHTML=list.map(a=>'<button type="button" class="sv-area-row" data-sv-pick-area="'+esc(a.area)+'"><strong>'+esc(a.area)+'</strong><span>'+Number(a.count||0)+' 户</span></button>').join('');
+    host.querySelectorAll('[data-sv-pick-area]').forEach(btn=>btn.onclick=()=>{
+      const area=btn.dataset.svPickArea;
+      window.TSBridge.call('survey.bindArea',{projectId:svProject.id,boundArea:area}).then(proj=>{
+        svProject=proj;svSuggestedArea='';$('sv-area-pick-modal').classList.add('hidden');renderSurveyProject();
+        toast('已绑定主库台区：'+area,{type:'success'});
+      }).catch(e=>toast(e.message||'绑定失败',{type:'error'}));
+    });
+  }
+  if($('sv-area-search'))$('sv-area-search').oninput=()=>renderSurveyAreaPickList($('sv-area-search').value);
+  if($('sv-area-cancel'))$('sv-area-cancel').onclick=()=>$('sv-area-pick-modal').classList.add('hidden');
+  if($('sv-area-unbind'))$('sv-area-unbind').onclick=()=>{
+    if(!svProject)return;
+    window.TSBridge.call('survey.bindArea',{projectId:svProject.id,boundArea:''}).then(proj=>{
+      svProject=proj;$('sv-area-pick-modal').classList.add('hidden');renderSurveyProject();toast('已取消台区绑定');
+    }).catch(e=>toast(e.message||'操作失败',{type:'error'}));
+  };
+  if($('sv-area-pick-modal'))$('sv-area-pick-modal').addEventListener('click',e=>{if(e.target===$('sv-area-pick-modal'))$('sv-area-pick-modal').classList.add('hidden');});
+
+  function openSurveyMissingModal(){
+    if(!svProject||!svProject.boundArea){openSurveyAreaPickModal();return;}
+    $('sv-missing-search').value='';
+    $('sv-missing-sub').textContent='正在核对「'+svProject.boundArea+'」漏扫户…';
+    $('sv-missing-list').innerHTML='<div style="padding:12px;text-align:center;opacity:.7;font-size:12px">核对中…</div>';
+    $('sv-missing-modal').classList.remove('hidden');
+    window.TSBridge.call('survey.getMissingMeters',{projectId:svProject.id}).then(res=>{
+      svMissingCache=res;
+      $('sv-missing-sub').textContent='绑定台区：'+res.boundArea+' · 已扫 '+res.scannedCount+'/'+res.dbTotal+' 户 · 漏扫 '+res.missingCount+' 户';
+      renderSurveyMissingList('');
+    }).catch(e=>{$('sv-missing-list').innerHTML='<div style="padding:12px;text-align:center;opacity:.7;font-size:12px">'+esc(e.message||'查询失败')+'</div>';});
+  }
+  function renderSurveyMissingList(q){
+    const host=$('sv-missing-list');if(!host||!svMissingCache)return;
+    const kw=String(q||'').trim().toLowerCase();
+    const items=(svMissingCache.items||[]).filter(r=>!kw||(String(r.name||'')+String(r.address||'')+String(r.asset||'')+String(r.account||'')).toLowerCase().includes(kw));
+    if(!items.length){
+      host.innerHTML='<div style="padding:16px;text-align:center;opacity:.75;font-size:12.5px">'+(svMissingCache.missingCount===0?'🎉 本台区所有用户均已扫完清零！':'没有符合筛选条件的漏扫户')+'</div>';
+      return;
+    }
+    host.innerHTML=items.slice(0,200).map(r=>{
+      const tail=String(r.asset||'').slice(-6);
+      const sub=[tail?('尾'+tail):'',r.boxAsset?('原箱'+String(r.boxAsset).slice(-6)):'',r.address||''].filter(Boolean).join(' · ');
+      return '<div class="sv-missing-item"><div class="sv-missing-item-main"><strong>'+esc(r.name||'未填户名')+' <small style="display:inline;font-weight:500">'+esc(r.account||'')+'</small></strong>'
+        +'<small>'+esc(sub||'无地址')+'</small></div>'
+        +(r.phone?'<button type="button" class="sv-missing-dial" data-sv-dial="'+esc(r.phone)+'">📞 拨号</button>':'')+'</div>';
+    }).join('')+(items.length>200?'<div style="text-align:center;font-size:11px;opacity:.65;padding:6px">仅显示前 200 户，可输入关键字缩小范围</div>':'');
+    host.querySelectorAll('[data-sv-dial]').forEach(btn=>btn.onclick=()=>dial(btn.dataset.svDial));
+  }
+  if($('sv-missing-search'))$('sv-missing-search').oninput=()=>renderSurveyMissingList($('sv-missing-search').value);
+  if($('sv-missing-close'))$('sv-missing-close').onclick=()=>$('sv-missing-modal').classList.add('hidden');
+  if($('sv-missing-rebind'))$('sv-missing-rebind').onclick=()=>{$('sv-missing-modal').classList.add('hidden');openSurveyAreaPickModal();};
+  if($('sv-missing-modal'))$('sv-missing-modal').addEventListener('click',e=>{if(e.target===$('sv-missing-modal'))$('sv-missing-modal').classList.add('hidden');});
+
+  if($('sv-collab-close'))$('sv-collab-close').onclick=()=>$('sv-collab-modal').classList.add('hidden');
+  if($('sv-collab-modal'))$('sv-collab-modal').addEventListener('click',e=>{if(e.target===$('sv-collab-modal'))$('sv-collab-modal').classList.add('hidden');});
+  if($('sv-collab-share'))$('sv-collab-share').onclick=()=>{
+    if(!svProject)return;
+    $('sv-collab-modal').classList.add('hidden');
+    window.TSBridge.call('survey.exportBundle',{projectId:svProject.id,action:'share'}).then(r=>toast('建档协作包已打包（'+r.boxCount+' 箱，'+r.photoCount+' 张图）',{type:'success'})).catch(e=>toast(e.message||'打包失败',{type:'error'}));
+  };
+  if($('sv-collab-save'))$('sv-collab-save').onclick=()=>{
+    if(!svProject)return;
+    $('sv-collab-modal').classList.add('hidden');
+    window.TSBridge.call('survey.exportBundle',{projectId:svProject.id,action:'save'}).catch(e=>toast(e.message||'保存失败',{type:'error'}));
+  };
+  if($('sv-collab-merge'))$('sv-collab-merge').onclick=()=>{
+    if(!svProject)return;
+    $('sv-collab-modal').classList.add('hidden');
+    window.TSBridge.call('survey.pickImportBundle',{projectId:svProject.id}).catch(e=>toast(e.message||'无法打开文件选择',{type:'error'}));
+  };
+
   function renderSurveyProject(){
     if(!svProject)return;syncSurveyHeader();
     const boxes=Array.isArray(svProject.boxes)?svProject.boxes:[];
     const filtered=boxes.filter(b=>{
       if(svFilter==='vac')return b.vacantCount>0;
       if(svFilter==='full')return b.vacantCount===0;
+      if(svFilter==='inc')return !!b.incomplete;
+      if(svFilter==='haz')return !!b.hasHazard;
       if(svFilter==='unm')return b.unmatchedCount>0;
       return true;
     });
+    let covHtml='';
+    if(svProject.boundArea){
+      const tot=Number(svProject.dbAreaTotal||0),sc=Number(svProject.areaScanned||0),ms=Number(svProject.areaMissing||0);
+      const pct=tot>0?Math.min(100,Math.round(sc*100/tot)):0;
+      covHtml='<div class="sv-cov-card">'
+        +'<div class="sv-cov-top"><strong>🔗 '+esc(svProject.boundArea)+'</strong><button type="button" id="sv-btn-missing" class="sv-cov-btn'+(ms>0?' warn':'')+'">'+(ms>0?('漏扫 '+ms+' 户 · 点查看 ›'):'✅ 已全扫清零')+'</button></div>'
+        +'<div class="sv-cov-bar"><div class="sv-cov-fill" style="width:'+pct+'%"></div></div>'
+        +'<div class="sv-cov-foot"><span>已扫 '+sc+' / '+tot+' 户（覆盖率 '+pct+'%）</span><button type="button" id="sv-btn-bind-area" style="font-size:11px;color:var(--teal);font-weight:700">换台区</button></div>'
+        +'</div>';
+    }else{
+      covHtml='<div class="sv-cov-card">'
+        +'<div class="sv-cov-top"><strong style="font-weight:650">🔍 未绑定主库台区 · 无法自动查漏扫</strong><button type="button" id="sv-btn-bind-area" class="sv-cov-btn">🔗 关联台区</button></div>'
+        +(svSuggestedArea?'<div class="sv-cov-foot"><span>刚才扫到主库台区：'+esc(svSuggestedArea)+'</span><button type="button" id="sv-btn-quick-bind" class="sv-cov-btn">一键绑定</button></div>':'')
+        +'</div>';
+    }
     const el=$('survey-screen-project');
     el.innerHTML='<div class="sv-kpi-row">'
       +'<div class="sv-kpi"><strong>'+svProject.totalBoxes+'</strong><small>总表箱</small></div>'
@@ -3794,19 +4062,37 @@
       +'<div class="sv-kpi vac"><strong>'+svProject.vacantSlots+'</strong><small>剩余空位</small></div>'
       +'<div class="sv-kpi"><strong>'+svProject.matchedMeters+'</strong><small>已匹配户号</small></div>'
       +'</div>'
+      +covHtml
       +'<div class="sv-toolbar">'
       +'<button type="button" id="sv-btn-new-box" class="primary">+ 新建表箱采集</button>'
       +'<button type="button" id="sv-btn-rematch">🔄 匹配当前数据库</button>'
       +'<button type="button" id="sv-btn-csv">📊 导出台账 CSV</button>'
       +'<button type="button" id="sv-btn-kml">🗺 推奥维(按空位)</button>'
-      +'<button type="button" id="sv-btn-writeback" style="grid-column:1 / -1">📥 一键回写主库（表箱号 + 行列 + GPS + 双图）</button>'
+      +'<button type="button" id="sv-btn-summary">📋 复制群汇报</button>'
+      +'<button type="button" id="sv-btn-collab">🤝 协作包分享/合并</button>'
+      +'<button type="button" id="sv-btn-writeback" style="grid-column:1 / -1">📥 一键回写主库（表箱号 + 行列 + GPS + 双图 + 标签）</button>'
       +'</div>'
       +'<div class="sv-filter-row">'
-      +[['all','全部 ('+boxes.length+')'],['vac','🟢 有空位 ('+svProject.vacancyBoxes+')'],['full','🔵 已满箱 ('+svProject.fullBoxes+')'],['unm','⚠ 待匹配 ('+svProject.unmatchedMeters+'块)']].map(f=>'<button type="button" class="sv-pill'+(svFilter===f[0]?' active':'')+'" data-sv-flt="'+f[0]+'">'+f[1]+'</button>').join('')
+      +[
+        ['all','全部 ('+boxes.length+')'],
+        ['vac','🟢 有空位 ('+svProject.vacancyBoxes+')'],
+        ['full','🔵 已满箱 ('+svProject.fullBoxes+')'],
+        ['inc','🔴 缺图/缺定位 ('+Number(svProject.incompleteBoxes||0)+')'],
+        ['haz','⚠ 有隐患 ('+Number(svProject.hazardBoxes||0)+')'],
+        ['unm','⏳ 待匹配 ('+svProject.unmatchedMeters+'块)']
+      ].map(f=>'<button type="button" class="sv-pill'+(svFilter===f[0]?' active':'')+'" data-sv-flt="'+f[0]+'">'+f[1]+'</button>').join('')
       +'</div>'
       +(filtered.length?filtered.map(b=>{
         const m1=b.hasPhoto&&b.photoSha1?'<img class="sv-card-mini-img" src="https://tongshi.local/box-photo?box='+encodeURIComponent('survey:'+b.id)+'&v='+encodeURIComponent(b.photoSha1)+'" alt="表箱">':'';
         const m2=b.hasStreetPhoto&&b.streetPhotoSha1?'<img class="sv-card-mini-img" src="https://tongshi.local/box-photo?box='+encodeURIComponent('survey:'+b.id+':street')+'&v='+encodeURIComponent(b.streetPhotoSha1)+'" alt="街道">':'';
+        const bTags=Array.isArray(b.tags)?b.tags:[];
+        const missPills=[];
+        if(!b.hasGps)missPills.push('<span class="sv-mini-tag miss">缺定位</span>');
+        if(!b.hasPhoto)missPills.push('<span class="sv-mini-tag miss">缺近景照</span>');
+        if(!b.hasStreetPhoto)missPills.push('<span class="sv-mini-tag miss">缺街道照</span>');
+        const tagPills=bTags.slice(0,3).map(t=>'<span class="sv-mini-tag'+(isSurveyHazardTag(t)?' haz':'')+'">'+esc(t)+'</span>');
+        if(b.hasHazard&&!bTags.some(isSurveyHazardTag))tagPills.push('<span class="sv-mini-tag haz">⚠ 表位异常/故障</span>');
+        const allChips=missPills.concat(tagPills).join('');
         return '<div class="sv-card" data-sv-bid="'+esc(b.id)+'">'
           +'<div class="sv-card-flex"><div class="sv-card-main">'
           +'<div class="sv-card-top"><strong>'+esc(b.boxNo)+' <small style="font-weight:500;opacity:.7">'+esc(b.specLabel)+'</small></strong>'
@@ -3815,19 +4101,33 @@
           +(b.hasGps?(b.locSource==='manual'?'🎯 ±1m':(b.locSource==='network'?'📶 ±'+Math.round(b.accuracy||30)+'m':'🛰 ±'+Math.round(b.accuracy||3)+'m')):'📍 未定位')
           +((b.hasPhoto||b.hasStreetPhoto)?(' · 📷 '+(Number(!!b.hasPhoto)+Number(!!b.hasStreetPhoto))+'/2图'):'')
           +(b.unmatchedCount?' · <span style="color:#b45309">待匹配 '+b.unmatchedCount+'</span>':'')
-          +(b.preview?' · '+esc(b.preview):'')+'</p></div>'
+          +(b.preview?' · '+esc(b.preview):'')+'</p>'
+          +(allChips?'<div class="sv-card-tags">'+allChips+'</div>':'')
+          +'</div>'
           +((m1||m2)?'<div class="sv-card-thumbs">'+m1+m2+'</div>':'')
           +'</div></div>';
       }).join('')
         :'<div class="sv-card" style="text-align:center;opacity:.75">暂无符合筛选的表箱</div>');
     if($('sv-btn-new-box'))$('sv-btn-new-box').onclick=()=>createNewSurveyBox();
+    if($('sv-btn-bind-area'))$('sv-btn-bind-area').onclick=()=>openSurveyAreaPickModal();
+    if($('sv-btn-missing'))$('sv-btn-missing').onclick=()=>openSurveyMissingModal();
+    if($('sv-btn-quick-bind'))$('sv-btn-quick-bind').onclick=()=>{
+      if(!svSuggestedArea)return;
+      window.TSBridge.call('survey.bindArea',{projectId:svProject.id,boundArea:svSuggestedArea}).then(proj=>{
+        svProject=proj;svSuggestedArea='';renderSurveyProject();toast('已一键绑定台区：'+proj.boundArea,{type:'success'});
+      }).catch(e=>toast(e.message||'绑定失败',{type:'error'}));
+    };
     if($('sv-btn-rematch'))$('sv-btn-rematch').onclick=()=>window.TSBridge.call('survey.rematchDb',{projectId:svProject.id}).then(r=>{
       toast('匹配完成：共 '+r.totalMeters+' 块，已匹配 '+r.matchedNow+' 块（本次新匹配 '+r.newlyMatched+' 块）',{type:'success'});
       loadSurveyProject(svProject.id);
     }).catch(e=>toast(e.message||'匹配失败',{type:'error'}));
     if($('sv-btn-csv'))$('sv-btn-csv').onclick=()=>window.TSBridge.call('survey.exportCsv',{projectId:svProject.id,action:'save'}).catch(e=>toast(e.message||'导出失败',{type:'error'}));
     if($('sv-btn-kml'))$('sv-btn-kml').onclick=()=>window.TSBridge.call('survey.exportKml',{projectId:svProject.id,action:'push',useGcj02:(($('ov-coord-select')&&$('ov-coord-select').value)==='gcj02')}).then(r=>toast('已推送 '+r.pointCount+' 个表箱到奥维'+(Number(r.photoCount||0)>0?'（含 '+r.photoCount+' 张附件图）':''),{type:'success'})).catch(e=>toast(e.message||'导出失败',{type:'error'}));
-    if($('sv-btn-writeback'))$('sv-btn-writeback').onclick=()=>openConfirmDialog('回写主库？','将把已匹配电表的表箱号、行列位置、高精度 GPS（双绑户号，保护人工校准点）与表箱/街道双图写入当前主库。','立即回写',()=>{
+    if($('sv-btn-summary'))$('sv-btn-summary').onclick=()=>window.TSBridge.call('survey.buildSummary',{projectId:svProject.id}).then(r=>{
+      copy(r.text,'台区汇报已复制，可直接发微信群');
+    }).catch(e=>toast(e.message||'生成汇报失败',{type:'error'}));
+    if($('sv-btn-collab'))$('sv-btn-collab').onclick=()=>$('sv-collab-modal').classList.remove('hidden');
+    if($('sv-btn-writeback'))$('sv-btn-writeback').onclick=()=>openConfirmDialog('回写主库？','将把已匹配电表的表箱号、行列位置、高精度 GPS（保护人工校准点）、表箱/街道双图、表箱标签备注及表位状态（光伏/充电桩/待换表）一键同步至当前主库。','立即回写',()=>{
       window.TSBridge.call('survey.writeBackToMainDb',{projectId:svProject.id}).then(r=>{
         toast('回写成功：更新 '+r.updatedRecords+' 户 · 同步 '+r.gpsSyncedBoxes+' 个表箱 GPS',{type:'success'});
         search(false);
@@ -3839,19 +4139,71 @@
   function createNewSurveyBox(){
     if(!svProject)return;
     const specs=getSurveySpecs();
-    const def=specs.find(s=>s.label==='6位(3×2)')||specs[0]||{label:'6位(3×2)',t:6,r:3,c:2};
+    const def=(state.lastSurveySpec&&state.lastSurveySpec.label)?state.lastSurveySpec:(specs.find(s=>s.label==='6位(3×2)')||specs[0]||{label:'6位(3×2)',t:6,r:3,c:2});
     window.TSBridge.call('survey.saveBox',{projectId:svProject.id,specLabel:def.label,totalSlots:def.t,gridRows:def.r,gridCols:def.c}).then(bx=>{
-      svBox=bx;svScreen='box';svSwapMode=false;svSwapA=0;svManageSpecs=false;renderSurveyBox();
+      svBox=bx;svScreen='box';svSwapMode=false;svSwapA=0;svManageSpecs=false;svShowStreetChain=false;
+      renderSurveyBox();
+      if($('survey-scroll'))$('survey-scroll').scrollTop=0;
+      triggerSurveyAutoLocate(bx.id);
     }).catch(e=>toast(e.message||'新建表箱失败',{type:'error'}));
   }
   function openSurveyBox(bid){
-    svScreen='box';svSwapMode=false;svSwapA=0;svManageSpecs=false;
-    window.TSBridge.call('survey.getBox',{id:bid}).then(bx=>{svBox=bx;renderSurveyBox();}).catch(e=>toast(e.message||'加载表箱失败',{type:'error'}));
+    svScreen='box';svSwapMode=false;svSwapA=0;svManageSpecs=false;svShowStreetChain=false;
+    window.TSBridge.call('survey.getBox',{id:bid}).then(bx=>{
+      svBox=bx;renderSurveyBox();
+      if($('survey-scroll'))$('survey-scroll').scrollTop=0;
+    }).catch(e=>toast(e.message||'加载表箱失败',{type:'error'}));
   }
   function saveSurveyBoxPatch(patch){
     if(!svBox||!svProject)return;
-    const p=Object.assign({projectId:svProject.id,id:svBox.id,boxNo:svBox.boxNo,specLabel:svBox.specLabel,totalSlots:svBox.totalSlots,gridRows:svBox.gridRows,gridCols:svBox.gridCols,remark:svBox.remark},patch);
+    const p=Object.assign({
+      projectId:svProject.id,
+      id:svBox.id,
+      boxNo:svBox.boxNo,
+      specLabel:svBox.specLabel,
+      totalSlots:svBox.totalSlots,
+      gridRows:svBox.gridRows,
+      gridCols:svBox.gridCols,
+      remark:svBox.remark,
+      tags:Array.isArray(svBox.tags)?svBox.tags:[]
+    },patch);
     window.TSBridge.call('survey.saveBox',p).then(bx=>{svBox=bx;renderSurveyBox();}).catch(e=>toast(e.message||'保存失败',{type:'error'}));
+  }
+  function processSurveyScanResponse(res,targetSlotIndex){
+    svBox=res.box;renderSurveyBox();
+    if(!svBox.hasGps)triggerSurveyAutoLocate(svBox.id);
+    if(res.suggestedArea&&svProject&&!svProject.boundArea)svSuggestedArea=res.suggestedArea;
+    const parts=[];
+    if(res.added>0)parts.push('录入 '+res.added+' 块'+(res.matched?'（匹配 '+res.matched+' 块）':'（待导库匹配）'));
+    if(res.movedFromOther>0)parts.push('移入 '+res.movedFromOther+' 块');
+    if(res.autoFilledBoxNo)parts.push('自动填箱号');
+    if(res.dupSkipped>0)parts.push('跳过本箱重扫 '+res.dupSkipped);
+    const rej=Array.isArray(res.rejectedCodes)?res.rejectedCodes:[];
+    if(rej.length>0)parts.push('已拦截 '+rej.length+' 条乱码条码');
+    const dups=Array.isArray(res.dupInOtherBox)?res.dupInOtherBox:[];
+    if(parts.length){
+      toast(parts.join(' · '),{type:rej.length?'warning':'success'});
+    }else if(!dups.length&&res.dupSkipped>0){
+      toast('所扫资产号均已在本表箱中，未重复录入');
+    }
+    if(dups.length>0){
+      const lines=dups.slice(0,3).map(d=>'· 尾号 '+String(d.code||'').slice(-6)+' 已在「'+esc(d.otherBoxNo)+'」'+esc(d.otherPos)+' 位').join('<br>');
+      const extra=dups.length>3?('<br>等共 '+dups.length+' 块电表'):'';
+      openConfirmDialog(
+        '发现跨箱重复电表（已拦截）',
+        lines+extra+'<br><br>是否把它们从原表箱移入当前表箱「'+esc(svBox.boxNo)+'」？',
+        '移入当前表箱',
+        ()=>{
+          window.TSBridge.call('survey.scanOrAddMeters',{
+            projectId:svProject.id,
+            boxId:svBox.id,
+            barcodes:dups.map(d=>d.code),
+            targetSlotIndex:Number(targetSlotIndex||0),
+            forceMoveDup:true
+          }).then(r2=>processSurveyScanResponse(r2,targetSlotIndex)).catch(e=>toast(e.message||'移入失败',{type:'error'}));
+        }
+      );
+    }
   }
   function renderSurveyBox(){
     if(!svBox)return;syncSurveyHeader();
@@ -3860,8 +4212,6 @@
     const cols=Math.max(1,Math.min(8,Number(svBox.gridCols||2)));
     const slots=Array.isArray(svBox.slots)?svBox.slots:[];
     const maxRow=slots.reduce((m,s)=>Math.max(m,Number(s.rowNo||1)),Math.max(1,Number(svBox.gridRows||1)));
-    // Bottom-up visual layout: row 1 (1-1, 1-2) sits at the bottom, row maxRow sits at the top.
-    // Pad missing trailing cells on the top row with invisible spacers so rows never shift columns!
     const visualSlots=[];
     for(let r=maxRow;r>=1;r--){
       for(let c=1;c<=cols;c++){
@@ -3869,14 +4219,19 @@
         visualSlots.push(hit||{_spacer:true,rowNo:r,colNo:c});
       }
     }
+    const isAutoLocating=!svBox.hasGps&&silentUpgradingKey==='survey:'+svBox.id;
     const gpsTag=svBox.locSource==='manual'?'🎯±1m':(svBox.locSource==='network'?(silentUpgradingKey==='survey:'+svBox.id?'📶±'+Math.round(svBox.accuracy||30)+'m·升精中…':'📶±'+Math.round(svBox.accuracy||30)+'m'):'🛰±'+Math.round(svBox.accuracy||3)+'m');
-    const gpsTxt=svBox.hasGps?(Number(svBox.lat).toFixed(6)+', '+Number(svBox.lng).toFixed(6)+' ('+gpsTag+')'):'尚未记录位置';
+    const gpsTxt=svBox.hasGps?(Number(svBox.lat).toFixed(6)+', '+Number(svBox.lng).toFixed(6)+' ('+gpsTag+')'):(isAutoLocating?'正在后台自动定位中…':'尚未记录位置');
     const selSlotObj=svSwapA?slots.find(x=>x.slotIndex===svSwapA):null;
     const specPillsHtml=specs.map((sp,i)=>{
       const act=svBox.specLabel===sp.label?' active':'';
       return '<span class="sv-spec-wrap'+act+'"><button type="button" class="sv-spec-pill" data-sv-spec="'+i+'">'+esc(sp.label)+'</button>'
         +(svManageSpecs?'<button type="button" class="sv-spec-del" data-sv-spec-del="'+i+'" aria-label="删除 '+esc(sp.label)+'">×</button>':'')+'</span>';
     }).join('');
+    const curTags=Array.isArray(svBox.tags)?svBox.tags:[];
+    const chainHtml=(svShowStreetChain&&svBox.hasPhoto&&!svBox.hasStreetPhoto)
+      ?'<div class="sv-chain-banner"><span>✅ 表箱照已存，趁在现场顺手拍张街道照？</span><span style="display:flex;align-items:center;gap:4px"><button type="button" id="sv-chain-street-btn" class="sv-chain-go">🛣 拍街道照 →</button><button type="button" id="sv-chain-dismiss" class="sv-chain-x" aria-label="忽略">×</button></span></div>'
+      :'';
     el.innerHTML='<div class="sv-card">'
       +'<div style="display:flex;gap:6px;align-items:center"><input id="sv-boxno-in" class="modal-input" style="margin:0;flex:1" value="'+esc(svBox.boxNo)+'" placeholder="表箱编号"><button type="button" id="sv-scan-boxno" class="setting-action-btn">📷 扫箱码</button></div>'
       +'<div class="sv-spec-summary">'
@@ -3892,8 +4247,15 @@
       +buildDualPhotoCardHtml('survey:'+svBox.id,svBox.hasPhoto?{sha1:svBox.photoSha1||'1'}:null,'表箱近景照','拍表箱外观/挂锁','📦')
       +buildDualPhotoCardHtml('survey:'+svBox.id+':street',svBox.hasStreetPhoto?{sha1:svBox.streetPhotoSha1||'1'}:null,'街道远景照','拍路口/门牌认路','🛣')
       +'</div>'
+      +chainHtml
       +'<div class="sv-gps-strip"><span class="sv-gps-txt">📍 '+esc(gpsTxt)+'</span><span style="display:flex;gap:5px;flex-shrink:0"><button type="button" id="sv-gps-btn" class="detail-gps-tune-btn">定位</button><button type="button" id="sv-pin-btn" class="detail-gps-tune-btn">🎯 微调</button></span></div>'
-      +'<input id="sv-remark-in" class="modal-input" style="margin:6px 0 0" value="'+esc(svBox.remark||'')+'" placeholder="方位备注（如：村东大槐树北墙，需带梯子）">'
+      +'<div class="sv-tags-section">'
+      +'<span class="sv-tags-label">零打字现场速标（进场 / 隐患，同步写入主库）</span>'
+      +'<div class="sv-quick-tags">'
+      +SV_BOX_ACCESS_TAGS.map(t=>'<button type="button" class="sv-qtag'+(curTags.includes(t)?' active':'')+'" data-sv-btag="'+esc(t)+'">'+esc(t)+'</button>').join('')
+      +SV_BOX_HAZARD_TAGS.map(t=>'<button type="button" class="sv-qtag hazard'+(curTags.includes(t)?' active':'')+'" data-sv-btag="'+esc(t)+'">'+esc(t)+'</button>').join('')
+      +'</div></div>'
+      +'<input id="sv-remark-in" class="modal-input" style="margin:8px 0 0" value="'+esc(svBox.remark||'')+'" placeholder="补充方位备注（选填，点上方标签已够用）">'
       +'</div>'
       +'<div class="sv-vac-banner"><span>共 '+svBox.totalSlots+' 位 · 已装 '+svBox.installedCount+(svBox.disabledCount?' · 故障 '+svBox.disabledCount:'')+' · 🟢 剩余 '+svBox.vacantCount+' 个空位</span></div>'
       +'<div class="sv-toolbar">'
@@ -3910,15 +4272,25 @@
         if(s.state==='disabled')return '<button type="button" class="sv-cell disabled'+selCls+'" data-sv-slot="'+s.slotIndex+'"><span class="sv-cell-pos">'+code+'</span><strong>🚫 故障位</strong><small>点恢复</small></button>';
         if(s.state==='meter'){
           const tail=String(s.asset||'').slice(-6);
+          const stOpt=SV_SLOT_STATUS_OPTS.find(o=>o.id===s.slotStatus);
+          const stPill=stOpt?('<span class="sv-cell-st'+(stOpt.cls?' '+stOpt.cls:'')+'">'+stOpt.short+'</span>'):'';
           return '<button type="button" class="sv-cell meter'+(s.matchedDb?'':' unmatched')+selCls+'" data-sv-slot="'+s.slotIndex+'">'
-            +'<span class="sv-cell-pos">'+code+(s.matchedDb?' ✓':' 待匹配')+'</span>'
+            +'<span class="sv-cell-pos">'+code+(s.matchedDb?' ✓':' 待匹配')+stPill+'</span>'
             +'<span class="sv-cell-name">'+esc(s.custName||(s.slotNote||'未匹配户名'))+'</span>'
             +'<span class="sv-cell-tail">尾 '+esc(tail)+'</span>'
-            +'<span class="sv-cell-sub">'+esc(s.account||(s.slotNote||'点编辑'))+'</span></button>';
+            +'<span class="sv-cell-sub">'+esc(s.slotNote||s.account||'点标状态/编辑')+'</span></button>';
         }
         return '<button type="button" class="sv-cell empty'+selCls+'" data-sv-slot="'+s.slotIndex+'"><span class="sv-cell-pos">'+code+'</span><strong>+ 空位</strong></button>';
       }).join('')+'</div>';
     bindBoxSharedCardEvents(el,()=>null);
+    if($('sv-chain-street-btn'))$('sv-chain-street-btn').onclick=()=>{svShowStreetChain=false;native('captureBoxPhoto',['survey:'+svBox.id+':street',true]);};
+    if($('sv-chain-dismiss'))$('sv-chain-dismiss').onclick=()=>{svShowStreetChain=false;renderSurveyBox();};
+    el.querySelectorAll('[data-sv-btag]').forEach(btn=>btn.onclick=()=>{
+      const t=btn.dataset.svBtag;
+      const set=new Set(Array.isArray(svBox.tags)?svBox.tags:[]);
+      if(set.has(t))set.delete(t);else set.add(t);
+      saveSurveyBoxPatch({tags:Array.from(set)});
+    });
     if($('sv-spec-toggle'))$('sv-spec-toggle').onclick=()=>{svSpecsExpanded=!svSpecsExpanded;if(!svSpecsExpanded)svManageSpecs=false;renderSurveyBox();};
     if($('sv-spec-add-inline'))$('sv-spec-add-inline').onclick=()=>{svSpecsExpanded=true;renderSurveyBox();};
     if($('sv-boxno-in'))$('sv-boxno-in').onchange=()=>saveSurveyBoxPatch({boxNo:$('sv-boxno-in').value.trim()||svBox.boxNo});
@@ -3933,16 +4305,16 @@
     if($('sv-manual-add'))$('sv-manual-add').onclick=()=>openInputModal({title:'手输电表资产号',desc:'输入单个资产号，按 1-1 → 1-2 → 2-1 顺序填入空位',placeholder:'22位电表资产号',value:''},val=>{
       const v=String(val||'').trim();if(!v)return;
       window.TSBridge.call('survey.scanOrAddMeters',{projectId:svProject.id,boxId:svBox.id,barcodes:[v],targetSlotIndex:0}).then(res=>{
-        svBox=res.box;renderSurveyBox();
-        const dupOther=Array.isArray(res.dupInOtherBox)&&res.dupInOtherBox.length?('；⚠ 跨箱重复：'+res.dupInOtherBox[0]):'';
-        if(res.added>0)toast('已录入 '+res.added+' 块'+(res.matched?'（已匹配户号）':'（待导库匹配）')+dupOther,{type:dupOther?'warning':'success'});
-        else if(res.dupSkipped)toast('该资产号已在本表箱中，未重复录入');
+        processSurveyScanResponse(res,0);
       }).catch(e=>toast(e.message||'录入失败',{type:'error'}));
     });
     if($('sv-swap-toggle'))$('sv-swap-toggle').onclick=()=>{svSwapMode=!svSwapMode;svSwapA=0;renderSurveyBox();};
     el.querySelectorAll('[data-sv-spec]').forEach(btn=>btn.onclick=()=>{
       const sp=specs[Number(btn.dataset.svSpec)];
-      if(sp)saveSurveyBoxPatch({specLabel:sp.label,totalSlots:sp.t,gridRows:sp.r,gridCols:sp.c});
+      if(sp){
+        rememberLastSurveySpec(sp);
+        saveSurveyBoxPatch({specLabel:sp.label,totalSlots:sp.t,gridRows:sp.r,gridCols:sp.c});
+      }
     });
     el.querySelectorAll('[data-sv-spec-del]').forEach(btn=>btn.onclick=e=>{
       e.stopPropagation();
@@ -3969,6 +4341,7 @@
         cur.push({label,t,r,c});
         saveSurveySpecs(cur);
       }
+      rememberLastSurveySpec({label,t,r,c});
       saveSurveyBoxPatch({specLabel:label,totalSlots:t,gridRows:r,gridCols:c});
       toast('已固定并切换至：'+label,{type:'success'});
     });
@@ -3986,16 +4359,28 @@
       if(s)openSurveySlotModal(s);
     });
   }
+  function renderSlotQuickChips(){
+    const host=$('sv-slot-quick-chips');if(!host)return;
+    host.innerHTML=SV_SLOT_STATUS_OPTS.map(o=>'<button type="button" class="sv-qtag'+(o.hazard?' hazard':'')+(svEditingSlotStatus===o.id?' active':'')+'" data-sv-sst="'+o.id+'">'+o.label+'</button>').join('');
+    host.querySelectorAll('[data-sv-sst]').forEach(btn=>btn.onclick=()=>{
+      const id=btn.dataset.svSst;
+      svEditingSlotStatus=(svEditingSlotStatus===id)?'':id;
+      renderSlotQuickChips();
+    });
+  }
   function openSurveySlotModal(s){
     svEditingSlot=s;
+    svEditingSlotStatus=s.slotStatus||'';
     $('sv-slot-title').textContent='表位 '+slotCode(s)+'（#'+s.slotIndex+'）';
     $('sv-slot-asset').value=s.asset||'';
     $('sv-slot-name').value=s.custName||'';
     $('sv-slot-note').value=s.slotNote||'';
     $('sv-slot-disable-btn').textContent=s.state==='disabled'?'恢复为空位':'🚫 标故障位';
+    renderSlotQuickChips();
     $('survey-slot-modal').classList.remove('hidden');
   }
   if($('sv-slot-cancel-btn'))$('sv-slot-cancel-btn').onclick=()=>$('survey-slot-modal').classList.add('hidden');
+  if($('survey-slot-modal'))$('survey-slot-modal').addEventListener('click',e=>{if(e.target===$('survey-slot-modal'))$('survey-slot-modal').classList.add('hidden');});
   if($('sv-slot-scan-btn'))$('sv-slot-scan-btn').onclick=()=>{
     if(!svEditingSlot)return;
     $('survey-slot-modal').classList.add('hidden');
@@ -4017,7 +4402,8 @@
   if($('sv-slot-save-btn'))$('sv-slot-save-btn').onclick=()=>{
     if(!svEditingSlot||!svBox)return;
     const asset=$('sv-slot-asset').value.trim(),custName=$('sv-slot-name').value.trim(),slotNote=$('sv-slot-note').value.trim();
-    window.TSBridge.call('survey.updateSlot',{boxId:svBox.id,slotIndex:svEditingSlot.slotIndex,state:(asset||custName)?'meter':'empty',asset,custName,slotNote,account:svEditingSlot.account||'',matchedDb:!!svEditingSlot.matchedDb}).then(bx=>{
+    const hasAny=!!(asset||custName||slotNote||svEditingSlotStatus);
+    window.TSBridge.call('survey.updateSlot',{boxId:svBox.id,slotIndex:svEditingSlot.slotIndex,state:hasAny?'meter':'empty',asset,custName,slotNote,slotStatus:svEditingSlotStatus,account:svEditingSlot.account||'',matchedDb:!!svEditingSlot.matchedDb}).then(bx=>{
       svBox=bx;$('survey-slot-modal').classList.add('hidden');renderSurveyBox();toast('表位已更新',{type:'success'});
     });
   };
@@ -4025,14 +4411,33 @@
     if(!data||!Array.isArray(data.barcodes)||!data.barcodes.length||!svBox)return;
     let ctx={};try{ctx=JSON.parse(data.ctx||'{}');}catch(e){}
     if(ctx.action==='boxNo'){
-      saveSurveyBoxPatch({boxNo:String(data.barcodes[0]).trim()});
+      const scannedBoxNo=String(data.barcodes[0]).trim();
+      saveSurveyBoxPatch({boxNo:scannedBoxNo});
       toast('已扫入表箱号',{type:'success'});
+      if(Number(svBox.installedCount||0)===0){
+        window.TSBridge.call('survey.lookupBoxInMainDb',{boxNo:scannedBoxNo}).then(r=>{
+          if(r&&Number(r.count||0)>0){
+            openConfirmDialog(
+              '主库查到该表箱原有 '+r.count+' 块电表',
+              '是否一键预填箱内电表资产号、户名与行列？现场只需核对有变动的表位即可，省去重复连扫。',
+              '一键预填 '+r.count+' 块表',
+              ()=>{
+                window.TSBridge.call('survey.prefillBoxFromMainDb',{projectId:svProject.id,boxId:svBox.id,boxNo:scannedBoxNo}).then(pr=>{
+                  svBox=pr.box;renderSurveyBox();
+                  if(!svBox.hasGps)triggerSurveyAutoLocate(svBox.id);
+                  if(pr.suggestedArea&&svProject&&!svProject.boundArea)svSuggestedArea=pr.suggestedArea;
+                  toast('已从主库预填 '+pr.added+' 块电表，请现场核对',{type:'success'});
+                }).catch(e=>toast(e.message||'预填失败',{type:'error'}));
+              }
+            );
+          }
+        }).catch(()=>{});
+      }
       return;
     }
-    window.TSBridge.call('survey.scanOrAddMeters',{projectId:svProject.id,boxId:svBox.id,barcodes:data.barcodes,targetSlotIndex:Number(ctx.targetSlotIndex||0)}).then(res=>{
-      svBox=res.box;renderSurveyBox();
-      const dupOther=Array.isArray(res.dupInOtherBox)&&res.dupInOtherBox.length?('；⚠ 跨箱重复 '+res.dupInOtherBox.length+' 块（如 '+res.dupInOtherBox[0]+'）'):'';
-      toast('已扫入 '+res.added+' 块表（自动匹配 '+res.matched+' 块'+(res.dupSkipped?'，跳过重扫 '+res.dupSkipped:'')+'）'+dupOther,{type:dupOther?'warning':'success'});
+    const tSlot=Number(ctx.targetSlotIndex||0);
+    window.TSBridge.call('survey.scanOrAddMeters',{projectId:svProject.id,boxId:svBox.id,barcodes:data.barcodes,targetSlotIndex:tSlot}).then(res=>{
+      processSurveyScanResponse(res,tSlot);
     }).catch(e=>toast(e.message||'扫码录入失败',{type:'error'}));
   }
 

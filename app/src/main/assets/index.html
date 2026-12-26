@@ -403,7 +403,7 @@
         <div class="setting-row"><span><strong>重新查看新手引导</strong><small>3 屏快速了解模板导入、扫码导航与隐私安全</small></span><button id="open-onboarding" type="button" class="setting-action-btn">查看引导</button></div>
       </section>
       <div class="privacy"><svg aria-hidden="true"><use href="#i-shield"/></svg><div><strong>台账留在手机里</strong><br>台账、查询、扫码、拍照与坐标全程保存在本机，绝不上传任何用户个人信息；联网权限仅用于检查新版本与接收远程公告（可在上方关闭）。</div></div>
-      <button id="open-licenses" class="license-button">开源许可</button><div class="app-version">电能表速查 · 4.5.3</div>
+      <button id="open-licenses" class="license-button">开源许可</button><div class="app-version">电能表速查 · 4.6.0</div>
     </div>
   </main>
   <main id="view-survey" class="view hidden" aria-label="新台区表箱建档">
@@ -426,6 +426,7 @@
       <div id="survey-screen-project" class="hidden"></div>
       <div id="survey-screen-box" class="hidden"></div>
     </div>
+    <div id="survey-sticky-next" class="sv-sticky-next hidden"></div>
   </main>
   <nav class="bottom-nav" aria-label="主导航"><button class="nav-button active" data-tab="query" aria-current="page"><svg aria-hidden="true"><use href="#i-search"/></svg><span>查询</span></button><button class="nav-button" data-tab="history"><svg aria-hidden="true"><use href="#i-clock"/></svg><span>最近</span></button><button class="nav-button" data-tab="data"><svg aria-hidden="true"><use href="#i-db"/></svg><span>数据</span></button><button class="nav-button" data-tab="sponsor"><svg aria-hidden="true"><use href="#i-grid"/></svg><span>小工具</span></button><button class="nav-button" data-tab="settings"><svg aria-hidden="true"><use href="#i-settings"/></svg><span>设置</span></button></nav>
   <section id="detail" class="detail-overlay hidden" aria-label="用户详情"><header class="detail-top"><button id="detail-back" class="icon-button" aria-label="返回查询"><svg><use href="#i-back"/></svg></button><strong>用户详情</strong><div class="detail-top-actions"><button id="detail-edit-toggle" class="detail-edit-toggle" type="button" aria-pressed="false">✏️ 修改</button><button id="detail-fav-btn" class="icon-button fav-btn" type="button" aria-label="收藏此户" aria-pressed="false">☆</button><button id="detail-more-btn" class="icon-button" type="button" aria-label="更多功能" aria-expanded="false" style="font-size:20px;font-weight:700">⋯</button></div></header><div id="detail-more-menu" class="detail-more-menu hidden" role="menu"></div><div id="detail-content" class="detail-scroll"></div><div class="detail-bottom detail-bottom-3"><button id="copy-brief" class="copy-brief" aria-label="复制用户简要信息" disabled><svg aria-hidden="true"><use href="#i-copy"/></svg>简要</button><button id="copy-verify-summary" class="copy-brief copy-verify" aria-label="复制现场核查摘要" disabled><svg aria-hidden="true"><use href="#i-copy"/></svg>核查摘要</button><button id="copy-all" class="copy-all" aria-label="复制用户全部信息" disabled><svg aria-hidden="true"><use href="#i-copy"/></svg>全部</button></div></section>
@@ -830,14 +831,76 @@
       <input id="sv-slot-asset" class="modal-input" type="text" placeholder="扫入或输入22位资产号">
       <label class="modal-label">户名 / 门牌备注（如：302室 / 东户）</label>
       <input id="sv-slot-name" class="modal-input" type="text" placeholder="选填，后期导库可自动匹配">
+      <label class="modal-label">快捷状态标签（点选免打字）</label>
+      <div id="sv-slot-quick-chips" class="sv-quick-tags" style="margin:4px 0 8px"></div>
       <label class="modal-label">附加说明</label>
-      <input id="sv-slot-note" class="modal-input" type="text" placeholder="如：待换表 / 锁坏">
+      <input id="sv-slot-note" class="modal-input" type="text" placeholder="如：待换表 / 锁坏 / 302室">
       <div class="modal-actions" style="flex-wrap:wrap;gap:6px;margin-top:12px">
         <button id="sv-slot-scan-btn" type="button">📷 扫码填入</button>
         <button id="sv-slot-disable-btn" type="button">🚫 标故障位</button>
         <button id="sv-slot-clear-btn" type="button" class="danger-outline">清空表位</button>
         <button id="sv-slot-save-btn" type="button" class="confirm">保存</button>
         <button id="sv-slot-cancel-btn" type="button">取消</button>
+      </div>
+    </div>
+  </div>
+  <div id="sv-missing-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="sv-missing-title">
+    <div class="modal" style="text-align:left;max-width:440px">
+      <h3 id="sv-missing-title">台区漏扫户核对</h3>
+      <p id="sv-missing-sub" style="font-size:12px;opacity:.78;margin:4px 0 8px"></p>
+      <input id="sv-missing-search" class="modal-input" type="search" placeholder="筛选漏扫户名 / 地址 / 尾号" style="margin:0 0 8px">
+      <div id="sv-missing-list" class="sv-missing-list"></div>
+      <div class="modal-actions" style="margin-top:10px">
+        <button id="sv-missing-rebind" type="button">🔗 更换台区</button>
+        <button id="sv-missing-close" type="button" class="confirm">关闭</button>
+      </div>
+    </div>
+  </div>
+  <div id="sv-area-pick-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="sv-area-title">
+    <div class="modal" style="text-align:left;max-width:420px">
+      <h3 id="sv-area-title">关联主库台区（实时查漏扫）</h3>
+      <p style="font-size:12px;opacity:.78;margin:4px 0 8px">绑定后，采集页自动比对主库总户数，实时列出尚未扫到的用户。</p>
+      <input id="sv-area-search" class="modal-input" type="search" placeholder="输入台区关键字筛选…" style="margin:0 0 8px">
+      <div id="sv-area-list" class="sv-missing-list"></div>
+      <div class="modal-actions" style="margin-top:10px">
+        <button id="sv-area-unbind" type="button" class="danger-outline">取消绑定</button>
+        <button id="sv-area-cancel" type="button">关闭</button>
+      </div>
+    </div>
+  </div>
+  <div id="sv-leave-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="sv-leave-title">
+    <div class="modal" style="text-align:left;max-width:400px">
+      <h3 id="sv-leave-title">离箱前防漏提醒</h3>
+      <p style="font-size:12px;opacity:.78;margin:4px 0 10px">趁人还在表箱旁顺手补齐，省得再跑第二趟：</p>
+      <div id="sv-leave-items" class="sv-leave-items"></div>
+      <div class="modal-actions" style="margin-top:12px">
+        <button id="sv-leave-stay" type="button">留下补齐</button>
+        <button id="sv-leave-skip" type="button" class="confirm">跳过，建下一箱</button>
+      </div>
+    </div>
+  </div>
+  <div id="sv-collab-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="sv-collab-title">
+    <div class="modal" style="text-align:left;max-width:390px">
+      <h3 id="sv-collab-title">多人协作 · 建档包分享与合并</h3>
+      <p style="font-size:12px;opacity:.78;margin:4px 0 12px">多人分片扫同一个新台区时，各自导出的建档包可一键无损合并，按箱号/表号自动去重，并保留双图与高精度定位。</p>
+      <div class="sv-collab-btns">
+        <button id="sv-collab-share" type="button" class="primary">📤 微信 / 系统分享本台区建档包</button>
+        <button id="sv-collab-save" type="button">💾 保存建档包文件到本地</button>
+        <button id="sv-collab-merge" type="button">📥 选择同事的建档包并入本台区</button>
+      </div>
+      <div class="modal-actions" style="margin-top:10px">
+        <button id="sv-collab-close" type="button">关闭</button>
+      </div>
+    </div>
+  </div>
+  <div id="sv-trash-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="sv-trash-title">
+    <div class="modal" style="text-align:left;max-width:440px">
+      <h3 id="sv-trash-title">🗑 建档回收站（保留 30 天）</h3>
+      <p id="sv-trash-sub" style="font-size:12px;opacity:.78;margin:4px 0 10px">删除的台区采集本与表箱均自动保留 30 天，可随时一键还原；超过 30 天自动清理。</p>
+      <div id="sv-trash-list" class="sv-missing-list"></div>
+      <div class="modal-actions" style="margin-top:12px">
+        <button id="sv-trash-empty-btn" type="button" class="danger-outline">清空回收站</button>
+        <button id="sv-trash-close-btn" type="button" class="confirm">关闭</button>
       </div>
     </div>
   </div>

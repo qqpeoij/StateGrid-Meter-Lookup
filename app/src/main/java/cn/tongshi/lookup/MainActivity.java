@@ -38,13 +38,16 @@ import java.util.concurrent.atomic.AtomicInteger;
 /** Local-first field lookup app. User records stay strictly on device; HTTPS is used only for update/notice checks. */
 public class MainActivity extends Activity {
     private static final String PAGE="https://tongshi.local/index.html";
-    private static final int IMPORT=41, SCAN=42, SAVE_IMAGE=43, EXPORT=44, EXPORT_NOTES=45, IMPORT_NOTES=46, EXPORT_DIFF=47, CAPTURE_PHOTO=48, EXPORT_TASK_ZIP=49, IMPORT_MERGE=50, VOICE_SEARCH=51, SCAN_EDIT_FIELD=52, CAPTURE_BOX_PHOTO=53, PICK_BOX_PHOTO=54, EXPORT_KML=55, SCAN_SURVEY=56, PICK_KML=57, EXPORT_SURVEY_CSV=58;
+    private static final int IMPORT=41, SCAN=42, SAVE_IMAGE=43, EXPORT=44, EXPORT_NOTES=45, IMPORT_NOTES=46, EXPORT_DIFF=47, CAPTURE_PHOTO=48, EXPORT_TASK_ZIP=49, IMPORT_MERGE=50, VOICE_SEARCH=51, SCAN_EDIT_FIELD=52, CAPTURE_BOX_PHOTO=53, PICK_BOX_PHOTO=54, EXPORT_KML=55, SCAN_SURVEY=56, PICK_KML=57, EXPORT_SURVEY_CSV=58, EXPORT_SURVEY_ZIP=59, IMPORT_SURVEY_ZIP=60;
     private byte[] pendingKmlBytes;
     private String pendingKmlFileName;
     private String stagedKmlFileName;
     private String pendingSurveyScanCtx;
     private byte[] pendingSurveyCsvBytes;
     private String pendingSurveyCsvName;
+    private byte[] pendingSurveyZipBytes;
+    private String pendingSurveyZipName;
+    private String pendingSurveyMergeProjectId;
     private cn.tongshi.lookup.core.survey.BoxSurveyRepository surveyRepo;
     private cn.tongshi.lookup.core.survey.BoxSurveyRepository ensureSurveyRepo(){
         if(surveyRepo==null)surveyRepo=new cn.tongshi.lookup.core.survey.BoxSurveyRepository(store);
@@ -163,7 +166,7 @@ public class MainActivity extends Activity {
         web.addJavascriptInterface(new Bridge(),"Android");
         coreBridge=new cn.tongshi.lookup.core.bridge.BridgeRouter(this,web)
                 .register("system.info",params->new JSONObject()
-                        .put("version","4.5.3")
+                        .put("version","4.6.0")
                         .put("schemaVersion",cn.tongshi.lookup.core.db.SchemaMigrations.TARGET_SCHEMA_VERSION)
                         .put("sdkInt",Build.VERSION.SDK_INT))
                 .register("card.setCols",params->store.setHomeCardColumns(params.optString("colsCsv","")))
@@ -231,16 +234,21 @@ public class MainActivity extends Activity {
                     final String ast=params.optString("asset","");
                     final String lbl=params.optString("label","");
                     final String boxId=params.optString("boxId","");
-                    runOnUiThread(()->startFastHybridLocate(targetMode,box,acc,ast,lbl,boxId));
+                    final boolean silent=params.optBoolean("silent",false);
+                    runOnUiThread(()->startFastHybridLocate(targetMode,box,acc,ast,lbl,boxId,silent));
                     return new JSONObject().put("started",true);
                 })
                 .register("location.getMapCenterHint",params->resolveMapCenterHint())
                 .register("survey.listProjects",params->ensureSurveyRepo().listProjects())
                 .register("survey.listTrashedProjects",params->ensureSurveyRepo().listTrashedProjects())
+                .register("survey.listTrashedBoxes",params->ensureSurveyRepo().listTrashedBoxes())
                 .register("survey.saveProject",params->ensureSurveyRepo().saveProject(params))
                 .register("survey.trashProject",params->ensureSurveyRepo().trashProject(params.optString("id","")))
                 .register("survey.restoreProject",params->ensureSurveyRepo().restoreProject(params.optString("id","")))
                 .register("survey.deleteProject",params->ensureSurveyRepo().deleteProject(params.optString("id","")))
+                .register("survey.trashBox",params->ensureSurveyRepo().trashBox(params.optString("id","")))
+                .register("survey.restoreBox",params->ensureSurveyRepo().restoreBox(params.optString("id","")))
+                .register("survey.emptyTrash",params->ensureSurveyRepo().emptyTrash())
                 .register("survey.getProject",params->ensureSurveyRepo().getProject(params.optString("id","")))
                 .register("survey.saveBox",params->ensureSurveyRepo().saveBox(params))
                 .register("survey.clearBoxSlots",params->ensureSurveyRepo().clearBoxSlots(params.optString("id","")))
@@ -258,6 +266,29 @@ public class MainActivity extends Activity {
                     JSONObject res=ensureSurveyRepo().writeBackToMainDb(params.optString("projectId",""),author);
                     runOnUiThread(()->triggerBackgroundWebDavSync(true,true));
                     return res;
+                })
+                .register("survey.bindArea",params->ensureSurveyRepo().bindProjectArea(
+                        params.optString("projectId",""),params.optString("boundArea","")))
+                .register("survey.lookupBoxInMainDb",params->ensureSurveyRepo().lookupBoxInMainDb(
+                        params.optString("boxNo","")))
+                .register("survey.prefillBoxFromMainDb",params->ensureSurveyRepo().prefillBoxFromMainDb(
+                        params.optString("projectId",""),params.optString("boxId",""),params.optString("boxNo","")))
+                .register("survey.listMainDbAreas",params->ensureSurveyRepo().listMainDbAreas(
+                        params.optString("query","")))
+                .register("survey.getMissingMeters",params->ensureSurveyRepo().getMissingMeters(
+                        params.optString("projectId","")))
+                .register("survey.buildSummary",params->ensureSurveyRepo().buildProjectSummaryText(
+                        params.optString("projectId","")))
+                .register("survey.exportBundle",params->handleSurveyBundleExport(params))
+                .register("survey.pickImportBundle",params->{
+                    final String pid=params.optString("projectId","");
+                    runOnUiThread(()->{
+                        pendingSurveyMergeProjectId=pid;
+                        Intent pick=new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
+                        pick.putExtra(Intent.EXTRA_MIME_TYPES,new String[]{"application/zip","application/octet-stream","*/*"});
+                        try{openings.beginTool();startActivityForResult(pick,IMPORT_SURVEY_ZIP);}catch(Exception e){openings.launchFailed();toast("无法打开文件选择器");}
+                    });
+                    return new JSONObject().put("started",true);
                 });
         web.addJavascriptInterface(coreBridge,"TSCoreBridge");
         web.setWebViewClient(new WebViewClient(){
@@ -1537,6 +1568,51 @@ public class MainActivity extends Activity {
             }
             return;
         }
+        if(request==EXPORT_SURVEY_ZIP){
+            byte[] zipData=pendingSurveyZipBytes;String zipName=pendingSurveyZipName;
+            pendingSurveyZipBytes=null;pendingSurveyZipName=null;
+            if(result==RESULT_OK&&data!=null&&data.getData()!=null&&zipData!=null){
+                Uri uri=data.getData();
+                worker.execute(()->{
+                    try(OutputStream out=getContentResolver().openOutputStream(uri,"wt")){
+                        if(out==null)throw new IOException("无法写入目标文件");
+                        out.write(zipData);out.flush();
+                        runOnUiThread(()->toast("建档协作包已保存："+(zipName==null?"建档协作包.tssurvey.zip":zipName)));
+                    }catch(Exception e){
+                        runOnUiThread(()->toast("保存失败："+message(e)));
+                    }
+                });
+            }
+            return;
+        }
+        if(request==IMPORT_SURVEY_ZIP){
+            openings.toolReturned();
+            final String targetPid=pendingSurveyMergeProjectId==null?"":pendingSurveyMergeProjectId;
+            pendingSurveyMergeProjectId=null;
+            if(result==RESULT_OK&&data!=null&&data.getData()!=null){
+                final Uri uri=data.getData();
+                final String author=AppSettings.webDavAuthor(this);
+                worker.execute(()->{
+                    try{
+                        ByteArrayOutputStream bos=new ByteArrayOutputStream();
+                        try(InputStream in=getContentResolver().openInputStream(uri)){
+                            if(in==null)throw new IOException("无法读取所选建档包");
+                            byte[] buf=new byte[8192];int n;long total=0;
+                            while((n=in.read(buf))>0){
+                                total+=n;
+                                if(total>64L*1024L*1024L)throw new IOException("建档包超过 64 MB 限制");
+                                bos.write(buf,0,n);
+                            }
+                        }
+                        JSONObject res=ensureSurveyRepo().mergeBundleZip(targetPid,bos.toByteArray(),author);
+                        send("surveyBundleMerged","",res,null);
+                    }catch(Exception e){
+                        send("surveyBundleMerged","",null,"合并建档包失败："+message(e));
+                    }
+                });
+            }
+            return;
+        }
         if(request==PICK_KML){
             openings.toolReturned();
             if(result==RESULT_OK&&data!=null&&data.getData()!=null){
@@ -2343,12 +2419,18 @@ public class MainActivity extends Activity {
         },"tongshi-regeo").start();
     }
     private void startFastHybridLocate(final String targetMode,final String boxAsset,final String account,final String asset,final String label,final String boxId){
+        startFastHybridLocate(targetMode,boxAsset,account,asset,label,boxId,false);
+    }
+    private void startFastHybridLocate(final String targetMode,final String boxAsset,final String account,final String asset,final String label,final String boxId,final boolean silent){
         if(cn.tongshi.lookup.core.location.GnssPrecisionEngine.isCoarseOnly(this)){
-            showCoarseLocationWarningDialog();
-            send("fastLocSaved","",null,"当前为模糊定位，请在系统设置中开启「确切位置」");
+            if(!silent){
+                showCoarseLocationWarningDialog();
+                send("fastLocSaved","",null,"当前为模糊定位，请在系统设置中开启「确切位置」");
+            }
             return;
         }
         if(!cn.tongshi.lookup.core.location.GnssPrecisionEngine.hasFinePermission(this)){
+            if(silent)return;
             pendingLocMode="fast";pendingLocTargetMode=targetMode==null?"detail":targetMode;pendingLocBoxId=boxId==null?"":boxId;
             pendingLocBox=boxAsset;pendingLocAccount=account;pendingLocAsset=asset;pendingLocLabel=label;pendingLocId="";
             requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION,Manifest.permission.ACCESS_COARSE_LOCATION},REQ_LOCATION);
@@ -2364,7 +2446,8 @@ public class MainActivity extends Activity {
                                         .put("boxId",boxId)
                                         .put("lat",lat).put("lng",lng)
                                         .put("accuracy",acc).put("locSource",src)
-                                        .put("upgrading",!alreadyPrecise),null);
+                                        .put("upgrading",!alreadyPrecise)
+                                        .put("silent",silent),null);
                             }catch(JSONException ignored){}
                             return;
                         }
@@ -2440,7 +2523,11 @@ public class MainActivity extends Activity {
                         }catch(JSONException ignored){}
                     }
                     @Override public void onFail(String reason){
-                        send("fastLocSaved","",null,reason);
+                        if(!silent){
+                            send("fastLocSaved","",null,reason);
+                        }else{
+                            try{send("silentGpsEnded","",new JSONObject().put("targetMode",targetMode).put("boxId",boxId).put("upgraded",false),null);}catch(JSONException ignored){}
+                        }
                     }
                 });
     }
@@ -2535,6 +2622,33 @@ public class MainActivity extends Activity {
             }
         });
         return new JSONObject().put("ok",true).put("fileName",fileName);
+    }
+    private JSONObject handleSurveyBundleExport(JSONObject params) throws Exception{
+        JSONObject exp=ensureSurveyRepo().exportBundleZip(params.optString("projectId",""));
+        String fileName=exp.getString("fileName");
+        byte[] bytes=java.util.Base64.getDecoder().decode(exp.getString("bytesB64"));
+        String action=params.optString("action","share");
+        File dir=new File(getCacheDir(),"exports");if(!dir.exists())dir.mkdirs();
+        File outFile=new File(dir,fileName);
+        try(FileOutputStream fos=new FileOutputStream(outFile)){fos.write(bytes);fos.flush();}
+        Uri uri=LocalFileProvider.uriFor("exports",fileName);
+        runOnUiThread(()->{
+            if("save".equals(action)){
+                pendingSurveyZipBytes=bytes;pendingSurveyZipName=fileName;
+                Intent create=new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/zip");
+                create.putExtra(Intent.EXTRA_TITLE,fileName);
+                try{startActivityForResult(create,EXPORT_SURVEY_ZIP);}catch(Exception e){toast("无法打开系统保存器");}
+            }else{
+                Intent send=new Intent(Intent.ACTION_SEND);
+                send.setType("application/zip");
+                send.putExtra(Intent.EXTRA_STREAM,uri);
+                send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                try{startActivity(Intent.createChooser(send,"分享台区建档协作包（含双图与空位）"));}catch(Exception e){toast("无法调起分享");}
+            }
+        });
+        return new JSONObject().put("ok",true).put("fileName",fileName)
+                .put("boxCount",exp.optInt("boxCount",0))
+                .put("photoCount",exp.optInt("photoCount",0));
     }
     private JSONObject handleSurveyKmlExport(JSONObject params) throws Exception{
         JSONObject exp=ensureSurveyRepo().exportKmlData(params.optString("projectId",""),params.optBoolean("useGcj02",false));

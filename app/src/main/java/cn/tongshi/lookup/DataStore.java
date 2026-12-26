@@ -155,7 +155,7 @@ public final class DataStore {
         try { db.execSQL("PRAGMA cache_size=-16000"); } catch (RuntimeException ignored) {}
         db.setForeignKeyConstraintsEnabled(true);
         try {
-            if (db.getVersion() >= 5 && "v453".equals(meta("schema_fast_ver", ""))) {
+            if (db.getVersion() >= 5 && "v460b".equals(meta("schema_fast_ver", ""))) {
                 lastFastOpen = true;
                 return;
             }
@@ -194,7 +194,7 @@ public final class DataStore {
             upgradeV410Tags();
             upgradeV450SurveyAndLocations();
             cn.tongshi.lookup.core.db.SchemaMigrations.runPostOpenMigrations(context, db);
-            putMeta("schema_fast_ver", "v453");
+            putMeta("schema_fast_ver", "v460b");
             db.setVersion(5);
             db.setTransactionSuccessful();
         } finally { db.endTransaction(); }
@@ -211,6 +211,7 @@ public final class DataStore {
                 + "updatedAt INTEGER NOT NULL,"
                 + "deletedAt INTEGER NOT NULL DEFAULT 0)");
         ensureColumn("survey_projects", "deletedAt", "INTEGER NOT NULL DEFAULT 0");
+        ensureColumn("survey_projects", "boundArea", "TEXT NOT NULL DEFAULT ''");
         db.execSQL("CREATE TABLE IF NOT EXISTS survey_boxes("
                 + "id TEXT PRIMARY KEY,"
                 + "project_id TEXT NOT NULL,"
@@ -225,8 +226,12 @@ public final class DataStore {
                 + "locSource TEXT NOT NULL DEFAULT '',"
                 + "locLabel TEXT NOT NULL DEFAULT '',"
                 + "remark TEXT NOT NULL DEFAULT '',"
+                + "tags TEXT NOT NULL DEFAULT '',"
                 + "createdAt INTEGER NOT NULL,"
-                + "updatedAt INTEGER NOT NULL)");
+                + "updatedAt INTEGER NOT NULL,"
+                + "deletedAt INTEGER NOT NULL DEFAULT 0)");
+        ensureColumn("survey_boxes", "tags", "TEXT NOT NULL DEFAULT ''");
+        ensureColumn("survey_boxes", "deletedAt", "INTEGER NOT NULL DEFAULT 0");
         db.execSQL("CREATE INDEX IF NOT EXISTS survey_boxes_proj ON survey_boxes(project_id)");
         db.execSQL("CREATE TABLE IF NOT EXISTS survey_slots("
                 + "id INTEGER PRIMARY KEY AUTOINCREMENT,"
@@ -242,8 +247,10 @@ public final class DataStore {
                 + "voltage TEXT NOT NULL DEFAULT '',"
                 + "matchedDb INTEGER NOT NULL DEFAULT 0,"
                 + "slotNote TEXT NOT NULL DEFAULT '',"
+                + "slotStatus TEXT NOT NULL DEFAULT '',"
                 + "updatedAt INTEGER NOT NULL,"
                 + "UNIQUE(box_id,slotIndex))");
+        ensureColumn("survey_slots", "slotStatus", "TEXT NOT NULL DEFAULT ''");
         db.execSQL("CREATE INDEX IF NOT EXISTS survey_slots_proj ON survey_slots(project_id)");
         db.execSQL("CREATE INDEX IF NOT EXISTS survey_slots_box ON survey_slots(box_id)");
     }
@@ -6457,7 +6464,94 @@ public final class DataStore {
         if (activeId == null || activeId.isEmpty()) return;
         bumpIndexRev(activeId);
         advancedCacheKey = "";
+        refreshActiveOverlaysLocked(activeId);
         scheduleCopyOnWriteIndexRebuild(activeId);
+    }
+
+    /** Looks up all existing meters belonging to a boxAsset in active DB for 1-tap survey prefill. */
+    public synchronized JSONArray findBoxMetersForSurvey(String boxAsset) throws JSONException {
+        requireReady();
+        JSONArray out = new JSONArray();
+        String key = cn.tongshi.lookup.core.repo.BoxAssetSanitizer.cleanBoxAsset(boxAsset);
+        if (key.isEmpty() || activeId.isEmpty()) return out;
+        String[] headers = loadDatasetHeaders(activeId);
+        try (Cursor c = db.rawQuery(
+                "SELECT id,account,name,asset,area,boxRow,boxColumn,raw FROM records "
+                        + "WHERE dataset_id=? AND boxAsset=? COLLATE NOCASE ORDER BY CAST(boxRow AS INTEGER) ASC, CAST(boxColumn AS INTEGER) ASC, id ASC",
+                new String[]{activeId, key})) {
+            while (c.moveToNext()) {
+                String volt = cn.tongshi.lookup.core.repo.MeterCategoryRules.extractVoltageLevel(headers, parseRawValues(c.getString(7)));
+                out.put(new JSONObject()
+                        .put("recordId", c.getLong(0))
+                        .put("account", c.getString(1))
+                        .put("name", c.getString(2))
+                        .put("asset", c.getString(3))
+                        .put("area", c.getString(4))
+                        .put("boxRow", c.getString(5))
+                        .put("boxColumn", c.getString(6))
+                        .put("voltage", volt));
+            }
+        }
+        return out;
+    }
+
+    /** Lists distinct areas in active DB (with meter counts) for binding a survey project to check missing meters. */
+    public synchronized JSONArray listMainDbAreasForSurvey(String query) throws JSONException {
+        requireReady();
+        JSONArray out = new JSONArray();
+        if (activeId.isEmpty()) return out;
+        String q = query == null ? "" : query.trim().toLowerCase(Locale.ROOT);
+        Map<String, Integer> counts = new LinkedHashMap<>();
+        try (Cursor c = db.rawQuery(
+                "SELECT CASE WHEN TRIM(standardArea)<>'' THEN TRIM(standardArea) ELSE TRIM(area) END AS a, COUNT(*) "
+                        + "FROM records WHERE dataset_id=? GROUP BY a ORDER BY COUNT(*) DESC",
+                new String[]{activeId})) {
+            while (c.moveToNext()) {
+                String a = c.getString(0);
+                if (a == null || a.trim().isEmpty() || cn.tongshi.lookup.core.repo.BoxAssetSanitizer.isPlaceholder(a)) continue;
+                if (!q.isEmpty() && !a.toLowerCase(Locale.ROOT).contains(q)) continue;
+                counts.put(a.trim(), c.getInt(1));
+                if (counts.size() >= 150) break;
+            }
+        }
+        for (Map.Entry<String, Integer> e : counts.entrySet()) {
+            out.put(new JSONObject().put("area", e.getKey()).put("count", e.getValue()));
+        }
+        return out;
+    }
+
+    /** Queries all active-DB records belonging to the bound area for live missing-meter audit. */
+    public synchronized JSONArray listAreaRecordsForSurvey(String areaName) throws JSONException {
+        requireReady();
+        JSONArray out = new JSONArray();
+        String a = areaName == null ? "" : areaName.trim();
+        if (a.isEmpty() || activeId.isEmpty()) return out;
+        try (Cursor c = db.rawQuery(
+                "SELECT id,account,name,asset,phone,boxAsset,address,area,standardArea FROM records "
+                        + "WHERE dataset_id=? AND (TRIM(standardArea)=? COLLATE NOCASE OR TRIM(area)=? COLLATE NOCASE) "
+                        + "ORDER BY boxAsset ASC, id ASC",
+                new String[]{activeId, a, a})) {
+            while (c.moveToNext()) {
+                String ast = c.getString(3) == null ? "" : c.getString(3).trim();
+                out.put(new JSONObject()
+                        .put("id", c.getLong(0))
+                        .put("account", c.getString(1) == null ? "" : c.getString(1).trim())
+                        .put("name", c.getString(2) == null ? "" : c.getString(2).trim())
+                        .put("asset", ast)
+                        .put("assetTail", ast.length() > 5 ? ast.substring(ast.length() - 5) : ast)
+                        .put("phone", c.getString(4) == null ? "" : c.getString(4).trim())
+                        .put("boxAsset", cn.tongshi.lookup.core.repo.BoxAssetSanitizer.cleanBoxAsset(c.getString(5)))
+                        .put("address", cn.tongshi.lookup.core.repo.BoxAssetSanitizer.cleanCell(c.getString(6))));
+            }
+        }
+        return out;
+    }
+
+    /** Saves survey-imported photo bytes (used by .tssurvey.zip team merge) via unified disk MediaStoreManager. */
+    public synchronized boolean saveSurveyPhotoBytesIfEmpty(String key, byte[] jpeg, String author) {
+        requireReady();
+        if (key == null || key.trim().isEmpty() || jpeg == null || jpeg.length < 64) return false;
+        return saveImportedPhotoIfEmptyLocked(key.trim(), jpeg, author == null ? "" : author.trim(), System.currentTimeMillis());
     }
 
     SQLiteDatabase rawDbForSyncLocked() {
