@@ -29,7 +29,10 @@ import java.util.zip.ZipInputStream;
  */
 public final class KmlImporter {
     private static final int MAX_KML_BYTES = 32 * 1024 * 1024;
+    private static final int MAX_SINGLE_MEDIA_BYTES = 2 * 1024 * 1024;
+    private static final int MAX_TOTAL_MEDIA_BYTES = 32 * 1024 * 1024;
     private static final Pattern TOKEN_PATTERN = Pattern.compile("[A-Za-z0-9]{5,30}");
+    private static final Pattern IMG_SRC_PATTERN = Pattern.compile("(?i)<img[^>]+src\\s*=\\s*['\"]([^'\"]+)['\"]");
 
     public static final class ImportedPoint {
         public String name = "";
@@ -38,6 +41,7 @@ public final class KmlImporter {
         public double lat;
         public double lng;
         public Map<String, String> ext = new LinkedHashMap<>();
+        public List<String> imageRefs = new ArrayList<>();
 
         public String extVal(String key) {
             for (Map.Entry<String, String> e : ext.entrySet()) {
@@ -104,17 +108,21 @@ public final class KmlImporter {
         public int totalRawPoints;
         public int duplicatesRemoved;
         public List<ImportedPoint> points = new ArrayList<>();
+        /** Normalized lower-case relative paths (e.g. "files/p1.jpg") -> image bytes extracted from KMZ. */
+        public Map<String, byte[]> mediaFiles = new LinkedHashMap<>();
     }
 
     private KmlImporter() {}
 
     public static ParseResult parseStream(InputStream rawIn, String fileName) throws Exception {
-        byte[] kmlBytes = readKmlBytes(rawIn, fileName);
+        Map<String, byte[]> media = new LinkedHashMap<>();
+        byte[] kmlBytes = readKmlBytes(rawIn, fileName, media);
         ParseResult res = parseWithPullParser(new ByteArrayInputStream(kmlBytes));
+        res.mediaFiles = media;
         return deduplicate(res);
     }
 
-    private static byte[] readKmlBytes(InputStream rawIn, String fileName) throws IOException {
+    private static byte[] readKmlBytes(InputStream rawIn, String fileName, Map<String, byte[]> mediaOut) throws IOException {
         BufferedInputStream bis = new BufferedInputStream(rawIn, 32768);
         bis.mark(16);
         byte[] magic = new byte[4];
@@ -123,14 +131,32 @@ public final class KmlImporter {
         boolean isZip = (read >= 4 && magic[0] == 'P' && magic[1] == 'K' && magic[2] == 3 && magic[3] == 4)
                 || (fileName != null && fileName.toLowerCase(Locale.ROOT).endsWith(".kmz"));
         if (isZip) {
+            byte[] kmlFound = null;
+            int totalMedia = 0;
             try (ZipInputStream zis = new ZipInputStream(bis)) {
                 ZipEntry entry;
                 while ((entry = zis.getNextEntry()) != null) {
-                    if (!entry.isDirectory() && entry.getName().toLowerCase(Locale.ROOT).endsWith(".kml")) {
-                        return readBounded(zis, MAX_KML_BYTES);
+                    if (entry.isDirectory()) continue;
+                    String ename = entry.getName().replace('\\', '/');
+                    while (ename.startsWith("/")) ename = ename.substring(1);
+                    String low = ename.toLowerCase(Locale.ROOT);
+                    if (kmlFound == null && low.endsWith(".kml")) {
+                        kmlFound = readBounded(zis, MAX_KML_BYTES);
+                    } else if (mediaOut != null && totalMedia < MAX_TOTAL_MEDIA_BYTES
+                            && (low.endsWith(".jpg") || low.endsWith(".jpeg") || low.endsWith(".png") || low.endsWith(".webp"))) {
+                        try {
+                            byte[] img = readBounded(zis, Math.min(MAX_SINGLE_MEDIA_BYTES, MAX_TOTAL_MEDIA_BYTES - totalMedia));
+                            if (img.length > 64) {
+                                mediaOut.put(low, img);
+                                totalMedia += img.length;
+                            }
+                        } catch (IOException ignored) {
+                            // Skip oversized single attachment gracefully
+                        }
                     }
                 }
             }
+            if (kmlFound != null) return kmlFound;
             throw new IOException("KMZ 压缩包内未找到 .kml 地图文件");
         }
         return readBounded(bis, MAX_KML_BYTES);
@@ -201,6 +227,16 @@ public final class KmlImporter {
                 } else if ("description".equalsIgnoreCase(endTag)) {
                     if (inPlacemark && cur != null) {
                         cur.description = txt;
+                        Matcher im = IMG_SRC_PATTERN.matcher(txt);
+                        while (im.find()) {
+                            String ref = im.group(1);
+                            if (ref != null && !ref.trim().isEmpty()) {
+                                String norm = ref.trim().replace('\\', '/');
+                                while (norm.startsWith("./")) norm = norm.substring(2);
+                                while (norm.startsWith("/")) norm = norm.substring(1);
+                                if (!cur.imageRefs.contains(norm)) cur.imageRefs.add(norm);
+                            }
+                        }
                     } else if (inDoc && "unknown".equals(res.detectedCoordSys)) {
                         String low = txt.toLowerCase(Locale.ROOT);
                         if (low.contains("gcj-02") || low.contains("gcj02")) res.detectedCoordSys = "gcj02";

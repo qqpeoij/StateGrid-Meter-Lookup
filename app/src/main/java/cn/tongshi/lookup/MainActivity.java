@@ -144,7 +144,7 @@ public class MainActivity extends Activity {
         web.addJavascriptInterface(new Bridge(),"Android");
         coreBridge=new cn.tongshi.lookup.core.bridge.BridgeRouter(this,web)
                 .register("system.info",params->new JSONObject()
-                        .put("version","4.5.1")
+                        .put("version","4.5.2")
                         .put("schemaVersion",cn.tongshi.lookup.core.db.SchemaMigrations.TARGET_SCHEMA_VERSION)
                         .put("sdkInt",Build.VERSION.SDK_INT))
                 .register("card.setCols",params->store.setHomeCardColumns(params.optString("colsCsv","")))
@@ -217,10 +217,14 @@ public class MainActivity extends Activity {
                 })
                 .register("location.getMapCenterHint",params->resolveMapCenterHint())
                 .register("survey.listProjects",params->ensureSurveyRepo().listProjects())
+                .register("survey.listTrashedProjects",params->ensureSurveyRepo().listTrashedProjects())
                 .register("survey.saveProject",params->ensureSurveyRepo().saveProject(params))
+                .register("survey.trashProject",params->ensureSurveyRepo().trashProject(params.optString("id","")))
+                .register("survey.restoreProject",params->ensureSurveyRepo().restoreProject(params.optString("id","")))
                 .register("survey.deleteProject",params->ensureSurveyRepo().deleteProject(params.optString("id","")))
                 .register("survey.getProject",params->ensureSurveyRepo().getProject(params.optString("id","")))
                 .register("survey.saveBox",params->ensureSurveyRepo().saveBox(params))
+                .register("survey.clearBoxSlots",params->ensureSurveyRepo().clearBoxSlots(params.optString("id","")))
                 .register("survey.deleteBox",params->ensureSurveyRepo().deleteBox(params.optString("id","")))
                 .register("survey.getBox",params->ensureSurveyRepo().getBox(params.optString("id","")))
                 .register("survey.scanOrAddMeters",params->ensureSurveyRepo().scanOrAddMeters(params))
@@ -2513,7 +2517,7 @@ public class MainActivity extends Activity {
                 try{startActivity(Intent.createChooser(view,"选择地图应用打开"));}catch(Exception e){toast("未找到可打开 KML 的地图应用");}
             }
         });
-        return new JSONObject().put("ok",true).put("fileName",fileName).put("pointCount",exp.optInt("pointCount",0));
+        return new JSONObject().put("ok",true).put("fileName",fileName).put("pointCount",exp.optInt("pointCount",0)).put("photoCount",exp.optInt("photoCount",0));
     }
     private WebResourceResponse serveCachedMapTile(String url){
         try{
@@ -2689,7 +2693,8 @@ public class MainActivity extends Activity {
                 params.optBoolean("byBox",true),
                 params.optBoolean("useGcj02",false),
                 params.optBoolean("groupByDistrict",false),
-                params.optBoolean("maskPhone",true));
+                params.optBoolean("maskPhone",true),
+                params.optBoolean("includePhotos",true));
         int ptCount=exp.optInt("pointCount",0);
         if(ptCount<=0)throw new IllegalStateException("当前筛选条件下没有已记录 GPS 的点位");
         String fileName=exp.getString("fileName");
@@ -2744,15 +2749,26 @@ public class MainActivity extends Activity {
         String label=params.optString("label","电表位置").trim();
         String desc=params.optString("description","").trim();
         String cat=params.optString("category","normal");
+        String boxKey=params.optString("boxKey","").trim();
         boolean useGcj02=params.optBoolean("useGcj02",false);
         if(Double.isNaN(lat)||Double.isNaN(lng))throw new IllegalArgumentException("无效坐标");
-        String kml=cn.tongshi.lookup.core.export.KmlExporter.buildSinglePointKml(label,lat,lng,cat,desc,useGcj02);
+        byte[] boxPhoto=boxKey.isEmpty()?null:store.getBoxPhotoBytes(boxKey);
+        byte[] streetPhoto=boxKey.isEmpty()?null:store.getBoxPhotoBytes(boxKey+":street");
+        boolean hasPhotos=(boxPhoto!=null&&boxPhoto.length>64)||(streetPhoto!=null&&streetPhoto.length>64);
         File dir=new File(getCacheDir(),"exports");
         if(!dir.exists())dir.mkdirs();
-        String fname="point_"+System.currentTimeMillis()+".kml";
+        String fname="point_"+System.currentTimeMillis()+(hasPhotos?".kmz":".kml");
+        String mime=hasPhotos?"application/vnd.google-earth.kmz":"application/vnd.google-earth.kml+xml";
         File outFile=new File(dir,fname);
         try(FileOutputStream fos=new FileOutputStream(outFile)){
-            fos.write(kml.getBytes(java.nio.charset.StandardCharsets.UTF_8));fos.flush();
+            if(hasPhotos){
+                fos.write(cn.tongshi.lookup.core.export.KmlExporter.buildSinglePointKmz(
+                        label,lat,lng,cat,desc,useGcj02,boxKey,boxPhoto,streetPhoto));
+            }else{
+                String kml=cn.tongshi.lookup.core.export.KmlExporter.buildSinglePointKml(label,lat,lng,cat,desc,useGcj02);
+                fos.write(kml.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }
+            fos.flush();
         }
         Uri uri=LocalFileProvider.uriFor("exports",fname);
         boolean installed=isOvitalInstalled();
@@ -2760,7 +2776,7 @@ public class MainActivity extends Activity {
             if(installed){
                 try{
                     Intent view=new Intent(Intent.ACTION_VIEW);
-                    view.setDataAndType(uri,"application/vnd.google-earth.kml+xml");
+                    view.setDataAndType(uri,mime);
                     view.setPackage("com.ovital.ovitalMap");
                     view.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
                     startActivity(view);
@@ -2775,7 +2791,7 @@ public class MainActivity extends Activity {
             }
             toast("未检测到奥维互动地图，可在应用商店免费安装「奥维互动地图」");
         });
-        return new JSONObject().put("ok",true).put("ovitalInstalled",installed);
+        return new JSONObject().put("ok",true).put("ovitalInstalled",installed).put("hasPhotos",hasPhotos);
     }
     private void openNavigationChooser(double gcjLat,double gcjLng,String label){
         try{

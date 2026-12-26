@@ -403,7 +403,7 @@
         <div class="setting-row"><span><strong>重新查看新手引导</strong><small>3 屏快速了解模板导入、扫码导航与隐私安全</small></span><button id="open-onboarding" type="button" class="setting-action-btn">查看引导</button></div>
       </section>
       <div class="privacy"><svg aria-hidden="true"><use href="#i-shield"/></svg><div><strong>台账留在手机里</strong><br>台账、查询、扫码、拍照与坐标全程保存在本机，绝不上传任何用户个人信息；联网权限仅用于检查新版本与接收远程公告（可在上方关闭）。</div></div>
-      <button id="open-licenses" class="license-button">开源许可</button><div class="app-version">电能表速查 · 4.5.1</div>
+      <button id="open-licenses" class="license-button">开源许可</button><div class="app-version">电能表速查 · 4.5.2</div>
     </div>
   </main>
   <main id="view-survey" class="view hidden" aria-label="新台区表箱建档">
@@ -415,8 +415,12 @@
           <p id="survey-subtitle" style="margin:0">无库先盲扫资产号 · 后期一键匹配</p>
         </div>
       </div>
-      <button id="survey-head-action" type="button" class="setting-action-btn">+ 新建</button>
+      <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
+        <button id="survey-head-action" type="button" class="setting-action-btn">+ 新建</button>
+        <button id="survey-more-btn" type="button" class="icon-button hidden" aria-label="更多操作" aria-expanded="false" style="font-size:20px;font-weight:700">⋯</button>
+      </div>
     </div>
+    <div id="survey-more-menu" class="detail-more-menu hidden" role="menu"></div>
     <div class="page-scroll" id="survey-scroll">
       <div id="survey-screen-projects"></div>
       <div id="survey-screen-project" class="hidden"></div>
@@ -723,11 +727,15 @@
           </select>
         </div>
         <label class="ts-ovital-opt" style="justify-content:flex-start;cursor:pointer">
+          <input type="checkbox" id="ov-include-photos" checked>
+          <span>附带表箱近景/街道照（自动打包 .kmz 进奥维附件）</span>
+        </label>
+        <label class="ts-ovital-opt" style="justify-content:flex-start;cursor:pointer">
           <input type="checkbox" id="ov-mask-phone" checked>
           <span>隐藏手机号（隐私脱敏）</span>
         </label>
-        <div class="ts-ovital-note">💡 导出 KML 自动写入标准化 <strong>户号 + 资产号</strong> 字段，重导回本软件 100% 精准对齐。超过 500 个点自动压缩为 .kmz。</div>
-        <div class="modal-actions" style="flex-wrap:wrap;gap:7px">
+        <div class="ts-ovital-note">💡 导出自动写入标准化 <strong>户号 + 资产号</strong> 及照片附件（.kmz），奥维点开标签即可看图，重导回本软件 100% 精准对齐。</div>
+        <div class="modal-actions" style="flex-wrap:wrap;gap:7px;padding-bottom:6px">
           <button id="ov-btn-push" type="button" class="confirm" style="flex:1 1 100%">一键推送至奥维互动地图</button>
           <button id="ov-btn-share" type="button">发微信/分享</button>
           <button id="ov-btn-save" type="button">存本地</button>

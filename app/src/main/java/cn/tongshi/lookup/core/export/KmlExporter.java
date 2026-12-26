@@ -34,6 +34,10 @@ public final class KmlExporter {
         public String accountsCsv = "";
         public String assetsCsv = "";
         public String source = "";
+        /** Optional embedded media attachments keyed by relative KMZ path (e.g. "files/p1_box.jpg"). */
+        public Map<String, byte[]> attachments = new LinkedHashMap<>();
+        public String boxPhotoRef = "";
+        public String streetPhotoRef = "";
     }
 
     public static final class Options {
@@ -116,8 +120,17 @@ public final class KmlExporter {
                 sb.append("    <Placemark>\n");
                 sb.append("      <name>").append(xml(p.name)).append("</name>\n");
                 sb.append("      <styleUrl>#").append(styleId(p.category)).append("</styleUrl>\n");
-                sb.append("      <description><![CDATA[").append(safeCdata(p.description)).append("]]></description>\n");
-                boolean hasExt = !isEmpty(p.boxAsset) || !isEmpty(p.accountsCsv) || !isEmpty(p.assetsCsv) || !isEmpty(p.source);
+                StringBuilder descFull = new StringBuilder(p.description == null ? "" : p.description);
+                if (p.attachments != null && !p.attachments.isEmpty()) {
+                    for (String relPath : p.attachments.keySet()) {
+                        if (relPath == null || relPath.trim().isEmpty()) continue;
+                        if (descFull.length() > 0) descFull.append("<br/>");
+                        descFull.append("<img src=\"").append(xml(relPath.trim())).append("\" style=\"max-width:100%\"/>");
+                    }
+                }
+                sb.append("      <description><![CDATA[").append(safeCdata(descFull.toString())).append("]]></description>\n");
+                boolean hasExt = !isEmpty(p.boxAsset) || !isEmpty(p.accountsCsv) || !isEmpty(p.assetsCsv)
+                        || !isEmpty(p.source) || !isEmpty(p.boxPhotoRef) || !isEmpty(p.streetPhotoRef);
                 if (hasExt) {
                     sb.append("      <ExtendedData>\n");
                     appendData(sb, "coordSys", o.useGcj02 ? "GCJ-02" : "WGS-84");
@@ -125,6 +138,8 @@ public final class KmlExporter {
                     if (!isEmpty(p.accountsCsv)) appendData(sb, "accounts", p.accountsCsv);
                     if (!isEmpty(p.assetsCsv)) appendData(sb, "assets", p.assetsCsv);
                     if (!isEmpty(p.source)) appendData(sb, "source", p.source);
+                    if (!isEmpty(p.boxPhotoRef)) appendData(sb, "boxPhoto", p.boxPhotoRef);
+                    if (!isEmpty(p.streetPhotoRef)) appendData(sb, "streetPhoto", p.streetPhotoRef);
                     sb.append("      </ExtendedData>\n");
                 }
                 sb.append("      <Point><coordinates>")
@@ -140,16 +155,78 @@ public final class KmlExporter {
         return sb.toString();
     }
 
+    /** Collects deduplicated attachment bytes across all points for KMZ bundling. */
+    public static Map<String, byte[]> collectAttachments(List<PointItem> items) {
+        Map<String, byte[]> all = new LinkedHashMap<>();
+        if (items == null) return all;
+        for (PointItem p : items) {
+            if (p == null || p.attachments == null) continue;
+            for (Map.Entry<String, byte[]> e : p.attachments.entrySet()) {
+                String k = e.getKey();
+                byte[] v = e.getValue();
+                if (k != null && !k.trim().isEmpty() && v != null && v.length > 0 && !all.containsKey(k.trim())) {
+                    all.put(k.trim(), v);
+                }
+            }
+        }
+        return all;
+    }
+
     /** Wraps a KML document into a compressed KMZ archive (`doc.kml`) — shrinks size ~85%. */
     public static byte[] buildKmz(String kmlUtf8) throws IOException {
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        return buildKmz(kmlUtf8, null);
+    }
+
+    /** Wraps `doc.kml` plus optional `files/*.jpg` photo attachments into a standard Ovital-compatible KMZ. */
+    public static byte[] buildKmz(String kmlUtf8, Map<String, byte[]> mediaFiles) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream(mediaFiles == null || mediaFiles.isEmpty() ? 4096 : 65536);
         try (ZipOutputStream zip = new ZipOutputStream(out)) {
             ZipEntry entry = new ZipEntry("doc.kml");
             zip.putNextEntry(entry);
             zip.write(kmlUtf8.getBytes(StandardCharsets.UTF_8));
             zip.closeEntry();
+            if (mediaFiles != null) {
+                for (Map.Entry<String, byte[]> e : mediaFiles.entrySet()) {
+                    String path = e.getKey() == null ? "" : e.getKey().trim().replace('\\', '/');
+                    while (path.startsWith("/")) path = path.substring(1);
+                    byte[] data = e.getValue();
+                    if (path.isEmpty() || path.contains("..") || data == null || data.length == 0) continue;
+                    zip.putNextEntry(new ZipEntry(path));
+                    zip.write(data);
+                    zip.closeEntry();
+                }
+            }
         }
         return out.toByteArray();
+    }
+
+    /** Builds a single-point KMZ with optional box near-photo and street far-photo attachments for Ovital Map. */
+    public static byte[] buildSinglePointKmz(String title, double wgsLat, double wgsLng,
+                                             String category, String description, boolean useGcj02,
+                                             String boxAsset, byte[] boxPhoto, byte[] streetPhoto) throws IOException {
+        PointItem p = new PointItem();
+        p.name = title == null || title.trim().isEmpty() ? "电表位置" : title.trim();
+        p.wgsLat = wgsLat;
+        p.wgsLng = wgsLng;
+        p.category = category == null ? "normal" : category;
+        p.boxAsset = boxAsset == null ? "" : boxAsset.trim();
+        p.description = description == null ? "" : description;
+        if (boxPhoto != null && boxPhoto.length > 0) {
+            p.boxPhotoRef = "files/box_near.jpg";
+            p.attachments.put(p.boxPhotoRef, boxPhoto);
+        }
+        if (streetPhoto != null && streetPhoto.length > 0) {
+            p.streetPhotoRef = "files/box_street.jpg";
+            p.attachments.put(p.streetPhotoRef, streetPhoto);
+        }
+        Options o = new Options();
+        o.docName = p.name;
+        o.useGcj02 = useGcj02;
+        o.groupByDistrict = false;
+        List<PointItem> list = new ArrayList<>();
+        list.add(p);
+        String kml = buildKml(list, o);
+        return buildKmz(kml, collectAttachments(list));
     }
 
     /** Builds a minimal single-point KML for instant "奥维查看" from User Detail. */

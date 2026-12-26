@@ -52,11 +52,26 @@ public final class BoxSurveyRepository {
         }
     }
 
+    private static final long TRASH_TTL_MS = 7L * 24L * 3600L * 1000L;
+
+    private void purgeExpiredTrashedProjectsLocked(SQLiteDatabase d) {
+        long cutoff = System.currentTimeMillis() - TRASH_TTL_MS;
+        List<String> expired = new ArrayList<>();
+        try (Cursor c = d.rawQuery("SELECT id FROM survey_projects WHERE COALESCE(deletedAt,0)>0 AND deletedAt<?",
+                new String[]{String.valueOf(cutoff)})) {
+            while (c.moveToNext()) expired.add(c.getString(0));
+        } catch (Exception ignored) {}
+        for (String pid : expired) {
+            try { deleteProject(pid); } catch (Exception ignored) {}
+        }
+    }
+
     public synchronized JSONArray listProjects() throws JSONException {
         SQLiteDatabase d = db();
+        purgeExpiredTrashedProjectsLocked(d);
         JSONArray out = new JSONArray();
         try (Cursor c = d.rawQuery(
-                "SELECT id,name,areaName,note,createdAt,updatedAt FROM survey_projects ORDER BY updatedAt DESC", null)) {
+                "SELECT id,name,areaName,note,createdAt,updatedAt FROM survey_projects WHERE COALESCE(deletedAt,0)=0 ORDER BY updatedAt DESC", null)) {
             while (c.moveToNext()) {
                 String pid = c.getString(0);
                 int boxCount = 0, totalSlots = 0, installed = 0, disabled = 0, unmatched = 0;
@@ -131,6 +146,86 @@ public final class BoxSurveyRepository {
             }
         }
         return getProject(id);
+    }
+
+    public synchronized JSONArray listTrashedProjects() throws JSONException {
+        SQLiteDatabase d = db();
+        purgeExpiredTrashedProjectsLocked(d);
+        JSONArray out = new JSONArray();
+        long now = System.currentTimeMillis();
+        try (Cursor c = d.rawQuery(
+                "SELECT id,name,areaName,deletedAt FROM survey_projects WHERE COALESCE(deletedAt,0)>0 ORDER BY deletedAt DESC", null)) {
+            while (c.moveToNext()) {
+                String pid = c.getString(0);
+                long delAt = c.getLong(3);
+                int boxCount = 0, meterCount = 0;
+                try (Cursor bc = d.rawQuery("SELECT COUNT(*) FROM survey_boxes WHERE project_id=?", new String[]{pid})) {
+                    if (bc.moveToFirst()) boxCount = bc.getInt(0);
+                }
+                try (Cursor sc = d.rawQuery("SELECT COUNT(*) FROM survey_slots WHERE project_id=? AND state='meter'", new String[]{pid})) {
+                    if (sc.moveToFirst()) meterCount = sc.getInt(0);
+                }
+                long remMs = Math.max(0L, (delAt + TRASH_TTL_MS) - now);
+                int daysLeft = Math.max(1, (int) Math.ceil(remMs / (24.0 * 3600.0 * 1000.0)));
+                out.put(new JSONObject()
+                        .put("id", pid)
+                        .put("name", c.getString(1))
+                        .put("areaName", c.getString(2))
+                        .put("deletedAt", delAt)
+                        .put("daysLeft", daysLeft)
+                        .put("boxCount", boxCount)
+                        .put("meterCount", meterCount));
+            }
+        }
+        return out;
+    }
+
+    public synchronized JSONObject trashProject(String projectId) throws JSONException {
+        SQLiteDatabase d = db();
+        if (projectId == null || projectId.trim().isEmpty()) return new JSONObject().put("ok", false);
+        long now = System.currentTimeMillis();
+        try (SQLiteStatement st = d.compileStatement("UPDATE survey_projects SET deletedAt=?,updatedAt=? WHERE id=?")) {
+            st.bindLong(1, now);
+            st.bindLong(2, now);
+            st.bindString(3, projectId.trim());
+            st.executeUpdateDelete();
+        }
+        return new JSONObject().put("ok", true).put("deletedAt", now);
+    }
+
+    public synchronized JSONObject restoreProject(String projectId) throws JSONException {
+        SQLiteDatabase d = db();
+        if (projectId == null || projectId.trim().isEmpty()) return new JSONObject().put("ok", false);
+        long now = System.currentTimeMillis();
+        try (SQLiteStatement st = d.compileStatement("UPDATE survey_projects SET deletedAt=0,updatedAt=? WHERE id=?")) {
+            st.bindLong(1, now);
+            st.bindString(2, projectId.trim());
+            st.executeUpdateDelete();
+        }
+        return new JSONObject().put("ok", true);
+    }
+
+    public synchronized JSONObject clearBoxSlots(String boxId) throws JSONException {
+        SQLiteDatabase d = db();
+        String pid = "";
+        try (Cursor c = d.rawQuery("SELECT project_id FROM survey_boxes WHERE id=?", new String[]{boxId})) {
+            if (c.moveToFirst()) pid = c.getString(0);
+        }
+        long now = System.currentTimeMillis();
+        d.beginTransaction();
+        try {
+            d.delete("survey_slots", "box_id=?", new String[]{boxId});
+            try (SQLiteStatement tb = d.compileStatement("UPDATE survey_boxes SET updatedAt=? WHERE id=?")) {
+                tb.bindLong(1, now);
+                tb.bindString(2, boxId);
+                tb.executeUpdateDelete();
+            }
+            if (!pid.isEmpty()) touchProject(d, pid, now);
+            d.setTransactionSuccessful();
+        } finally {
+            d.endTransaction();
+        }
+        return getBox(boxId);
     }
 
     public synchronized JSONObject deleteProject(String projectId) throws JSONException {
@@ -843,6 +938,18 @@ public final class BoxSurveyRepository {
                 pi.accountsCsv = String.join(",", accs);
                 pi.assetsCsv = String.join(",", asts);
                 pi.description = desc.toString();
+                // Attach box near-photo and street far-photo into KMZ files/ for Ovital attachments!
+                String bid = bx.getString("id");
+                byte[] nearBytes = store.getBoxPhotoBytes("survey:" + bid);
+                if (nearBytes != null && nearBytes.length > 64) {
+                    pi.boxPhotoRef = "files/sv_" + (i + 1) + "_box.jpg";
+                    pi.attachments.put(pi.boxPhotoRef, nearBytes);
+                }
+                byte[] streetBytes = store.getBoxPhotoBytes("survey:" + bid + ":street");
+                if (streetBytes != null && streetBytes.length > 64) {
+                    pi.streetPhotoRef = "files/sv_" + (i + 1) + "_street.jpg";
+                    pi.attachments.put(pi.streetPhotoRef, streetBytes);
+                }
                 items.add(pi);
             }
         }
@@ -851,15 +958,17 @@ public final class BoxSurveyRepository {
         opts.docName = pName + "_表箱空位地图";
         opts.useGcj02 = useGcj02;
         opts.groupByDistrict = true;
+        Map<String, byte[]> allMedia = KmlExporter.collectAttachments(items);
         String kml = KmlExporter.buildKml(items, opts);
-        boolean isKmz = items.size() > 500;
-        byte[] payload = isKmz ? KmlExporter.buildKmz(kml) : kml.getBytes(StandardCharsets.UTF_8);
+        boolean isKmz = items.size() > 500 || !allMedia.isEmpty();
+        byte[] payload = isKmz ? KmlExporter.buildKmz(kml, allMedia) : kml.getBytes(StandardCharsets.UTF_8);
         String fileName = opts.docName.replaceAll("[^a-zA-Z0-9\\u4e00-\\u9fa5_-]", "_") + (isKmz ? ".kmz" : ".kml");
         return new JSONObject()
                 .put("fileName", fileName)
                 .put("bytesB64", Base64.getEncoder().encodeToString(payload))
                 .put("isKmz", isKmz)
-                .put("pointCount", items.size());
+                .put("pointCount", items.size())
+                .put("photoCount", allMedia.size());
     }
 
     /** Writes survey box numbers, R/C positions, 1-2m GPS (box + acct:<户号>), remarks & photos back into main DB. */

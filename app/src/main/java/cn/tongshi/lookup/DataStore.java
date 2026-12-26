@@ -168,7 +168,9 @@ public final class DataStore {
                 + "areaName TEXT NOT NULL DEFAULT '',"
                 + "note TEXT NOT NULL DEFAULT '',"
                 + "createdAt INTEGER NOT NULL,"
-                + "updatedAt INTEGER NOT NULL)");
+                + "updatedAt INTEGER NOT NULL,"
+                + "deletedAt INTEGER NOT NULL DEFAULT 0)");
+        ensureColumn("survey_projects", "deletedAt", "INTEGER NOT NULL DEFAULT 0");
         db.execSQL("CREATE TABLE IF NOT EXISTS survey_boxes("
                 + "id TEXT PRIMARY KEY,"
                 + "project_id TEXT NOT NULL,"
@@ -5688,6 +5690,13 @@ public final class DataStore {
                                                         String categoriesCsv, boolean byBox,
                                                         boolean useGcj02, boolean groupByDistrict,
                                                         boolean maskPhone) throws Exception {
+        return buildOvitalKmlExport(databaseId, areaFilter, categoriesCsv, byBox, useGcj02, groupByDistrict, maskPhone, true);
+    }
+
+    public synchronized JSONObject buildOvitalKmlExport(String databaseId, String areaFilter,
+                                                        String categoriesCsv, boolean byBox,
+                                                        boolean useGcj02, boolean groupByDistrict,
+                                                        boolean maskPhone, boolean includePhotos) throws Exception {
         requireReady();
         String target = (databaseId == null || databaseId.isEmpty()) ? activeId : databaseId;
         String wantedArea = areaFilter == null ? "" : areaFilter.trim();
@@ -5836,16 +5845,54 @@ public final class DataStore {
             finalItems.addAll(flatItems);
         }
 
+        if (includePhotos && !finalItems.isEmpty()) {
+            Map<String, String[]> cachedPhotoRefs = new HashMap<>(); // photoKeyLow -> [boxPath, streetPath]
+            Map<String, byte[]> cachedPhotoBytes = new HashMap<>();
+            int photoSeq = 0;
+            for (cn.tongshi.lookup.core.export.KmlExporter.PointItem pi : finalItems) {
+                String pKey = !pi.boxAsset.isEmpty() ? pi.boxAsset
+                        : (!pi.assetsCsv.isEmpty() ? ("meter:" + pi.assetsCsv.split(",")[0].trim()) : "");
+                if (pKey.isEmpty()) continue;
+                String pKeyLow = pKey.toLowerCase(Locale.ROOT);
+                String[] refs = cachedPhotoRefs.get(pKeyLow);
+                if (refs == null) {
+                    photoSeq++;
+                    String bRef = "", sRef = "";
+                    byte[] bBytes = getBoxPhotoBytes(pKey);
+                    if (bBytes != null && bBytes.length > 64) {
+                        bRef = "files/p_" + photoSeq + "_box.jpg";
+                        cachedPhotoBytes.put(bRef, bBytes);
+                    }
+                    byte[] sBytes = getBoxPhotoBytes(pKey + ":street");
+                    if (sBytes != null && sBytes.length > 64) {
+                        sRef = "files/p_" + photoSeq + "_street.jpg";
+                        cachedPhotoBytes.put(sRef, sBytes);
+                    }
+                    refs = new String[]{bRef, sRef};
+                    cachedPhotoRefs.put(pKeyLow, refs);
+                }
+                if (!refs[0].isEmpty()) {
+                    pi.boxPhotoRef = refs[0];
+                    pi.attachments.put(refs[0], cachedPhotoBytes.get(refs[0]));
+                }
+                if (!refs[1].isEmpty()) {
+                    pi.streetPhotoRef = refs[1];
+                    pi.attachments.put(refs[1], cachedPhotoBytes.get(refs[1]));
+                }
+            }
+        }
+
         cn.tongshi.lookup.core.export.KmlExporter.Options opts = new cn.tongshi.lookup.core.export.KmlExporter.Options();
         opts.docName = "电能表速查" + (wantedArea.isEmpty() ? "_全库" : ("_" + wantedArea)) + "_" + new java.text.SimpleDateFormat("yyyyMMdd", Locale.ROOT).format(new java.util.Date());
         opts.useGcj02 = useGcj02;
         opts.groupByDistrict = groupByDistrict;
         opts.maskPhone = maskPhone;
 
+        Map<String, byte[]> allMedia = cn.tongshi.lookup.core.export.KmlExporter.collectAttachments(finalItems);
         String kml = cn.tongshi.lookup.core.export.KmlExporter.buildKml(finalItems, opts);
-        boolean useKmz = finalItems.size() > 500;
+        boolean useKmz = finalItems.size() > 500 || !allMedia.isEmpty();
         byte[] payload = useKmz
-                ? cn.tongshi.lookup.core.export.KmlExporter.buildKmz(kml)
+                ? cn.tongshi.lookup.core.export.KmlExporter.buildKmz(kml, allMedia)
                 : kml.getBytes(StandardCharsets.UTF_8);
         String fileName = opts.docName.replaceAll("[^a-zA-Z0-9\\u4e00-\\u9fa5_-]", "_") + (useKmz ? ".kmz" : ".kml");
         return new JSONObject()
@@ -5854,6 +5901,7 @@ public final class DataStore {
                 .put("isKmz", useKmz)
                 .put("pointCount", finalItems.size())
                 .put("meterCount", meterMatched)
+                .put("photoCount", allMedia.size())
                 .put("coordSystem", useGcj02 ? "GCJ-02" : "WGS-84");
     }
 
@@ -5935,9 +5983,10 @@ public final class DataStore {
             }
         }
 
-        int matchedPts = 0, unmatchedPts = 0, protectedSkip = 0;
+        int matchedPts = 0, unmatchedPts = 0, protectedSkip = 0, photosImported = 0;
         Set<String> matchedAccts = new LinkedHashSet<>();
         Set<String> matchedBoxes = new LinkedHashSet<>();
+        Set<String> importedPhotoKeys = new HashSet<>();
         JSONArray samples = new JSONArray();
         String cleanAuthor = author == null ? "" : author.trim();
         if (cleanAuthor.length() > 24) cleanAuthor = cleanAuthor.substring(0, 24);
@@ -6046,6 +6095,30 @@ public final class DataStore {
                                 .put("asset", r.asset)
                                 .put("hitVia", hitVia));
                     }
+                    // Also import attached KMZ photos into empty box_photos slots (near + street)
+                    if (parsed.mediaFiles != null && !parsed.mediaFiles.isEmpty()) {
+                        String pTarget = !r.boxAsset.isEmpty() ? r.boxAsset : (!r.asset.isEmpty() ? ("meter:" + r.asset) : "");
+                        if (!pTarget.isEmpty()) {
+                            String exBoxRef = pt.extVal("boxPhoto").trim().toLowerCase(Locale.ROOT);
+                            String exStRef = pt.extVal("streetPhoto").trim().toLowerCase(Locale.ROOT);
+                            byte[] nearImg = !exBoxRef.isEmpty() ? parsed.mediaFiles.get(exBoxRef) : null;
+                            byte[] stImg = !exStRef.isEmpty() ? parsed.mediaFiles.get(exStRef) : null;
+                            if (nearImg == null && stImg == null && !pt.imageRefs.isEmpty()) {
+                                for (String ref : pt.imageRefs) {
+                                    byte[] img = parsed.mediaFiles.get(ref.toLowerCase(Locale.ROOT));
+                                    if (img == null) continue;
+                                    if (nearImg == null) nearImg = img;
+                                    else if (stImg == null) { stImg = img; break; }
+                                }
+                            }
+                            if (nearImg != null && importedPhotoKeys.add(pTarget.toLowerCase(Locale.ROOT))) {
+                                if (!commit || saveImportedPhotoIfEmptyLocked(pTarget, nearImg, cleanAuthor, now)) photosImported++;
+                            }
+                            if (stImg != null && importedPhotoKeys.add((pTarget + ":street").toLowerCase(Locale.ROOT))) {
+                                if (!commit || saveImportedPhotoIfEmptyLocked(pTarget + ":street", stImg, cleanAuthor, now)) photosImported++;
+                            }
+                        }
+                    }
                 }
             }
             if (locSt != null) locSt.close();
@@ -6067,8 +6140,34 @@ public final class DataStore {
                 .put("matchedBoxes", matchedBoxes.size())
                 .put("unmatchedPoints", unmatchedPts)
                 .put("protectedSkipped", protectedSkip)
+                .put("photosImported", photosImported)
                 .put("committed", commit)
                 .put("samples", samples);
+    }
+
+    private boolean saveImportedPhotoIfEmptyLocked(String photoKey, byte[] jpegBytes, String author, long now) {
+        if (photoKey == null || photoKey.isEmpty() || jpegBytes == null || jpegBytes.length < 64) return false;
+        try (Cursor c = db.rawQuery("SELECT sha1 FROM box_photos WHERE boxAsset=? COLLATE NOCASE LIMIT 1", new String[]{photoKey})) {
+            if (c.moveToFirst() && c.getString(0) != null && !c.getString(0).trim().isEmpty()) {
+                return false;
+            }
+        } catch (Exception ignored) {}
+        try {
+            String sha1 = cn.tongshi.lookup.core.media.MediaStoreManager.sha1Hex(jpegBytes);
+            String marker = cn.tongshi.lookup.core.media.MediaStoreManager.saveBytes(context, sha1, jpegBytes);
+            try (SQLiteStatement st = db.compileStatement(
+                    "INSERT OR REPLACE INTO box_photos(boxAsset,sha1,jpeg_b64,updatedAt,author) VALUES(?,?,?,?,?)")) {
+                st.bindString(1, photoKey);
+                st.bindString(2, sha1);
+                st.bindString(3, marker);
+                st.bindLong(4, now);
+                st.bindString(5, author == null ? "" : author);
+                st.executeInsert();
+            }
+            return true;
+        } catch (Exception ignored) {
+            return false;
+        }
     }
 
     /** Looks up a single meter asset (or account fallback) in active dataset for survey auto-match. */
