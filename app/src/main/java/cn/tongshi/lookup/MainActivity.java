@@ -166,7 +166,7 @@ public class MainActivity extends Activity {
         web.addJavascriptInterface(new Bridge(),"Android");
         coreBridge=new cn.tongshi.lookup.core.bridge.BridgeRouter(this,web)
                 .register("system.info",params->new JSONObject()
-                        .put("version","4.6.0")
+                        .put("version","4.6.1")
                         .put("schemaVersion",cn.tongshi.lookup.core.db.SchemaMigrations.TARGET_SCHEMA_VERSION)
                         .put("sdkInt",Build.VERSION.SDK_INT))
                 .register("card.setCols",params->store.setHomeCardColumns(params.optString("colsCsv","")))

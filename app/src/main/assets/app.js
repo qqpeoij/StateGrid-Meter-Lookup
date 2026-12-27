@@ -151,7 +151,7 @@
       visit:normalizeTagArray(src.visit,DEFAULT_CUSTOM_TAGS.visit)
     };
   }
-  const state={query:'',mode:'all',tab:'query',detailId:null,scroll:0,databaseId:'',fields:[],advanced:emptyAdvanced(),theme:'light',highContrast:false,fontScale:'normal',fontScaleUserSet:false,autoCollapse:true,defaultAllFields:false,dialNudge:true,boxFlipRows:true,boxFlipRowsUserSet:false,boxCopyFull:false,recentQueriesByDb:{},customFieldTags:null,detailOuterTools:null,customTaskTags:null,surveySpecs:null,lastSurveySpec:null,uiPrefs:null};
+  const state={query:'',mode:'all',tab:'query',detailId:null,scroll:0,databaseId:'',fields:[],advanced:emptyAdvanced(),theme:'light',highContrast:false,fontScale:'normal',fontScaleUserSet:false,autoCollapse:true,defaultAllFields:false,dialNudge:true,boxFlipRows:true,boxFlipRowsUserSet:false,boxCopyFull:false,recentQueriesByDb:{},customFieldTags:null,detailOuterTools:null,customTaskTags:null,surveySpecs:null,surveyBoxTags:null,surveySlotTags:null,lastSurveySpec:null,uiPrefs:null};
   const DEFAULT_SEARCH_PLACEHOLDER='户号 / 户名 / 电表资产号 / 表箱资产号';
   const MAX_RECENT_QUERIES=12;
   let ready=false,initializing=false,stateLoaded=false,statsLoaded=false,initialState={},requestSequence=0,generation=0,latestSearch='',latestDetail='',latestHistory='',latestStats='',latestDatabases='',latestDiagnostics='',latestMigrate='',latestSwitch='',latestDelete='',latestRename='',latestSuggest='',latestAdvCount='',latestPresets='',latestNote='',latestOtherDb='',latestDiff='',latestTasks='',taskFilter='all',taskTagFilter='',taskAddRecord=null,taskAddSelected=new Set(),tasksData=null,activePhoto=null,activeNotice=null,onboardingSlide=0,appLockState={enabled:false,biometric:true,biometricSupported:false},permStatus={camera:false,location:false,audio:false,storage:true,allGranted:false},detailEditMode=false,activeFieldEdit=null,activeBoxProfileKey='',selectedBoxProfileTags=new Set(),activeBoxPhotoKey='',activeBoxSummary=null,lastRequestedBoxSummaryKey='',currentRows=[],currentDetail=null,total=0,more=false,loading=false,importing=false,switching=false,historyRows=[],allDatabases=[],stats={},diagnosticsData=null,otherDbMatches=[],diffData=null,diffActiveTab='added',noteModalStatus='',timer=null,spinnerTimer=null,saveTimer=null,recentSettleTimer=null,isComposing=false,searchInputFocused=false,toastTimer=null,suggestTimer=null,suggestBlurTimer=null,countTimer=null,restoreScroll=null,requests={},provider='wechat',pendingImport=false,appOpenedPending=false,lastAppOpenToken='',pendingBarcode='',lastScanFromPhoto=false,lastBatchFromPhoto=false,pendingBatch=null,lastBatchCodes=[],resultContext={matchType:'',boxAsset:'',totalScanned:0,matchedBoxes:[],boxAudits:[],unmatched:[]},homeChromeCollapsed=false,chromeScrollFrame=0,chromeAnimating=false,chromeAnimTimer=0,chromeAnimToken=0,activeSuggest=null,suppressSuggestFocusOnce=false,suggestTouchMoved=false,suggestMultiMode={},filterPresets=[],boxHighlightId=null,boxHighlightScrolled=false,inputModalHandler=null,modalReturnFocus=null,advPreviewTotal=null,dialNudgeActive=false,confirmHandler=null,nativeSettings={scanBeepEnabled:true,scanSoundLoud:true,scanAudioStream:'media',scanVibrateEnabled:true,scanDefaultTorch:false,scanCloseupZoom:false,autoCheckUpdate:true,scanTtsEnabled:true,scanTtsFields:'name,tail',scanTtsTailLen:5,autoScanGps:true,webDavConfigured:false,webDavUrl:'',webDavUser:'',webDavPassMasked:'',webDavHasKey:false,webDavAutoSync:true,webDavLastSyncAt:0,webDavAuthor:'',webDavPendingUpload:false,amapKey:'',amapKeySet:false,amapKeyMasked:'',batchCooldownMs:1800,preserveOnBackground:true,mediaMuted:false,streamMuted:false,streamPercent:80,alarmStream:false};
@@ -1148,6 +1148,8 @@
     if(Array.isArray(src.detailOuterTools))state.detailOuterTools=src.detailOuterTools.slice();
     if(Array.isArray(src.customTaskTags))state.customTaskTags=normalizeTagArray(src.customTaskTags,DEFAULT_TASK_TAGS);
     if(Array.isArray(src.surveySpecs)&&src.surveySpecs.length)state.surveySpecs=src.surveySpecs;
+    if(Array.isArray(src.surveyBoxTags)&&src.surveyBoxTags.length)state.surveyBoxTags=src.surveyBoxTags;
+    if(Array.isArray(src.surveySlotTags)&&src.surveySlotTags.length)state.surveySlotTags=src.surveySlotTags;
     if(src.lastSurveySpec&&typeof src.lastSurveySpec==='object'&&src.lastSurveySpec.label)state.lastSurveySpec=src.lastSurveySpec;
     if(src.uiPrefs&&typeof src.uiPrefs==='object')state.uiPrefs=src.uiPrefs;
   }
@@ -2640,16 +2642,97 @@
     addTaskTagBtn.onclick=doAddTaskTag;
     addTaskTagInp.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();doAddTaskTag();}});
   }
+  /* Unified Seesaw-Jiggle Long-Press Editable Chip Engine (App-wide Standard) */
+  function bindJiggleChipGroup(container,opts){
+    if(!container)return;
+    const editing=!!(opts&&opts.editing);
+    let pressTimer=null,startPt=null,suppressClick=false;
+    const clearPress=()=>{if(pressTimer){clearTimeout(pressTimer);pressTimer=null;}};
+    container.querySelectorAll('.ts-jchip').forEach(chip=>{
+      const idx=Number(chip.dataset.jchipIdx);
+      chip.addEventListener('pointerdown',e=>{
+        if(e.target&&e.target.closest('.ts-jchip-x'))return;
+        if(e.pointerType==='mouse'&&e.button!==0)return;
+        clearPress();
+        startPt={x:e.clientX,y:e.clientY};
+        suppressClick=false;
+        if(!editing){
+          pressTimer=setTimeout(()=>{
+            pressTimer=null;
+            suppressClick=true;
+            try{if(navigator.vibrate)navigator.vibrate(25);}catch(_){}
+            if(opts&&opts.onEnterEdit)opts.onEnterEdit();
+          },420);
+        }
+      });
+      chip.addEventListener('pointermove',e=>{
+        if(startPt&&(Math.abs(e.clientX-startPt.x)>8||Math.abs(e.clientY-startPt.y)>8))clearPress();
+      });
+      chip.addEventListener('pointerup',clearPress);
+      chip.addEventListener('pointercancel',clearPress);
+      chip.addEventListener('pointerleave',clearPress);
+      chip.addEventListener('contextmenu',e=>{
+        e.preventDefault();
+        clearPress();
+        if(!editing&&opts&&opts.onEnterEdit){
+          suppressClick=true;
+          opts.onEnterEdit();
+        }
+      });
+      chip.addEventListener('click',e=>{
+        if(e.target&&e.target.closest('.ts-jchip-x'))return;
+        if(suppressClick){suppressClick=false;e.preventDefault();return;}
+        if(editing)return;
+        if(opts&&opts.onToggle)opts.onToggle(idx);
+      });
+    });
+    container.querySelectorAll('.ts-jchip-x').forEach(xbtn=>{
+      xbtn.addEventListener('click',e=>{
+        e.stopPropagation();
+        e.preventDefault();
+        const idx=Number(xbtn.dataset.jchipDel);
+        if(opts&&opts.onDelete)opts.onDelete(idx);
+      });
+    });
+  }
+  let taskTagsEditing=false;
   function renderTaskAddChips(){
     const host=$('task-add-chips');if(!host)return;
     const base=getCustomTaskTags();
     const all=base.slice();
     taskAddSelected.forEach(t=>{if(!all.includes(t))all.push(t);});
-    host.innerHTML=all.map((t,idx)=>'<button type="button" class="ts-cat-btn'+(taskAddSelected.has(t)?' active':'')+'" data-task-pick="'+idx+'">'+esc(t)+'</button>').join('');
-    host.querySelectorAll('[data-task-pick]').forEach(b=>b.onclick=()=>{
-      const t=all[Number(b.dataset.taskPick)];if(!t)return;
-      if(taskAddSelected.has(t))taskAddSelected.delete(t);else taskAddSelected.add(t);
+    host.className='ts-jchip-group'+(taskTagsEditing?' editing':'');
+    host.innerHTML=all.map((t,idx)=>'<span class="ts-jchip'+(taskAddSelected.has(t)?' active':'')+'" data-jchip-idx="'+idx+'" role="button" tabindex="0">'+esc(t)
+      +'<button type="button" class="ts-jchip-x" data-jchip-del="'+idx+'" aria-label="删除 '+esc(t)+'">×</button></span>').join('')
+      +(taskTagsEditing?'<button type="button" id="task-chip-done" class="ts-jchip-done">✓ 完成</button>'
+        :'<button type="button" id="task-chip-add" class="ts-jchip-add">+ 新增</button>');
+    bindJiggleChipGroup(host,{
+      editing:taskTagsEditing,
+      onEnterEdit:()=>{taskTagsEditing=true;renderTaskAddChips();},
+      onToggle:idx=>{
+        const t=all[idx];if(!t)return;
+        if(taskAddSelected.has(t))taskAddSelected.delete(t);else taskAddSelected.add(t);
+        renderTaskAddChips();
+      },
+      onDelete:idx=>{
+        const t=all[idx];if(!t)return;
+        taskAddSelected.delete(t);
+        const cur=getCustomTaskTags().filter(x=>x!==t);
+        state.customTaskTags=cur;
+        save();
+        renderDetailAndTaskPrefs();
+        renderTaskAddChips();
+        toast('已删除标签：'+t);
+      }
+    });
+    if($('task-chip-done'))$('task-chip-done').onclick=()=>{taskTagsEditing=false;renderTaskAddChips();};
+    if($('task-chip-add'))$('task-chip-add').onclick=()=>openInputModal({title:'新增任务标签',desc:'输入快捷任务标签名称（如：查窃电、换表箱）',placeholder:'标签名称',value:''},val=>{
+      const v=String(val||'').trim().slice(0,16);if(!v)return;
+      const cur=getCustomTaskTags();
+      if(!cur.includes(v)){cur.push(v);state.customTaskTags=cur;save();renderDetailAndTaskPrefs();}
+      taskAddSelected.add(v);
       renderTaskAddChips();
+      toast('已新增标签：'+v,{type:'success'});
     });
   }
   function openTaskAddModal(raw){
@@ -3618,6 +3701,28 @@
     state.surveySpecs=next;
     save();
   }
+  function getSurveyBoxTagPool(){
+    if(Array.isArray(state.surveyBoxTags)&&state.surveyBoxTags.length){
+      const clean=state.surveyBoxTags.map(x=>String(x||'').trim()).filter(Boolean);
+      if(clean.length)return clean;
+    }
+    return SV_BOX_ACCESS_TAGS.concat(SV_BOX_HAZARD_TAGS);
+  }
+  function saveSurveyBoxTagPool(next){
+    state.surveyBoxTags=next;
+    save();
+  }
+  function getSurveySlotTagPool(){
+    if(Array.isArray(state.surveySlotTags)&&state.surveySlotTags.length){
+      const clean=state.surveySlotTags.filter(o=>o&&o.id&&o.label);
+      if(clean.length)return clean;
+    }
+    return SV_SLOT_STATUS_OPTS.map(o=>Object.assign({},o));
+  }
+  function saveSurveySlotTagPool(next){
+    state.surveySlotTags=next;
+    save();
+  }
   function rememberLastSurveySpec(sp){
     if(!sp||!sp.label)return;
     state.lastSurveySpec={label:sp.label,t:Number(sp.t||sp.totalSlots||6),r:Number(sp.r||sp.gridRows||3),c:Number(sp.c||sp.gridCols||2)};
@@ -3628,7 +3733,7 @@
     const s=String(t||'');
     return s.indexOf('⚠')>=0||s.indexOf('坏')>=0||s.indexOf('老化')>=0||s.indexOf('锈')>=0||s.indexOf('扩容')>=0||s.indexOf('破')>=0||s.indexOf('无锁')>=0;
   }
-  let svScreen='projects',svProjects=[],svTrashed=[],svTrashedBoxes=[],svProject=null,svBox=null,svFilter='all',svSwapMode=false,svSwapA=0,svEditingSlot=null,svEditingSlotStatus='',svManageSpecs=false,svSpecsExpanded=false,svShowStreetChain=false,svSuggestedArea='',svMissingCache=null,svAreaListCache=[];
+  let svScreen='projects',svProjects=[],svTrashed=[],svTrashedBoxes=[],svProject=null,svBox=null,svFilter='all',svSwapMode=false,svSwapA=0,svEditingSlot=null,svEditingSlotStatus='',svSpecsEditing=false,svSpecsExpanded=false,svNotesExpanded=false,svTagsEditing=false,svSlotTagsEditing=false,svShowStreetChain=false,svSuggestedArea='',svMissingCache=null,svAreaListCache=[];
   function closeSurveyMoreMenu(){
     if($('survey-more-menu'))$('survey-more-menu').classList.add('hidden');
     if($('survey-more-btn'))$('survey-more-btn').setAttribute('aria-expanded','false');
@@ -4141,14 +4246,14 @@
     const specs=getSurveySpecs();
     const def=(state.lastSurveySpec&&state.lastSurveySpec.label)?state.lastSurveySpec:(specs.find(s=>s.label==='6位(3×2)')||specs[0]||{label:'6位(3×2)',t:6,r:3,c:2});
     window.TSBridge.call('survey.saveBox',{projectId:svProject.id,specLabel:def.label,totalSlots:def.t,gridRows:def.r,gridCols:def.c}).then(bx=>{
-      svBox=bx;svScreen='box';svSwapMode=false;svSwapA=0;svManageSpecs=false;svShowStreetChain=false;
+      svBox=bx;svScreen='box';svSwapMode=false;svSwapA=0;svSpecsEditing=false;svTagsEditing=false;svNotesExpanded=false;svShowStreetChain=false;
       renderSurveyBox();
       if($('survey-scroll'))$('survey-scroll').scrollTop=0;
       triggerSurveyAutoLocate(bx.id);
     }).catch(e=>toast(e.message||'新建表箱失败',{type:'error'}));
   }
   function openSurveyBox(bid){
-    svScreen='box';svSwapMode=false;svSwapA=0;svManageSpecs=false;svShowStreetChain=false;
+    svScreen='box';svSwapMode=false;svSwapA=0;svSpecsEditing=false;svTagsEditing=false;svNotesExpanded=false;svShowStreetChain=false;
     window.TSBridge.call('survey.getBox',{id:bid}).then(bx=>{
       svBox=bx;renderSurveyBox();
       if($('survey-scroll'))$('survey-scroll').scrollTop=0;
@@ -4209,6 +4314,8 @@
     if(!svBox)return;syncSurveyHeader();
     const el=$('survey-screen-box');
     const specs=getSurveySpecs();
+    const tagPool=getSurveyBoxTagPool();
+    const slotPool=getSurveySlotTagPool();
     const cols=Math.max(1,Math.min(8,Number(svBox.gridCols||2)));
     const slots=Array.isArray(svBox.slots)?svBox.slots:[];
     const maxRow=slots.reduce((m,s)=>Math.max(m,Number(s.rowNo||1)),Math.max(1,Number(svBox.gridRows||1)));
@@ -4223,12 +4330,21 @@
     const gpsTag=svBox.locSource==='manual'?'🎯±1m':(svBox.locSource==='network'?(silentUpgradingKey==='survey:'+svBox.id?'📶±'+Math.round(svBox.accuracy||30)+'m·升精中…':'📶±'+Math.round(svBox.accuracy||30)+'m'):'🛰±'+Math.round(svBox.accuracy||3)+'m');
     const gpsTxt=svBox.hasGps?(Number(svBox.lat).toFixed(6)+', '+Number(svBox.lng).toFixed(6)+' ('+gpsTag+')'):(isAutoLocating?'正在后台自动定位中…':'尚未记录位置');
     const selSlotObj=svSwapA?slots.find(x=>x.slotIndex===svSwapA):null;
-    const specPillsHtml=specs.map((sp,i)=>{
-      const act=svBox.specLabel===sp.label?' active':'';
-      return '<span class="sv-spec-wrap'+act+'"><button type="button" class="sv-spec-pill" data-sv-spec="'+i+'">'+esc(sp.label)+'</button>'
-        +(svManageSpecs?'<button type="button" class="sv-spec-del" data-sv-spec-del="'+i+'" aria-label="删除 '+esc(sp.label)+'">×</button>':'')+'</span>';
-    }).join('');
     const curTags=Array.isArray(svBox.tags)?svBox.tags:[];
+    const specChipsHtml=specs.map((sp,i)=>{
+      const act=svBox.specLabel===sp.label?' active':'';
+      return '<span class="ts-jchip'+act+'" data-jchip-idx="'+i+'" role="button" tabindex="0">'+esc(sp.label)
+        +'<button type="button" class="ts-jchip-x" data-jchip-del="'+i+'" aria-label="删除 '+esc(sp.label)+'">×</button></span>';
+    }).join('');
+    const boxTagChipsHtml=tagPool.map((t,i)=>{
+      const haz=isSurveyHazardTag(t)?' hazard':'';
+      const act=curTags.includes(t)?' active':'';
+      return '<span class="ts-jchip'+haz+act+'" data-jchip-idx="'+i+'" role="button" tabindex="0">'+esc(t)
+        +'<button type="button" class="ts-jchip-x" data-jchip-del="'+i+'" aria-label="删除 '+esc(t)+'">×</button></span>';
+    }).join('');
+    const notePreviewHtml=curTags.length
+      ?curTags.slice(0,3).map(t=>'<span class="sv-mini-tag'+(isSurveyHazardTag(t)?' haz':'')+'">'+esc(t)+'</span>').join('')+(curTags.length>3?'<span class="sv-mini-tag">+'+(curTags.length-3)+'</span>':'')
+      :(svBox.remark?'<span class="sv-mini-tag">'+esc(svBox.remark.slice(0,12))+'</span>':'<span style="font-weight:500;opacity:.65;font-size:11.5px">点展开快速标签 / 方位备注</span>');
     const chainHtml=(svShowStreetChain&&svBox.hasPhoto&&!svBox.hasStreetPhoto)
       ?'<div class="sv-chain-banner"><span>✅ 表箱照已存，趁在现场顺手拍张街道照？</span><span style="display:flex;align-items:center;gap:4px"><button type="button" id="sv-chain-street-btn" class="sv-chain-go">🛣 拍街道照 →</button><button type="button" id="sv-chain-dismiss" class="sv-chain-x" aria-label="忽略">×</button></span></div>'
       :'';
@@ -4236,26 +4352,29 @@
       +'<div style="display:flex;gap:6px;align-items:center"><input id="sv-boxno-in" class="modal-input" style="margin:0;flex:1" value="'+esc(svBox.boxNo)+'" placeholder="表箱编号"><button type="button" id="sv-scan-boxno" class="setting-action-btn">📷 扫箱码</button></div>'
       +'<div class="sv-spec-summary">'
       +'<button type="button" id="sv-spec-toggle" class="sv-spec-toggle">规格：'+esc(svBox.specLabel)+(svSpecsExpanded?' ▴':' ▾')+'</button>'
-      +'<button type="button" id="sv-spec-add-inline" class="sv-spec-action">+ 新增 / 切换</button>'
+      +'<button type="button" id="sv-spec-add-inline" class="sv-spec-action">+ 切换 / 新增</button>'
       +'</div>'
-      +(svSpecsExpanded?'<div class="sv-spec-panel"><div class="sv-spec-pills">'+specPillsHtml
-        +'<button type="button" id="sv-spec-add" class="sv-spec-action">+ 新增规格</button>'
-        +'<button type="button" id="sv-spec-manage" class="sv-spec-action'+(svManageSpecs?' active':'')+'">'+(svManageSpecs?'✓ 完成':'管理/删')+'</button>'
-        +(svManageSpecs?'<button type="button" id="sv-spec-reset" class="sv-spec-action">恢复默认</button>':'')
+      +(svSpecsExpanded?'<div class="sv-spec-panel">'
+        +'<div class="ts-jchip-bar"><span>'+(svSpecsEditing?'摇晃编辑中：点右上角 × 删除规格':'长按任意规格可摇晃删除')+'</span>'
+        +(svSpecsEditing?'<span style="display:flex;gap:5px"><button type="button" id="sv-spec-reset" class="ts-jchip-reset">恢复默认</button><button type="button" id="sv-spec-done" class="ts-jchip-done">✓ 完成</button></span>':'')
+        +'</div>'
+        +'<div id="sv-spec-jgroup" class="ts-jchip-group'+(svSpecsEditing?' editing':'')+'">'+specChipsHtml
+        +(!svSpecsEditing?'<button type="button" id="sv-spec-add" class="ts-jchip-add">+ 新增规格</button>':'')
         +'</div></div>':'')
-      +'<div class="dual-photo-grid">'
-      +buildDualPhotoCardHtml('survey:'+svBox.id,svBox.hasPhoto?{sha1:svBox.photoSha1||'1'}:null,'表箱近景照','拍表箱外观/挂锁','📦')
-      +buildDualPhotoCardHtml('survey:'+svBox.id+':street',svBox.hasStreetPhoto?{sha1:svBox.streetPhotoSha1||'1'}:null,'街道远景照','拍路口/门牌认路','🛣')
-      +'</div>'
-      +chainHtml
       +'<div class="sv-gps-strip"><span class="sv-gps-txt">📍 '+esc(gpsTxt)+'</span><span style="display:flex;gap:5px;flex-shrink:0"><button type="button" id="sv-gps-btn" class="detail-gps-tune-btn">定位</button><button type="button" id="sv-pin-btn" class="detail-gps-tune-btn">🎯 微调</button></span></div>'
-      +'<div class="sv-tags-section">'
-      +'<span class="sv-tags-label">零打字现场速标（进场 / 隐患，同步写入主库）</span>'
-      +'<div class="sv-quick-tags">'
-      +SV_BOX_ACCESS_TAGS.map(t=>'<button type="button" class="sv-qtag'+(curTags.includes(t)?' active':'')+'" data-sv-btag="'+esc(t)+'">'+esc(t)+'</button>').join('')
-      +SV_BOX_HAZARD_TAGS.map(t=>'<button type="button" class="sv-qtag hazard'+(curTags.includes(t)?' active':'')+'" data-sv-btag="'+esc(t)+'">'+esc(t)+'</button>').join('')
-      +'</div></div>'
-      +'<input id="sv-remark-in" class="modal-input" style="margin:8px 0 0" value="'+esc(svBox.remark||'')+'" placeholder="补充方位备注（选填，点上方标签已够用）">'
+      +'<button type="button" id="sv-notes-toggle" class="sv-collapse-row" aria-expanded="'+String(svNotesExpanded)+'">'
+      +'<span class="sv-collapse-left"><span>🏷 现场便签</span>'+notePreviewHtml+'</span>'
+      +'<span class="sv-collapse-arrow">'+(svNotesExpanded?'收起 ▴':'展开 ▾')+'</span>'
+      +'</button>'
+      +(svNotesExpanded?'<div class="sv-collapse-body">'
+        +'<div class="ts-jchip-bar"><span>'+(svTagsEditing?'摇晃编辑中：点右上角 × 删除标签':'长按任意标签可摇晃删除 · 同步主库')+'</span>'
+        +(svTagsEditing?'<span style="display:flex;gap:5px"><button type="button" id="sv-btag-reset" class="ts-jchip-reset">恢复默认</button><button type="button" id="sv-btag-done" class="ts-jchip-done">✓ 完成</button></span>':'')
+        +'</div>'
+        +'<div id="sv-btag-jgroup" class="ts-jchip-group'+(svTagsEditing?' editing':'')+'">'+boxTagChipsHtml
+        +(!svTagsEditing?'<button type="button" id="sv-btag-add" class="ts-jchip-add">+ 新增标签</button>':'')
+        +'</div>'
+        +'<input id="sv-remark-in" class="modal-input" style="margin:8px 0 0" value="'+esc(svBox.remark||'')+'" placeholder="补充方位备注（选填，点上方标签已够用）">'
+        +'</div>':'')
       +'</div>'
       +'<div class="sv-vac-banner"><span>共 '+svBox.totalSlots+' 位 · 已装 '+svBox.installedCount+(svBox.disabledCount?' · 故障 '+svBox.disabledCount:'')+' · 🟢 剩余 '+svBox.vacantCount+' 个空位</span></div>'
       +'<div class="sv-toolbar">'
@@ -4272,8 +4391,8 @@
         if(s.state==='disabled')return '<button type="button" class="sv-cell disabled'+selCls+'" data-sv-slot="'+s.slotIndex+'"><span class="sv-cell-pos">'+code+'</span><strong>🚫 故障位</strong><small>点恢复</small></button>';
         if(s.state==='meter'){
           const tail=String(s.asset||'').slice(-6);
-          const stOpt=SV_SLOT_STATUS_OPTS.find(o=>o.id===s.slotStatus);
-          const stPill=stOpt?('<span class="sv-cell-st'+(stOpt.cls?' '+stOpt.cls:'')+'">'+stOpt.short+'</span>'):'';
+          const stOpt=slotPool.find(o=>o.id===s.slotStatus)||SV_SLOT_STATUS_OPTS.find(o=>o.id===s.slotStatus);
+          const stPill=stOpt?('<span class="sv-cell-st'+(stOpt.cls?' '+stOpt.cls:'')+'">'+esc(stOpt.short||stOpt.label)+'</span>'):(s.slotStatus?'<span class="sv-cell-st">'+esc(String(s.slotStatus).replace(/^custom_/,''))+'</span>':'');
           return '<button type="button" class="sv-cell meter'+(s.matchedDb?'':' unmatched')+selCls+'" data-sv-slot="'+s.slotIndex+'">'
             +'<span class="sv-cell-pos">'+code+(s.matchedDb?' ✓':' 待匹配')+stPill+'</span>'
             +'<span class="sv-cell-name">'+esc(s.custName||(s.slotNote||'未匹配户名'))+'</span>'
@@ -4281,53 +4400,75 @@
             +'<span class="sv-cell-sub">'+esc(s.slotNote||s.account||'点标状态/编辑')+'</span></button>';
         }
         return '<button type="button" class="sv-cell empty'+selCls+'" data-sv-slot="'+s.slotIndex+'"><span class="sv-cell-pos">'+code+'</span><strong>+ 空位</strong></button>';
-      }).join('')+'</div>';
+      }).join('')+'</div>'
+      +'<div class="sv-card sv-photo-card">'
+      +'<div class="sv-photo-card-head"><span>📷 表箱照片留证</span><small>随奥维 KMZ & 主库同步</small></div>'
+      +'<div class="dual-photo-grid">'
+      +buildDualPhotoCardHtml('survey:'+svBox.id,svBox.hasPhoto?{sha1:svBox.photoSha1||'1'}:null,'表箱近景照','拍表箱外观/挂锁','📦')
+      +buildDualPhotoCardHtml('survey:'+svBox.id+':street',svBox.hasStreetPhoto?{sha1:svBox.streetPhotoSha1||'1'}:null,'街道远景照','拍路口/门牌认路','🛣')
+      +'</div>'
+      +chainHtml
+      +'</div>';
     bindBoxSharedCardEvents(el,()=>null);
     if($('sv-chain-street-btn'))$('sv-chain-street-btn').onclick=()=>{svShowStreetChain=false;native('captureBoxPhoto',['survey:'+svBox.id+':street',true]);};
     if($('sv-chain-dismiss'))$('sv-chain-dismiss').onclick=()=>{svShowStreetChain=false;renderSurveyBox();};
-    el.querySelectorAll('[data-sv-btag]').forEach(btn=>btn.onclick=()=>{
-      const t=btn.dataset.svBtag;
+    if($('sv-notes-toggle'))$('sv-notes-toggle').onclick=()=>{svNotesExpanded=!svNotesExpanded;if(!svNotesExpanded)svTagsEditing=false;renderSurveyBox();};
+    if($('sv-btag-jgroup')){
+      bindJiggleChipGroup($('sv-btag-jgroup'),{
+        editing:svTagsEditing,
+        onEnterEdit:()=>{svTagsEditing=true;renderSurveyBox();},
+        onToggle:idx=>{
+          const t=tagPool[idx];if(!t)return;
+          const set=new Set(Array.isArray(svBox.tags)?svBox.tags:[]);
+          if(set.has(t))set.delete(t);else set.add(t);
+          saveSurveyBoxPatch({tags:Array.from(set)});
+        },
+        onDelete:idx=>{
+          if(tagPool.length<=1){toast('至少保留 1 个快速标签');return;}
+          const removed=tagPool[idx];
+          const next=tagPool.filter((_,i)=>i!==idx);
+          saveSurveyBoxTagPool(next);
+          renderSurveyBox();
+          toast('已删除标签：'+(removed||''));
+        }
+      });
+    }
+    if($('sv-btag-done'))$('sv-btag-done').onclick=()=>{svTagsEditing=false;renderSurveyBox();};
+    if($('sv-btag-reset'))$('sv-btag-reset').onclick=()=>{saveSurveyBoxTagPool(SV_BOX_ACCESS_TAGS.concat(SV_BOX_HAZARD_TAGS));svTagsEditing=false;renderSurveyBox();toast('已恢复默认现场便签');};
+    if($('sv-btag-add'))$('sv-btag-add').onclick=()=>openInputModal({title:'新增快速标签',desc:'输入常用进场/隐患标签（含“⚠”或“坏/老化/锈”自动高亮隐患）',placeholder:'如：需找村委开门 或 ⚠ 盖板破损',value:''},val=>{
+      const v=String(val||'').trim().slice(0,18);if(!v)return;
+      const cur=getSurveyBoxTagPool().slice();
+      if(!cur.includes(v)){cur.push(v);saveSurveyBoxTagPool(cur);}
       const set=new Set(Array.isArray(svBox.tags)?svBox.tags:[]);
-      if(set.has(t))set.delete(t);else set.add(t);
+      set.add(v);
       saveSurveyBoxPatch({tags:Array.from(set)});
+      toast('已新增并选中标签：'+v,{type:'success'});
     });
-    if($('sv-spec-toggle'))$('sv-spec-toggle').onclick=()=>{svSpecsExpanded=!svSpecsExpanded;if(!svSpecsExpanded)svManageSpecs=false;renderSurveyBox();};
+    if($('sv-spec-toggle'))$('sv-spec-toggle').onclick=()=>{svSpecsExpanded=!svSpecsExpanded;if(!svSpecsExpanded)svSpecsEditing=false;renderSurveyBox();};
     if($('sv-spec-add-inline'))$('sv-spec-add-inline').onclick=()=>{svSpecsExpanded=true;renderSurveyBox();};
-    if($('sv-boxno-in'))$('sv-boxno-in').onchange=()=>saveSurveyBoxPatch({boxNo:$('sv-boxno-in').value.trim()||svBox.boxNo});
-    if($('sv-remark-in'))$('sv-remark-in').onchange=()=>saveSurveyBoxPatch({remark:$('sv-remark-in').value.trim()});
-    if($('sv-scan-boxno'))$('sv-scan-boxno').onclick=()=>native('scanForSurvey',[false,JSON.stringify({action:'boxNo'})]);
-    if($('sv-gps-btn'))$('sv-gps-btn').onclick=()=>triggerFastLocate({targetMode:'survey',boxId:svBox.id});
-    if($('sv-pin-btn'))$('sv-pin-btn').onclick=()=>{
-      if(svBox.hasGps)openPinTuner({targetMode:'survey',lat:svBox.lat,lng:svBox.lng,hintSource:'saved'});
-      else openSmartPinTuner({targetMode:'survey'});
-    };
-    if($('sv-batch-scan'))$('sv-batch-scan').onclick=()=>native('scanForSurvey',[true,JSON.stringify({action:'meters',targetSlotIndex:0})]);
-    if($('sv-manual-add'))$('sv-manual-add').onclick=()=>openInputModal({title:'手输电表资产号',desc:'输入单个资产号，按 1-1 → 1-2 → 2-1 顺序填入空位',placeholder:'22位电表资产号',value:''},val=>{
-      const v=String(val||'').trim();if(!v)return;
-      window.TSBridge.call('survey.scanOrAddMeters',{projectId:svProject.id,boxId:svBox.id,barcodes:[v],targetSlotIndex:0}).then(res=>{
-        processSurveyScanResponse(res,0);
-      }).catch(e=>toast(e.message||'录入失败',{type:'error'}));
-    });
-    if($('sv-swap-toggle'))$('sv-swap-toggle').onclick=()=>{svSwapMode=!svSwapMode;svSwapA=0;renderSurveyBox();};
-    el.querySelectorAll('[data-sv-spec]').forEach(btn=>btn.onclick=()=>{
-      const sp=specs[Number(btn.dataset.svSpec)];
-      if(sp){
-        rememberLastSurveySpec(sp);
-        saveSurveyBoxPatch({specLabel:sp.label,totalSlots:sp.t,gridRows:sp.r,gridCols:sp.c});
-      }
-    });
-    el.querySelectorAll('[data-sv-spec-del]').forEach(btn=>btn.onclick=e=>{
-      e.stopPropagation();
-      const idx=Number(btn.dataset.svSpecDel);
-      if(specs.length<=1){toast('至少保留 1 个预设规格');return;}
-      const removed=specs[idx];
-      const next=specs.filter((_,i)=>i!==idx);
-      saveSurveySpecs(next);
-      renderSurveyBox();
-      toast('已删除预设：'+(removed?removed.label:''));
-    });
-    if($('sv-spec-manage'))$('sv-spec-manage').onclick=()=>{svManageSpecs=!svManageSpecs;renderSurveyBox();};
-    if($('sv-spec-reset'))$('sv-spec-reset').onclick=()=>{saveSurveySpecs(DEFAULT_SV_SPECS.map(s=>Object.assign({},s)));svManageSpecs=false;renderSurveyBox();toast('已恢复默认表箱规格');};
+    if($('sv-spec-jgroup')){
+      bindJiggleChipGroup($('sv-spec-jgroup'),{
+        editing:svSpecsEditing,
+        onEnterEdit:()=>{svSpecsEditing=true;renderSurveyBox();},
+        onToggle:idx=>{
+          const sp=specs[idx];
+          if(sp){
+            rememberLastSurveySpec(sp);
+            saveSurveyBoxPatch({specLabel:sp.label,totalSlots:sp.t,gridRows:sp.r,gridCols:sp.c});
+          }
+        },
+        onDelete:idx=>{
+          if(specs.length<=1){toast('至少保留 1 个表箱规格');return;}
+          const removed=specs[idx];
+          const next=specs.filter((_,i)=>i!==idx);
+          saveSurveySpecs(next);
+          renderSurveyBox();
+          toast('已删除规格：'+(removed?removed.label:''));
+        }
+      });
+    }
+    if($('sv-spec-done'))$('sv-spec-done').onclick=()=>{svSpecsEditing=false;renderSurveyBox();};
+    if($('sv-spec-reset'))$('sv-spec-reset').onclick=()=>{saveSurveySpecs(DEFAULT_SV_SPECS.map(s=>Object.assign({},s)));svSpecsEditing=false;renderSurveyBox();toast('已恢复默认表箱规格');};
     if($('sv-spec-add'))$('sv-spec-add').onclick=()=>openInputModal({title:'新增并固定表箱规格',desc:'格式：行x列（可选加前缀名），如：3x2、5x2、三相3x2',placeholder:'如 5x2 或 3x2',value:svBox.gridRows+'x'+svBox.gridCols},val=>{
       const raw=String(val||'').trim();
       const m=raw.match(/^(.*?)(\d+)\s*[xX×*,\s]\s*(\d+)$/);
@@ -4345,6 +4486,22 @@
       saveSurveyBoxPatch({specLabel:label,totalSlots:t,gridRows:r,gridCols:c});
       toast('已固定并切换至：'+label,{type:'success'});
     });
+    if($('sv-boxno-in'))$('sv-boxno-in').onchange=()=>saveSurveyBoxPatch({boxNo:$('sv-boxno-in').value.trim()||svBox.boxNo});
+    if($('sv-remark-in'))$('sv-remark-in').onchange=()=>saveSurveyBoxPatch({remark:$('sv-remark-in').value.trim()});
+    if($('sv-scan-boxno'))$('sv-scan-boxno').onclick=()=>native('scanForSurvey',[false,JSON.stringify({action:'boxNo'})]);
+    if($('sv-gps-btn'))$('sv-gps-btn').onclick=()=>triggerFastLocate({targetMode:'survey',boxId:svBox.id});
+    if($('sv-pin-btn'))$('sv-pin-btn').onclick=()=>{
+      if(svBox.hasGps)openPinTuner({targetMode:'survey',lat:svBox.lat,lng:svBox.lng,hintSource:'saved'});
+      else openSmartPinTuner({targetMode:'survey'});
+    };
+    if($('sv-batch-scan'))$('sv-batch-scan').onclick=()=>native('scanForSurvey',[true,JSON.stringify({action:'meters',targetSlotIndex:0})]);
+    if($('sv-manual-add'))$('sv-manual-add').onclick=()=>openInputModal({title:'手输电表资产号',desc:'输入单个资产号，按 1-1 → 1-2 → 2-1 顺序填入空位',placeholder:'22位电表资产号',value:''},val=>{
+      const v=String(val||'').trim();if(!v)return;
+      window.TSBridge.call('survey.scanOrAddMeters',{projectId:svProject.id,boxId:svBox.id,barcodes:[v],targetSlotIndex:0}).then(res=>{
+        processSurveyScanResponse(res,0);
+      }).catch(e=>toast(e.message||'录入失败',{type:'error'}));
+    });
+    if($('sv-swap-toggle'))$('sv-swap-toggle').onclick=()=>{svSwapMode=!svSwapMode;svSwapA=0;renderSurveyBox();};
     el.querySelectorAll('[data-sv-slot]').forEach(cell=>cell.onclick=()=>{
       const idx=Number(cell.dataset.svSlot);
       if(svSwapMode){
@@ -4361,16 +4518,48 @@
   }
   function renderSlotQuickChips(){
     const host=$('sv-slot-quick-chips');if(!host)return;
-    host.innerHTML=SV_SLOT_STATUS_OPTS.map(o=>'<button type="button" class="sv-qtag'+(o.hazard?' hazard':'')+(svEditingSlotStatus===o.id?' active':'')+'" data-sv-sst="'+o.id+'">'+o.label+'</button>').join('');
-    host.querySelectorAll('[data-sv-sst]').forEach(btn=>btn.onclick=()=>{
-      const id=btn.dataset.svSst;
-      svEditingSlotStatus=(svEditingSlotStatus===id)?'':id;
+    const pool=getSurveySlotTagPool();
+    host.className='ts-jchip-group'+(svSlotTagsEditing?' editing':'');
+    host.innerHTML=pool.map((o,i)=>'<span class="ts-jchip'+(o.hazard?' hazard':'')+(svEditingSlotStatus===o.id?' active':'')+'" data-jchip-idx="'+i+'" role="button" tabindex="0">'+esc(o.label)
+      +'<button type="button" class="ts-jchip-x" data-jchip-del="'+i+'" aria-label="删除 '+esc(o.label)+'">×</button></span>').join('')
+      +(svSlotTagsEditing?'<button type="button" id="sv-sst-reset" class="ts-jchip-reset">恢复默认</button><button type="button" id="sv-sst-done" class="ts-jchip-done">✓ 完成</button>'
+        :'<button type="button" id="sv-sst-add" class="ts-jchip-add">+ 新增</button>');
+    bindJiggleChipGroup(host,{
+      editing:svSlotTagsEditing,
+      onEnterEdit:()=>{svSlotTagsEditing=true;renderSlotQuickChips();},
+      onToggle:idx=>{
+        const o=pool[idx];if(!o)return;
+        svEditingSlotStatus=(svEditingSlotStatus===o.id)?'':o.id;
+        renderSlotQuickChips();
+      },
+      onDelete:idx=>{
+        if(pool.length<=1){toast('至少保留 1 个状态标签');return;}
+        const removed=pool[idx];
+        if(removed&&svEditingSlotStatus===removed.id)svEditingSlotStatus='';
+        saveSurveySlotTagPool(pool.filter((_,i)=>i!==idx));
+        renderSlotQuickChips();
+        toast('已删除状态标签：'+(removed?removed.label:''));
+      }
+    });
+    if($('sv-sst-done'))$('sv-sst-done').onclick=()=>{svSlotTagsEditing=false;renderSlotQuickChips();};
+    if($('sv-sst-reset'))$('sv-sst-reset').onclick=()=>{saveSurveySlotTagPool(SV_SLOT_STATUS_OPTS.map(o=>Object.assign({},o)));svSlotTagsEditing=false;renderSlotQuickChips();toast('已恢复默认表位标签');};
+    if($('sv-sst-add'))$('sv-sst-add').onclick=()=>openInputModal({title:'新增表位快捷标签',desc:'输入常用表位状态（如：需改线、表盖破损）',placeholder:'标签名称',value:''},val=>{
+      const v=String(val||'').trim().slice(0,12);if(!v)return;
+      const cur=getSurveySlotTagPool().slice();
+      const id='custom_'+v;
+      if(!cur.some(x=>x.label===v)){
+        cur.push({id,label:v,short:v.slice(0,4),hazard:isSurveyHazardTag(v)});
+        saveSurveySlotTagPool(cur);
+      }
+      svEditingSlotStatus=id;
       renderSlotQuickChips();
+      toast('已新增表位标签：'+v,{type:'success'});
     });
   }
   function openSurveySlotModal(s){
     svEditingSlot=s;
     svEditingSlotStatus=s.slotStatus||'';
+    svSlotTagsEditing=false;
     $('sv-slot-title').textContent='表位 '+slotCode(s)+'（#'+s.slotIndex+'）';
     $('sv-slot-asset').value=s.asset||'';
     $('sv-slot-name').value=s.custName||'';

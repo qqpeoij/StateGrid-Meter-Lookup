@@ -851,3 +851,40 @@ body[data-theme="dark"] .sv-trash-count{background:#1f302b;color:#8aa499}
 body[data-theme="dark"] .sv-trash-count.has{background:#3a2b13;color:#fcd34d}
 body[data-theme="dark"] .sv-trash-tag{background:#12382f;color:#6ee7b7}
 body[data-theme="dark"] .sv-trash-tag.box{background:#153245;color:#7dd3fc}
+
+/* v4.6.1 Unified Seesaw-Jiggle Editable Chip System (App-wide Tag Standard) */
+@keyframes ts-seesaw{
+  0%{transform:rotate(-2.4deg) translateY(0)}
+  25%{transform:rotate(0deg) translateY(-1.4px)}
+  50%{transform:rotate(2.4deg) translateY(0)}
+  75%{transform:rotate(0deg) translateY(-1.4px)}
+  100%{transform:rotate(-2.4deg) translateY(0)}
+}
+.ts-jchip-group{display:flex;flex-wrap:wrap;gap:9px 7px;align-items:center;padding:6px 2px 2px}
+.ts-jchip{position:relative;display:inline-flex;align-items:center;border:1px solid var(--line,#d4dfd9);background:var(--surface-2,#f4f8f5);color:var(--text,#24332e);border-radius:999px;padding:6px 12px;font-size:12px;font-weight:650;line-height:1.25;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;transition:background .15s ease,border-color .15s ease}
+.ts-jchip.active{background:#167463;border-color:#167463;color:#fff}
+.ts-jchip.hazard{border-color:#f0d7b5;background:#fffaf0;color:#92400e}
+.ts-jchip.hazard.active{background:#d97706;border-color:#d97706;color:#fff}
+.ts-jchip-group.editing .ts-jchip{animation:ts-seesaw .34s ease-in-out infinite;transform-origin:50% 62%}
+.ts-jchip-group.editing .ts-jchip:nth-child(even){animation-delay:-.17s}
+.ts-jchip-group.editing .ts-jchip:nth-child(3n){animation-duration:.39s}
+.ts-jchip-x{display:none;position:absolute;top:-7px;right:-6px;width:20px;height:20px;border-radius:50%;background:#ef4444;color:#fff;border:2px solid var(--surface,#fff);font-size:13px;font-weight:900;line-height:1;align-items:center;justify-content:center;padding:0;box-shadow:0 2px 5px rgba(0,0,0,.22);z-index:2}
+.ts-jchip-group.editing .ts-jchip-x{display:inline-flex}
+.ts-jchip-add{display:inline-flex;align-items:center;gap:3px;border:1px dashed #167463;background:#ecfdf5;color:#0f5c4e;border-radius:999px;padding:5px 11px;font-size:12px;font-weight:700}
+.ts-jchip-done{display:inline-flex;align-items:center;border:none;background:#167463;color:#fff;border-radius:999px;padding:5px 12px;font-size:11.5px;font-weight:750}
+.ts-jchip-reset{display:inline-flex;align-items:center;border:1px solid var(--line,#cbd5d0);background:transparent;color:var(--muted,#5a6b65);border-radius:999px;padding:4px 10px;font-size:11px;font-weight:650}
+.ts-jchip-bar{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:4px;font-size:11px;color:var(--muted,#64748b)}
+.sv-collapse-row{width:100%;display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:8px;padding:8px 10px;border-radius:10px;border:1px solid var(--line,#dce7e0);background:var(--surface-2,#f5f8f6);text-align:left}
+.sv-collapse-left{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0;flex:1;font-size:12px;font-weight:700;color:var(--ink,#153d36)}
+.sv-collapse-arrow{font-size:12px;color:var(--muted,#64748b);flex-shrink:0}
+.sv-collapse-body{margin-top:6px;padding-top:6px;border-top:1px dashed var(--line,#d8e2dc)}
+.sv-photo-card{margin-top:12px}
+.sv-photo-card-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:2px;font-size:12.5px;font-weight:700;color:var(--ink,#153d36)}
+.sv-photo-card-head small{font-size:11px;font-weight:500;color:var(--muted,#64748b)}
+body[data-theme="dark"] .ts-jchip{background:#1b2b26;border-color:#2f4740;color:#cfe2da}
+body[data-theme="dark"] .ts-jchip.active{background:#167463;border-color:#167463;color:#fff}
+body[data-theme="dark"] .ts-jchip.hazard{background:#2e2414;border-color:#57401d;color:#f5c97a}
+body[data-theme="dark"] .ts-jchip.hazard.active{background:#d97706;border-color:#d97706;color:#fff}
+body[data-theme="dark"] .ts-jchip-x{border-color:#162420}
+body[data-theme="dark"] .ts-jchip-add{background:#12382f;color:#6ee7b7;border-color:#2d9d86}
+body[data-theme="dark"] .sv-collapse-row{background:#1b2824;border-color:#2f443d}
