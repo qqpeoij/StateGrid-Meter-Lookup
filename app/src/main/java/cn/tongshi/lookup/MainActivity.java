@@ -158,7 +158,7 @@ public class MainActivity extends Activity {
             }
         },1200);
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
-        web=new WebView(this); web.setBackgroundColor(0xfff5f7f3); setContentView(web);
+        web=new WebView(this); web.setBackgroundColor(0xfff1f4f8); setContentView(web);
         WebSettings settings=web.getSettings(); settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true); settings.setAllowFileAccess(false); settings.setAllowContentAccess(false);
         settings.setBlockNetworkLoads(true); settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
@@ -455,7 +455,7 @@ public class MainActivity extends Activity {
     }
     private void applyWindowAppearance(boolean dark){
         currentDarkTheme=dark;
-        int bg=dark?0xff0f1916:0xfff5f7f3;
+        int bg=dark?0xff0c1117:0xfff1f4f8;
         getWindow().setStatusBarColor(bg);
         getWindow().setNavigationBarColor(bg);
         getWindow().getDecorView().setSystemUiVisibility(dark?0:(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR));
@@ -2049,7 +2049,7 @@ public class MainActivity extends Activity {
         tv.setTextSize(14);
         wrap.addView(tv,new LinearLayout.LayoutParams(0,-2,1f));
         outText[0]=tv;
-        AlertDialog dlg=new AlertDialog.Builder(this).setTitle(title).setView(wrap).setCancelable(false).create();
+        AlertDialog dlg=dialogBuilder().setTitle(title).setView(wrap).setCancelable(false).create();
         dlg.show();
         return dlg;
     }
@@ -2136,7 +2136,7 @@ public class MainActivity extends Activity {
             tip.setPadding(dp(8),dp(2),0,0);
             wrap.addView(tip);
         }
-        new AlertDialog.Builder(this)
+        dialogBuilder()
                 .setTitle("打包加密班组分享包")
                 .setMessage("将把【当前数据库 + 高德 Key + 软件设置】使用您设置的密码进行 AES-256 加密并上传到坚果云，二维码不包含密码。")
                 .setView(wrap)
@@ -2194,7 +2194,7 @@ public class MainActivity extends Activity {
         int p=dp(16);
         LinearLayout wrap=new LinearLayout(this);wrap.setOrientation(LinearLayout.VERTICAL);wrap.setPadding(p,dp(8),p,0);
         wrap.addView(input);
-        new AlertDialog.Builder(this)
+        dialogBuilder()
                 .setTitle("输入班组分享密码")
                 .setMessage("扫码导入后将直接切换到坚果云数据库并全面应用云端配置与设置（覆盖本地当前设置）。")
                 .setView(wrap)

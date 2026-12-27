@@ -15,6 +15,8 @@
     root.setAttribute("data-contrast", contrast);
     root.setAttribute("data-font", font);
     document.body.setAttribute("data-theme", theme);
+    document.body.setAttribute("data-contrast", contrast);
+    document.body.setAttribute("data-font", font);
     const app = document.getElementById("app");
     if (app) {
       app.setAttribute("data-theme", theme);

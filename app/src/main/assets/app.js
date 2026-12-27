@@ -8,27 +8,27 @@
   const FONT_SCALES={compact:'小号',normal:'标准',medium:'偏大',large:'大字号',xlarge:'超大'};
   const emptyAdvanced=()=>({conditions:[],allFields:false,onlyNoted:false,missingPhone:false,missingBoxPos:false,statusOk:false,statusIssue:false,statusReplace:false,statusFault:false,statusUnreachable:false,tagFilter:''});
   const CAT_META={
-    pv:{label:'☀ 光伏',cls:'pv'},
-    ev:{label:'🔌 充电桩',cls:'ev'},
-    irrig:{label:'💧 排灌',cls:''},
-    shop:{label:'🏪 商铺',cls:''},
-    pub:{label:'🔑 公共',cls:''}
+    pv:{label:'光伏',cls:'pv'},
+    ev:{label:'充电桩',cls:'ev'},
+    irrig:{label:'排灌',cls:''},
+    shop:{label:'商铺',cls:''},
+    pub:{label:'公共',cls:''}
   };
-  // === Declarative Extension Registries (v4.2.1) ===
+  // === Declarative Extension Registries (v5.0) ===
   const HOME_BADGE_REGISTRY=[
     {id:'voltage',label:'电压等级（交流220V/380V）'},
-    {id:'gps',label:'📍 已定位'},
+    {id:'gps',label:'已定位'},
     {id:'cats',label:'分类徽章（光伏/充电桩/排灌/商铺/公共）'},
-    {id:'task',label:'📋 今日任务（紫底高亮，点击直改）'}
+    {id:'task',label:'今日任务（点击直改）'}
   ];
   const DETAIL_ACTION_REGISTRY=[
-    {id:'nav',label:'🧭 高德导航',shortLabel:'高德导航',defState:'outer'},
-    {id:'ovital',label:'🗺 奥维查看',shortLabel:'奥维查看',defState:'outer'},
-    {id:'gps',label:'📍 更新/记录坐标',shortLabel:'更新坐标',defState:'outer'},
-    {id:'photo',label:'📷 拍照留证',shortLabel:'拍照留证',defState:'menu'},
-    {id:'sms',label:'💬 快捷话术',shortLabel:'快捷话术',defState:'menu'},
-    {id:'task',label:'📋 今日任务标签',shortLabel:'今日任务',defState:'menu'},
-    {id:'tags',label:'🏷 管理分类标签',shortLabel:'分类标签',defState:'menu'}
+    {id:'ovital',label:'奥维查看',shortLabel:'奥维查看',defState:'outer'},
+    {id:'gps',label:'更新/记录坐标',shortLabel:'更新坐标',defState:'outer'},
+    {id:'task',label:'今日任务标签',shortLabel:'今日任务',defState:'outer'},
+    {id:'nav',label:'高德导航（底栏已常驻）',shortLabel:'高德导航',defState:'menu'},
+    {id:'photo',label:'拍照留证（底栏已常驻）',shortLabel:'拍照留证',defState:'menu'},
+    {id:'sms',label:'快捷话术',shortLabel:'快捷话术',defState:'menu'},
+    {id:'tags',label:'管理分类标签',shortLabel:'分类标签',defState:'menu'}
   ];
   const DETAIL_SLOT_REGISTRY=[
     {id:'profile',label:'户名与台区头部',locked:true},
@@ -99,15 +99,15 @@
     }
     return s.length>10?s.slice(0,10)+'…':s;
   }
-  function renderTagChipsHtml(tags,hasGps,voltage,raw,rowIdx){
+  function renderTagChipsHtml(tags,hasGps,voltage,raw,rowIdx,inlineOnly){
     const p=getUiPrefs(),hb=p.homeBuiltins,parts=[];
     if(hb.voltage!==false){
       const v=String(voltage==null?'':voltage).trim();
       if(v&&v!=='#N/A')parts.push('<span class="ts-chip volt">'+esc(v)+'</span>');
     }
-    if(hb.gps!==false&&hasGps)parts.push('<span class="ts-chip gps">📍 已定位</span>');
+    if(hb.gps!==false&&hasGps)parts.push('<span class="ts-chip gps">已定位</span>');
     if(hb.task!==false&&raw&&raw.inTask){
-      const tLbl=raw.taskTags?('📋 '+raw.taskTags):'📋 今日任务';
+      const tLbl=raw.taskTags?('任务·'+raw.taskTags):'今日任务';
       parts.push('<span role="button" tabindex="0" class="ts-chip task-btn" data-home-task-row="'+Number(rowIdx)+'" aria-label="编辑今日任务">'+esc(tLbl)+'</span>');
     }
     if(hb.cats!==false){
@@ -122,9 +122,10 @@
         if(txt)parts.push('<span class="ts-chip col">'+esc(txt)+'</span>');
       });
     }
+    if(inlineOnly)return parts.join('');
     return parts.length?'<div class="ts-badge-row'+(p.homeWrap?'':' nowrap-scroll')+'">'+parts.join('')+'</div>':'';
   }
-  const STATUS_LABELS={ok:'✓ 已核实',replace:'🔄 待换表',fault:'⚡ 表计故障',unreachable:'📵 用户失联',issue:'⚠ 待消缺'};
+  const STATUS_LABELS={ok:'已核实',replace:'待换表',fault:'表计故障',unreachable:'用户失联',issue:'待消缺'};
   function statusLabelText(st){return STATUS_LABELS[String(st||'')]||'';}
   function statusBadgeHtml(st){const k=String(st||'');const lbl=STATUS_LABELS[k];return lbl?'<span class="status-badge '+esc(k)+'">'+lbl+'</span>':'';}
   const DEFAULT_CUSTOM_TAGS={
@@ -152,7 +153,7 @@
     };
   }
   const state={query:'',mode:'all',tab:'query',detailId:null,scroll:0,databaseId:'',fields:[],advanced:emptyAdvanced(),theme:'light',highContrast:false,fontScale:'normal',fontScaleUserSet:false,autoCollapse:true,defaultAllFields:false,dialNudge:true,boxFlipRows:true,boxFlipRowsUserSet:false,boxCopyFull:false,recentQueriesByDb:{},customFieldTags:null,detailOuterTools:null,customTaskTags:null,surveySpecs:null,surveyBoxTags:null,surveySlotTags:null,surveyStrictPrefix:false,lastSurveySpec:null,uiPrefs:null};
-  const DEFAULT_SEARCH_PLACEHOLDER='户号 / 户名 / 电表资产号 / 表箱资产号';
+  const DEFAULT_SEARCH_PLACEHOLDER='搜户名 / 户号 / 电表尾号 / 表箱号';
   const MAX_RECENT_QUERIES=12;
   let ready=false,initializing=false,stateLoaded=false,statsLoaded=false,initialState={},requestSequence=0,generation=0,latestSearch='',latestDetail='',latestHistory='',latestStats='',latestDatabases='',latestDiagnostics='',latestMigrate='',latestSwitch='',latestDelete='',latestRename='',latestSuggest='',latestAdvCount='',latestPresets='',latestNote='',latestOtherDb='',latestDiff='',latestTasks='',taskFilter='all',taskTagFilter='',taskAddRecord=null,taskAddSelected=new Set(),tasksData=null,activePhoto=null,activeNotice=null,onboardingSlide=0,appLockState={enabled:false,biometric:true,biometricSupported:false},permStatus={camera:false,location:false,audio:false,storage:true,allGranted:false},detailEditMode=false,activeFieldEdit=null,activeBoxProfileKey='',selectedBoxProfileTags=new Set(),activeBoxPhotoKey='',activeBoxSummary=null,lastRequestedBoxSummaryKey='',currentRows=[],currentDetail=null,total=0,more=false,loading=false,importing=false,switching=false,historyRows=[],allDatabases=[],stats={},diagnosticsData=null,otherDbMatches=[],diffData=null,diffActiveTab='added',noteModalStatus='',timer=null,spinnerTimer=null,saveTimer=null,recentSettleTimer=null,isComposing=false,searchInputFocused=false,toastTimer=null,suggestTimer=null,suggestBlurTimer=null,countTimer=null,restoreScroll=null,requests={},provider='wechat',pendingImport=false,appOpenedPending=false,lastAppOpenToken='',pendingBarcode='',lastScanFromPhoto=false,lastBatchFromPhoto=false,pendingBatch=null,lastBatchCodes=[],resultContext={matchType:'',boxAsset:'',totalScanned:0,matchedBoxes:[],boxAudits:[],unmatched:[]},homeChromeCollapsed=false,chromeScrollFrame=0,chromeAnimating=false,chromeAnimTimer=0,chromeAnimToken=0,activeSuggest=null,suppressSuggestFocusOnce=false,suggestTouchMoved=false,suggestMultiMode={},filterPresets=[],boxHighlightId=null,boxHighlightScrolled=false,inputModalHandler=null,modalReturnFocus=null,advPreviewTotal=null,dialNudgeActive=false,confirmHandler=null,nativeSettings={scanBeepEnabled:true,scanSoundLoud:true,scanAudioStream:'media',scanVibrateEnabled:true,scanDefaultTorch:false,scanCloseupZoom:false,autoCheckUpdate:true,scanTtsEnabled:true,scanTtsFields:'name,tail',scanTtsTailLen:5,autoScanGps:true,webDavConfigured:false,webDavUrl:'',webDavUser:'',webDavPassMasked:'',webDavHasKey:false,webDavAutoSync:true,webDavLastSyncAt:0,webDavAuthor:'',webDavPendingUpload:false,amapKey:'',amapKeySet:false,amapKeyMasked:'',batchCooldownMs:1800,preserveOnBackground:true,mediaMuted:false,streamMuted:false,streamPercent:80,alarmStream:false};
   function getCustomTags(){return normalizeCustomTags(state.customFieldTags);}
@@ -165,14 +166,14 @@
   function renderPermissionsCard(){
     const host=$('perm-status-list'),btn=$('btn-request-missing-perms');
     if(host){
-      let html='<span class="perm-badge '+(permStatus.camera?'ok':'miss')+'">📷 相机：'+(permStatus.camera?'已开启 ✓':'未开启 ✗')+'</span>'
-        +'<span class="perm-badge '+(permStatus.location?'ok':'miss')+'">📍 定位：'+(permStatus.location?'已开启 ✓':(permStatus.coarseOnlyLocation?'仅模糊位置 ⚠':'未开启 ✗'))+'</span>'
-        +'<span class="perm-badge '+(permStatus.audio?'ok':'miss')+'">🎤 麦克风：'+(permStatus.audio?'已开启 ✓':'未开启 ✗')+'</span>';
-      if(permStatus.storage===false)html+='<span class="perm-badge miss">💾 存储：未开启 ✗</span>';
+      let html='<span class="perm-badge '+(permStatus.camera?'ok':'miss')+'">相机：'+(permStatus.camera?'已开启':'未开启')+'</span>'
+        +'<span class="perm-badge '+(permStatus.location?'ok':'miss')+'">定位：'+(permStatus.location?'已开启':(permStatus.coarseOnlyLocation?'仅模糊位置':'未开启'))+'</span>'
+        +'<span class="perm-badge '+(permStatus.audio?'ok':'miss')+'">麦克风：'+(permStatus.audio?'已开启':'未开启')+'</span>';
+      if(permStatus.storage===false)html+='<span class="perm-badge miss">存储：未开启</span>';
       host.innerHTML=html;
     }
     if(btn){
-      btn.textContent=permStatus.allGranted?'✓ 全部权限已开启':'一键开启缺失权限';
+      btn.textContent=permStatus.allGranted?'全部权限已开启':'一键开启缺失权限';
     }
   }
   const settingsTagsEditing={tool:false,mount:false,visit:false,task:false};
@@ -210,7 +211,7 @@
     if(!btn)return;
     btn.classList.toggle('active',!!detailEditMode);
     btn.setAttribute('aria-pressed',String(!!detailEditMode));
-    btn.textContent=detailEditMode?'✓ 完成':'✏️ 修改';
+    btn.textContent=detailEditMode?'完成':'修改';
   }
   function saveNow(){clearTimeout(saveTimer);saveTimer=null;if(ready&&!importing&&!switching)native('saveState',[JSON.stringify(state)])}
   function save(){if(!ready||importing||switching)return;clearTimeout(saveTimer);saveTimer=setTimeout(saveNow,450)}
@@ -457,7 +458,7 @@
       $('app').dataset.contrast=state.highContrast?'high':'normal';
     }
     const meta=document.querySelector('meta[name="theme-color"]');
-    if(meta)meta.setAttribute('content',dark?'#0f1916':'#f6f8f5');
+    if(meta)meta.setAttribute('content',dark?'#0C1117':'#F1F4F8');
     syncSettingsUI();
     if(syncNative)native('setAppearance',[dark]);
     try{if(window.Android&&typeof window.Android.syncUiAppearance==='function')window.Android.syncUiAppearance(dark,!!state.highContrast,scale);}catch(e){}
@@ -1200,11 +1201,19 @@
       action:()=>openSurveyView()
     },
     {
+      id:'nearby',
+      title:'附近表箱雷达',
+      badge:'定位',
+      desc:'按已记录表箱 GPS 坐标由近及远排序，一键导航找箱并补全村名地标',
+      icon:'radar',
+      action:()=>openNearbyModal()
+    },
+    {
       id:'ovital',
       title:'奥维地图互联（双向）',
       badge:'KML',
       desc:'支持 KML/KMZ 导入导出 · 自选户号/资产号匹配直达用户详情页',
-      icon:'pin',
+      icon:'map',
       action:()=>openOvitalModal('export')
     }
   ];
@@ -1276,15 +1285,15 @@
         +'<div>有效点位 <strong>'+Number(res.uniquePoints||0)+'</strong> 个'+(res.duplicatesRemoved?'（自动去重 '+res.duplicatesRemoved+' 个）':'')+'</div>'
         +'<div>精准命中 <strong>'+Number(res.matchedUsers||0)+'</strong> 户 / 覆盖 <strong>'+Number(res.matchedBoxes||0)+'</strong> 个表箱 | 未匹配 '+Number(res.unmatchedPoints||0)+' 个'+(res.protectedSkipped?' | 保护跳过 '+res.protectedSkipped+' 户':'')+(res.photosImported?' | 含照片 '+res.photosImported+' 张':'')+'</div>';
       if(Array.isArray(res.samples)&&res.samples.length){
-        html+='<div style="margin-top:6px;border-top:1px solid var(--line,#dce4df);padding-top:5px">匹配示例（前 '+res.samples.length+' 条）：<br>'
+        html+='<div class="ov-imp-sample">匹配示例（前 '+res.samples.length+' 条）：<br>'
           +res.samples.map(s=>'• ['+esc(s.hitVia)+'] '+esc(s.name||'未填')+'（'+esc(s.account)+'）← '+esc(s.pointName)).join('<br>')+'</div>';
       }else if(!ok){
-        html+='<div style="color:#a4443f;margin-top:4px">未按当前规则匹配到用户。请确认 KML 内包含户号/电表资产号，或切换匹配规则后重试。</div>';
+        html+='<div class="ov-imp-err">未按当前规则匹配到用户。请确认 KML 内包含户号/电表资产号，或切换匹配规则后重试。</div>';
       }
       if(prev)prev.innerHTML=html;
     }).catch(e=>{
       if($('ov-imp-commit-btn'))$('ov-imp-commit-btn').disabled=true;
-      if(prev){prev.classList.remove('hidden');prev.innerHTML='<span style="color:#a4443f">预览失败：'+esc(e.message)+'</span>';}
+      if(prev){prev.classList.remove('hidden');prev.innerHTML='<span class="ov-imp-err">预览失败：'+esc(e.message)+'</span>';}
     });
   }
   if($('ov-tab-export'))$('ov-tab-export').onclick=()=>switchOvitalTab('export');
@@ -1697,11 +1706,11 @@
         +'</div>';
     }
     return '<div class="dp-card empty">'
-      +'<span class="dp-empty-ico">'+emptyIco+'</span>'
+      +'<span class="dp-empty-ico">'+icon(emptyIco==='street'?'map':(emptyIco==='box'?'box':'camera'))+'</span>'
       +'<span class="dp-empty-title">'+esc(title)+'</span>'
       +'<span class="dp-empty-sub">'+esc(emptySub)+'</span>'
       +'<div class="dp-empty-btns">'
-      +'<button type="button" class="dp-mini-btn pri" data-cap-box-photo="'+esc(key)+'">📷 拍照</button>'
+      +'<button type="button" class="dp-mini-btn pri" data-cap-box-photo="'+esc(key)+'">拍照</button>'
       +'<button type="button" class="dp-mini-btn" data-pick-box-photo="'+esc(key)+'">选图</button>'
       +'</div></div>';
   }
@@ -1711,17 +1720,17 @@
     const note=bp&&bp.note?String(bp.note).trim():'';
     const bpAttr=bp?fmtShortAttr(bp.author||'',Number(bp.updatedAt||0)):'';
     const dualPhotos='<div class="dual-photo-grid">'
-      +buildDualPhotoCardHtml(boxKey,bph,'表箱近景照','拍表箱外观/挂锁','📦')
-      +buildDualPhotoCardHtml(boxKey+':street',sph,'街道远景照','拍路口/门牌认路','🛣')
+      +buildDualPhotoCardHtml(boxKey,bph,'表箱近景照','拍表箱外观/挂锁','box')
+      +buildDualPhotoCardHtml(boxKey+':street',sph,'街道远景照','拍路口/门牌认路','street')
       +'</div>';
-    const emptyHtml=(!tagsHtml&&!note)?'<div class="box-loc-note" style="margin:6px 0 0">记录“需带梯子/挂锁/方位口诀”并拍齐表箱+街道双图，同箱所有户互通，找表不跑冤枉路。</div>':'';
+    const emptyHtml=(!tagsHtml&&!note)?'<div class="box-loc-note">记录“需带梯子/挂锁/方位口诀”并拍齐表箱+街道双图，同箱所有户互通，找表不跑冤枉路。</div>':'';
     return '<section class="box-shared-card" data-box-card="'+esc(boxKey)+'">'
-      +'<div class="box-shared-head"><strong>'+esc(title||'表箱共享档案（同箱互通）')+(bpAttr?' <small style="font-weight:400;opacity:.7">（'+esc(bpAttr)+'）</small>':'')+'</strong>'
+      +'<div class="box-shared-head"><strong>'+esc(title||'表箱共享档案（同箱互通）')+(bpAttr?' <small>（'+esc(bpAttr)+'）</small>':'')+'</strong>'
       +'<div class="box-shared-actions">'
       +'<button type="button" class="field-edit-btn" data-edit-box-profile="'+esc(boxKey)+'">'+(bp?'编辑档案':'+ 档案标签')+'</button>'
       +'</div></div>'
       +tagsHtml
-      +(note?'<div class="box-shared-note">📌 '+esc(note)+'</div>':'')
+      +(note?'<div class="box-shared-note">'+esc(note)+'</div>':'')
       +dualPhotos
       +emptyHtml
       +'</section>';
@@ -1804,12 +1813,22 @@
   }
   function viewBox(box,highlightId){if(!ready||busy()||!state.databaseId||!box)return;closeDetail();invalidate();resetAdvancedState();boxHighlightId=highlightId==null?null:highlightId;boxHighlightScrolled=false;state.query=String(box);state.mode='boxExact';state.scroll=0;restoreScroll=null;$('search-input').value=state.query;updateFilters();switchTab('query');remember(state.query,'boxExact',0);search(false);}
 
+  function renderAssetSplitHtml(rawVal,useHl){
+    const s=String(rawVal==null?'':rawVal).trim();
+    if(!s)return '<span class="asset-prefix">未填写</span>';
+    const fmt=useHl?highlight:esc;
+    if(s.length>=8){
+      const pre=s.slice(0,-5),tail=s.slice(-5);
+      return '<span class="asset-prefix">'+fmt(pre)+'</span><span class="asset-tail">'+fmt(tail)+'</span>';
+    }
+    return fmt(s);
+  }
   function renderRows(){
     if(!currentRows.length&&(homeChromeCollapsed||chromeAnimating))setHomeChromeCollapsed(false,true);
     $('results').classList.toggle('no-database',!state.databaseId);
     const hasQuery=!!state.query.trim(),hasConds=effectiveAdvancedConditions(false).length>0,isBatch=resultContext.matchType==='batch';
     $('results-title').textContent=isBatch?'连续扫码结果':hasConds?'筛选结果':hasQuery?'查询结果':'全部用户';
-    $('results-count').textContent=isBatch?'匹配 '+total.toLocaleString('zh-CN')+' 条':hasQuery?'找到 '+total.toLocaleString('zh-CN')+' 条':hasConds?'筛选出 '+total.toLocaleString('zh-CN')+' 条':'共 '+total.toLocaleString('zh-CN')+' 条';
+    $('results-count').textContent=isBatch?'匹配 '+total.toLocaleString('zh-CN')+' 条':hasQuery?'找到 '+total.toLocaleString('zh-CN')+' 条':hasConds?'筛选出 '+total.toLocaleString('zh-CN')+' 条':'共 '+total.toLocaleString('zh-CN')+' 户';
     renderResultContext();updateCompactSummary();updateAdvancedUI();updateBackToTop();
     if(!currentRows.length){
       if(isBatch){
@@ -1834,14 +1853,44 @@
       return;
     }
     if(resultContext.matchType==='box'&&resultContext.boxAsset){renderBoxGrid();return;}
-    const dupBanner=(state.mode==='scan'&&resultContext.matchType==='asset'&&total>1)?'<div class="dup-scan-banner">⚠ 检测到重复电表资产号（共 '+total+' 条，可能为换表历史或一户多表），请逐条点选核对。</div>':'';
-    $('results').innerHTML=dupBanner+currentRows.map((raw,index)=>{const r=normalize(raw);const catBadges=renderTagChipsHtml(raw.tags,!!raw.hasGps,raw.voltage||'',raw,index);const matched=Array.isArray(raw.matchedFields)&&raw.matchedFields.length?'<div class="record-matched"><strong>命中字段</strong><span>'+raw.matchedFields.map(f=>esc(f.label)+'：'+highlight(f.value)).join(' · ')+'</span></div>':'';const statusHtml=statusBadgeHtml(raw.noteStatus||'');const noteBadge=(raw.noteRemark||raw.notePhone||statusHtml)?'<div class="record-note-badge">'+statusHtml+(raw.noteRemark||raw.notePhone?'<strong>本地备注</strong><span>'+[raw.notePhone?highlight(raw.notePhone):'',raw.noteRemark?highlight(raw.noteRemark):''].filter(Boolean).join(' · ')+'</span>':'')+'</div>':'';return '<article class="record-card'+(r.boxAsset?' has-box':'')+(r.account?' has-account':'')+'"><button type="button" class="record-open" data-row="'+index+'" aria-label="查看'+esc(r.name)+'详情"><div class="record-head"><span class="avatar color'+(index%5)+'">'+esc(Array.from(r.name)[0]||'户')+'</span><div class="identity"><span class="record-name">'+highlight(r.name)+'</span><span class="record-account"><small>户号</small>'+highlight(r.account||'未填写')+'</span></div>'+icon('chevron')+'</div>'+catBadges+'<div class="record-foot"><div class="area">'+icon('pin')+'<span>'+(r.area&&r.area!=='#N/A'?highlight(r.area):'暂无台区信息')+'</span></div><span class="asset">电表<em>'+highlight(r.asset||'未填写')+'</em></span></div>'+(r.boxAsset?'<div class="record-box"><small>表箱资产号</small><span>'+highlight(r.boxAsset)+'</span></div><div class="record-position'+(positionMissing(r)?' missing':'')+'"><small>箱内位置</small><span>'+esc(boxPosition(r))+'</span></div>':'')+matched+noteBadge+'</button>'+(r.account?'<button type="button" class="quick-copy-btn" data-copy-account="'+index+'" aria-label="复制户号 '+esc(r.account)+'">复制户号</button>':'')+(r.phone?'<div class="record-contact"><span class="contact-number">'+icon('phone')+esc(r.phone)+'</span><button type="button" class="dial-button" data-dial="'+index+'" aria-label="拨号给'+esc(r.name)+'，'+esc(r.phone)+'">'+icon('phone')+'拨号</button></div>':'')+'</article>'}).join('')+(more?'<button id="load-more" class="load-more">'+(loading?'<span class="spinner"></span>正在加载':'继续显示更多用户')+'</button>':'<div class="list-end">'+(total>4?'已显示全部结果 · ':'')+'数据仅保存在本机</div>');
+    const dupBanner=(state.mode==='scan'&&resultContext.matchType==='asset'&&total>1)?'<div class="dup-scan-banner">检测到重复电表资产号（共 '+total+' 条，可能为换表历史或一户多表），请逐条点选核对。</div>':'';
+    $('results').innerHTML=dupBanner+currentRows.map((raw,index)=>{
+      const r=normalize(raw);
+      const catBadges=renderTagChipsHtml(raw.tags,!!raw.hasGps,raw.voltage||'',raw,index);
+      const matched=Array.isArray(raw.matchedFields)&&raw.matchedFields.length?'<div class="record-matched"><strong>命中</strong><span>'+raw.matchedFields.map(f=>esc(f.label)+'：'+highlight(f.value)).join(' · ')+'</span></div>':'';
+      const statusHtml=statusBadgeHtml(raw.noteStatus||'');
+      const noteBadge=(raw.noteRemark||raw.notePhone)?'<div class="record-note-badge"><strong>备注</strong><span>'+[raw.notePhone?highlight(raw.notePhone):'',raw.noteRemark?highlight(raw.noteRemark):''].filter(Boolean).join(' · ')+'</span></div>':'';
+      const posPill=r.boxAsset?'<span class="record-pos-pill'+(positionMissing(r)?' missing':'')+'">'+esc(boxPosition(r))+'</span>':'';
+      return '<article class="record-card'+(r.boxAsset?' has-box':'')+(r.account?' has-account':'')+'">'
+        +'<div class="record-open" role="button" tabindex="0" data-row="'+index+'" aria-label="查看'+esc(r.name)+'详情">'
+        +'<div class="record-head">'
+        +'<div class="record-name-block"><span class="record-name">'+highlight(r.name)+'</span>'+statusHtml+'</div>'
+        +'<div class="record-head-actions">'+(r.account?'<button type="button" class="quick-copy-btn" data-copy-account="'+index+'" aria-label="复制户号 '+esc(r.account)+'">复制户号</button>':'')+'</div>'
+        +'</div>'
+        +catBadges
+        +'<div class="record-data-grid">'
+        +'<div class="record-data-row"><span class="record-data-k">户号</span><span class="record-data-v acct">'+highlight(r.account||'未填写')+'</span></div>'
+        +'<div class="record-data-row"><span class="record-data-k">电表</span><span class="record-data-v">'+renderAssetSplitHtml(r.asset,true)+'</span></div>'
+        +'</div>'
+        +'<div class="record-foot"><div class="area">'+icon('pin')+'<span>'+(r.area&&r.area!=='#N/A'?highlight(r.area):'暂无台区信息')+'</span></div>'+posPill+'</div>'
+        +(r.boxAsset?'<div class="record-box"><small>表箱</small><span>'+highlight(r.boxAsset)+'</span></div>':'')
+        +matched+noteBadge
+        +'</div>'
+        +(r.phone?'<div class="record-contact"><span class="contact-number">'+icon('phone')+esc(r.phone)+'</span><button type="button" class="dial-button" data-dial="'+index+'" aria-label="拨号给'+esc(r.name)+'，'+esc(r.phone)+'">'+icon('phone')+'拨号</button></div>':'')
+        +'</article>';
+    }).join('')+(more?'<button id="load-more" class="load-more">'+(loading?'<span class="spinner"></span>正在加载':'继续显示更多用户')+'</button>':'<div class="list-end">'+(total>4?'已显示全部结果 · ':'')+'数据仅保存在本机</div>');
     document.querySelectorAll('[data-home-task-row]').forEach(el=>{
       const openHomeTask=e=>{e.stopPropagation();e.preventDefault();const raw=currentRows[Number(el.dataset.homeTaskRow)];if(raw)openTaskAddModal(raw);};
       el.onclick=openHomeTask;
       el.onkeydown=e=>{if(e.key==='Enter'||e.key===' ')openHomeTask(e);};
     });
-    document.querySelectorAll('[data-row]').forEach(el=>el.onclick=()=>openDetail(currentRows[Number(el.dataset.row)],true));document.querySelectorAll('[data-copy-account]').forEach(el=>el.onclick=e=>{e.stopPropagation();if(state.query.trim())pushRecentQuery(state.query,state.mode);copy(normalize(currentRows[Number(el.dataset.copyAccount)]).account,'户号已复制')});document.querySelectorAll('[data-dial]').forEach(el=>el.onclick=()=>{if(state.query.trim())pushRecentQuery(state.query,state.mode);dial(normalize(currentRows[Number(el.dataset.dial)]).phone)});let b=$('load-more');if(b){b.disabled=loading;b.onclick=()=>search(true)}
+    document.querySelectorAll('[data-row]').forEach(el=>{
+      el.onclick=e=>{if(e.target&&e.target.closest&&e.target.closest('button,[data-home-task-row]'))return;openDetail(currentRows[Number(el.dataset.row)],true);};
+      el.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();openDetail(currentRows[Number(el.dataset.row)],true);}};
+    });
+    document.querySelectorAll('[data-copy-account]').forEach(el=>el.onclick=e=>{e.stopPropagation();if(state.query.trim())pushRecentQuery(state.query,state.mode);copy(normalize(currentRows[Number(el.dataset.copyAccount)]).account,'户号已复制')});
+    document.querySelectorAll('[data-dial]').forEach(el=>el.onclick=()=>{if(state.query.trim())pushRecentQuery(state.query,state.mode);dial(normalize(currentRows[Number(el.dataset.dial)]).phone)});
+    let b=$('load-more');if(b){b.disabled=loading;b.onclick=()=>search(true)}
   }
   function currentSearchAdvancedKey(q){const conds=effectiveAdvancedConditions(false),hasAdv=conds.length>0||!!(state.advanced&&state.advanced.allFields),useAll=state.mode==='all'&&!!((state.advanced&&state.advanced.allFields)||(q&&state.defaultAllFields));return (hasAdv||useAll)?JSON.stringify({conds,useAll}):''}
   function search(append){if(!ready||busy())return;if(!state.databaseId){clearResultContext();boxHighlightId=null;currentRows=[];total=0;more=false;loading=false;state.query='';$('search-input').value='';updateFilters();renderRows();return;}if(append&&(!more||loading))return;if(!append){setHomeChromeCollapsed(false,true);if(state.mode!=='boxExact')boxHighlightId=null;}clearTimeout(timer);clearTimeout(spinnerTimer);loading=true;const query=state.query.trim();const offset=append?currentRows.length:0;if(!append){if(restoreScroll===null)$('results-scroll').scrollTop=0;updateBackToTop();if(!ready){$('results').innerHTML='<div class="loading"><span class="spinner"></span>正在查询</div>';$('results-count').textContent='';}else{spinnerTimer=setTimeout(()=>{if(loading){clearResultContext();$('results').innerHTML='<div class="loading"><span class="spinner"></span>正在查询</div>';$('results-count').textContent='';}},380);}}else renderRows();const conds=effectiveAdvancedConditions(false),advKey=currentSearchAdvancedKey(query),useAll=state.mode==='all'&&!!((state.advanced&&state.advanced.allFields)||(query&&state.defaultAllFields));const meta={query,mode:state.mode,append:!!append,advanced:advKey};latestSearch=advKey?send('searchAdvanced',[query,state.mode,60,offset,JSON.stringify(conds),useAll,state.databaseId],meta):send('search',[query,state.mode,60,offset,state.databaseId],meta);}
@@ -1928,23 +1977,23 @@
     const notePhone=String(raw.notePhone||'').trim(),noteRemark=String(raw.noteRemark||'').trim(),noteStatus=String(raw.noteStatus||'').trim(),hasNote=!!(notePhone||noteRemark||noteStatus);
     const noteStatusTag=statusBadgeHtml(noteStatus);
     const favBtn=$('detail-fav-btn');
-    if(favBtn){const isFav=!!raw.isFavorite;favBtn.textContent=isFav?'★':'☆';favBtn.classList.toggle('active',isFav);favBtn.setAttribute('aria-pressed',String(isFav));favBtn.onclick=()=>send('toggleFavorite',[Number(r.id),state.databaseId]);}
+    if(favBtn){const isFav=!!raw.isFavorite;favBtn.classList.toggle('active',isFav);favBtn.setAttribute('aria-pressed',String(isFav));favBtn.onclick=()=>send('toggleFavorite',[Number(r.id),state.databaseId]);}
     syncDetailEditToggle();
     const validNotePhone=phoneNumber(notePhone.replace(/[\s()（）-]/g,''));
     const nudgeHtml=dialNudgeActive?'<div class="dial-nudge">刚拨打过电话？可顺手点右上角按钮补充备用号或现场备注</div>':'';
     const fmtAttr=(author,ts)=>{const s=fmtShortAttr(author,ts);return s?('（'+s+'）'):'';};
     const noteAuthorHtml=fmtAttr(raw.noteAuthor||'',Number(raw.noteUpdatedAt||0));
-    const noteHtml='<section class="detail-note-card"><div class="detail-note-head"><strong>本地备注与巡检状态</strong><button type="button" class="detail-note-edit" id="edit-note-btn">'+(hasNote?'编辑备注':'+ 添加备注')+'</button></div>'+nudgeHtml+(hasNote?'<div class="detail-note-body">'+(noteStatusTag?'<div style="margin-bottom:6px">巡检状态：'+noteStatusTag+(noteAuthorHtml?' <small style="opacity:.7">'+esc(noteAuthorHtml)+'</small>':'')+'</div>':(noteAuthorHtml?'<div style="margin-bottom:4px;font-size:11px;opacity:.7">记录人：'+esc(noteAuthorHtml)+'</div>':''))+(notePhone?'<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:'+(noteRemark?'6px':'0')+'"><span>备用电话：<strong>'+esc(notePhone)+'</strong></span>'+(validNotePhone?'<button type="button" class="dial-button" id="dial-note-phone" style="min-height:34px;padding:4px 10px">'+icon('phone')+'拨号</button>':'')+'</div>':'')+(noteRemark?'<div>备注：'+esc(noteRemark)+'</div>':'')+'</div>':'<div class="detail-note-empty">暂无本地备注，外勤修订电话或巡检打标可随手记在这里（导出 CSV 时自动包含）</div>')+'</section>';
+    const noteHtml='<section class="detail-note-card"><div class="detail-note-head"><strong>本地备注与巡检状态</strong><button type="button" class="detail-note-edit" id="edit-note-btn">'+(hasNote?'编辑':'+ 添加备注')+'</button></div>'+nudgeHtml+(hasNote?'<div class="detail-note-body">'+(noteStatusTag?'<div>巡检状态：'+noteStatusTag+(noteAuthorHtml?' <small class="detail-note-meta">'+esc(noteAuthorHtml)+'</small>':'')+'</div>':(noteAuthorHtml?'<div class="detail-note-meta">记录人：'+esc(noteAuthorHtml)+'</div>':''))+(notePhone?'<div class="detail-note-phone-row"><span>备用电话：<strong>'+esc(notePhone)+'</strong></span>'+(validNotePhone?'<button type="button" class="dial-button" id="dial-note-phone">'+icon('phone')+'拨号</button>':'')+'</div>':'')+(noteRemark?'<div>备注：'+esc(noteRemark)+'</div>':'')+'</div>':'<div class="detail-note-empty">暂无本地备注，外勤修订电话或巡检打标可随手记在这里（导出 CSV 时自动包含）</div>')+'</section>';
     const boxLoc=raw.boxLocation&&typeof raw.boxLocation==='object'?raw.boxLocation:null;
     const fp=raw.scanFootprint&&typeof raw.scanFootprint==='object'?raw.scanFootprint:null;
     const fpLines=[];
     if(boxLoc){
-      fpLines.push('📍 已建'+(r.boxAsset?'表箱':'电表')+' GPS 位置'+(boxLoc.label?' · '+esc(boxLoc.label):'')+esc(fmtAttr(boxLoc.author||'',Number(boxLoc.updatedAt||0))));
+      fpLines.push('已建'+(r.boxAsset?'表箱':'电表')+' GPS 位置'+(boxLoc.label?' · '+esc(boxLoc.label):'')+esc(fmtAttr(boxLoc.author||'',Number(boxLoc.updatedAt||0))));
     }
     if(fp){
       const mAt=Number(fp.meterScannedAt||0),bAt=Number(fp.boxScannedAt||0);
-      if(mAt>=bAt&&mAt>0)fpLines.push('👣 最近现场扫码核实：'+esc(fmtShortAttr(fp.meterAuthor||'同事',mAt))+'（电表）');
-      else if(bAt>0)fpLines.push('👣 最近现场扫码核实：'+esc(fmtShortAttr(fp.boxAuthor||'同事',bAt))+'（表箱）');
+      if(mAt>=bAt&&mAt>0)fpLines.push('最近现场扫码核实：'+esc(fmtShortAttr(fp.meterAuthor||'同事',mAt))+'（电表）');
+      else if(bAt>0)fpLines.push('最近现场扫码核实：'+esc(fmtShortAttr(fp.boxAuthor||'同事',bAt))+'（表箱）');
     }
     const footprintHtml=fpLines.length?'<div class="footprint-strip">'+fpLines.map(x=>'<div>'+x+'</div>').join('')+'</div>':'';
     const addrText=detailFieldValue(fields,['地址','用电地址','用户地址','安装地址','详细地址','addr','address'])||profileArea||'';
@@ -1953,10 +2002,10 @@
     const inTask=!!raw.inTask;
     const altLocs=Array.isArray(raw.altLocations)?raw.altLocations:[];
     const fmtDist=(a,b)=>{const R=6371000,rd=Math.PI/180,dLat=(b.lat-a.lat)*rd,dLng=(b.lng-a.lng)*rd,h=Math.sin(dLat/2)**2+Math.cos(a.lat*rd)*Math.cos(b.lat*rd)*Math.sin(dLng/2)**2;const m=Math.round(2*R*Math.asin(Math.sqrt(Math.min(1,h))));return m>=1000?((m/1000).toFixed(1)+'公里'):(m+'米');};
-    const altLocHtml=altLocs.map((alt,idx)=>'<p class="box-loc-note">📍 备选位置 '+(idx+1)+(boxLoc?'（距主位置 '+fmtDist(boxLoc,alt)+'）':'')+'：'+Number(alt.lat).toFixed(5)+', '+Number(alt.lng).toFixed(5)+(alt.label?' · '+esc(alt.label):'')+(alt.accuracy?'（±'+Math.round(alt.accuracy)+'m）':'')+esc(fmtAttr(alt.author||'',Number(alt.updatedAt||0)))+' <button type="button" data-alt-nav="'+idx+'" style="color:#167463;text-decoration:underline;font-size:11px;margin-right:4px">导航</button><button type="button" data-alt-promote="'+esc(alt.boxAsset)+'" style="color:#1d5e8a;text-decoration:underline;font-size:11px;margin-right:4px">设为主位置</button><button type="button" data-alt-del="'+esc(alt.boxAsset)+'" style="color:#a4443f;text-decoration:underline;font-size:11px">删除</button></p>').join('');
+    const altLocHtml=altLocs.map((alt,idx)=>'<p class="box-loc-note">备选位置 '+(idx+1)+(boxLoc?'（距主位置 '+fmtDist(boxLoc,alt)+'）':'')+'：'+Number(alt.lat).toFixed(5)+', '+Number(alt.lng).toFixed(5)+(alt.label?' · '+esc(alt.label):'')+(alt.accuracy?'（±'+Math.round(alt.accuracy)+'m）':'')+esc(fmtAttr(alt.author||'',Number(alt.updatedAt||0)))+' <button type="button" class="link-btn" data-alt-nav="'+idx+'">导航</button> <button type="button" class="link-btn secondary" data-alt-promote="'+esc(alt.boxAsset)+'">设为主位置</button> <button type="button" class="link-btn danger" data-alt-del="'+esc(alt.boxAsset)+'">删除</button></p>').join('');
     const boxProfileKey=r.boxAsset||(r.asset?'meter:'+r.asset:'');
     const boxSharedHtml=boxProfileKey?buildBoxSharedCardHtml(boxProfileKey,raw.boxProfile||null,raw.boxPhotoMeta||null,r.boxAsset?'表箱共享档案（同箱互通）':'电表位置档案',raw.streetPhotoMeta||null):'';
-    const editBanner=detailEditMode?'<div class="detail-edit-banner">✏️ 资料修改模式已开启：点击任一项右侧「修改」即可单独修订并同步全班组（以最新修改为准）；改完点右上角「✓ 完成」退出。</div>':'';
+    const editBanner=detailEditMode?'<div class="detail-edit-banner">资料修改模式已开启：点击任一项右侧「修改」即可单独修订并同步全班组（以最新修改为准）；改完点右上角「完成」退出。</div>':'';
     const prefs=getUiPrefs();
     const autoTagsArr=Array.isArray(raw.autoTags)?raw.autoTags.filter(k=>k!=='three'):[];
     const manualTagsArr=Array.isArray(raw.manualTags)?raw.manualTags.filter(k=>k!=='three'):[];
@@ -1965,7 +2014,7 @@
     const activeCats=catKeys.filter(k=>autoTagsArr.includes(k)||manualTagsArr.includes(k));
     const catTagsHtml='<div class="ts-cat-row" id="detail-cat-tags" aria-label="电压等级与分类标签">'
       +(voltageVal&&voltageVal!=='#N/A'?'<span class="ts-chip volt">'+esc(voltageVal)+'</span>':'')
-      +(inTask?'<button type="button" class="ts-chip task-btn" id="detail-task-pill">📋 今日任务'+(raw.taskTags?' · '+esc(raw.taskTags):'')+'</button>':'')
+      +(inTask?'<button type="button" class="ts-chip task-btn" id="detail-task-pill">今日任务'+(raw.taskTags?' · '+esc(raw.taskTags):'')+'</button>':'')
       +(prefs.detailCompactTags
         ?activeCats.map(k=>{
           const isAuto=autoTagsArr.includes(k),isMan=manualTagsArr.includes(k);
@@ -1987,24 +2036,24 @@
     };
     const toolBtnHtml=id=>{
       if(!toolAvailable[id])return '';
-      if(id==='nav')return '<button type="button" class="field-tool-btn" data-detail-tool="nav">🧭 '+(boxLoc?'高德导航':'导航')+'</button>';
-      if(id==='ovital')return '<button type="button" class="field-tool-btn" data-detail-tool="ovital">🗺 奥维查看</button>';
-      if(id==='gps')return '<button type="button" class="field-tool-btn" data-detail-tool="gps">📍 '+(boxLoc?'更新坐标':'记位置')+'</button>';
-      if(id==='photo')return '<button type="button" class="field-tool-btn" data-detail-tool="photo">📷 拍照</button>';
-      if(id==='sms')return '<button type="button" class="field-tool-btn" data-detail-tool="sms">💬 话术</button>';
-      if(id==='task')return '<button type="button" class="field-tool-btn'+(inTask?' active':'')+'" data-detail-tool="task">'+(inTask?'📋 任务':'+ 任务')+'</button>';
-      if(id==='tags')return '<button type="button" class="field-tool-btn" data-detail-tool="tags">🏷 标签</button>';
+      if(id==='nav')return '<button type="button" class="field-tool-btn" data-detail-tool="nav">'+icon('nav')+(boxLoc?'高德导航':'导航')+'</button>';
+      if(id==='ovital')return '<button type="button" class="field-tool-btn" data-detail-tool="ovital">'+icon('map')+'奥维查看</button>';
+      if(id==='gps')return '<button type="button" class="field-tool-btn" data-detail-tool="gps">'+icon('pin')+(boxLoc?'更新坐标':'记位置')+'</button>';
+      if(id==='photo')return '<button type="button" class="field-tool-btn" data-detail-tool="photo">'+icon('camera')+'拍照</button>';
+      if(id==='sms')return '<button type="button" class="field-tool-btn" data-detail-tool="sms">'+icon('chat')+'话术</button>';
+      if(id==='task')return '<button type="button" class="field-tool-btn'+(inTask?' active':'')+'" data-detail-tool="task">'+icon('task')+(inTask?'已加任务':'+ 任务')+'</button>';
+      if(id==='tags')return '<button type="button" class="field-tool-btn" data-detail-tool="tags">'+icon('tag')+'标签</button>';
       return '';
     };
     const menuItemLabel=id=>{
-      if(id==='nav')return '🧭 '+(boxLoc?'高德导航':'导航到地址');
-      if(id==='ovital')return '🗺 奥维查看';
-      if(id==='gps')return '📍 '+(boxLoc?'更新坐标':(r.boxAsset?'记录表箱位置':'记录电表位置'));
-      if(id==='photo')return '📷 拍照留证';
-      if(id==='sms')return '💬 快捷话术';
-      if(id==='task')return inTask?'📋 编辑今日任务标签':'+ 加入今日任务';
-      if(id==='tags')return '🏷 管理分类标签';
-      return id;
+      if(id==='nav')return icon('nav')+'<span>'+(boxLoc?'高德导航':'导航到地址')+'</span>';
+      if(id==='ovital')return icon('map')+'<span>奥维查看</span>';
+      if(id==='gps')return icon('pin')+'<span>'+(boxLoc?'更新坐标':(r.boxAsset?'记录表箱位置':'记录电表位置'))+'</span>';
+      if(id==='photo')return icon('camera')+'<span>拍照留证</span>';
+      if(id==='sms')return icon('chat')+'<span>快捷话术</span>';
+      if(id==='task')return icon('task')+'<span>'+(inTask?'编辑今日任务标签':'加入今日任务')+'</span>';
+      if(id==='tags')return icon('tag')+'<span>管理分类标签</span>';
+      return esc(id);
     };
     const outerTools=prefs.detailActionOrder.filter(id=>prefs.detailActionState[id]==='outer'&&toolAvailable[id]);
     const overflowTools=prefs.detailActionOrder.filter(id=>prefs.detailActionState[id]==='menu'&&toolAvailable[id]);
@@ -2014,9 +2063,10 @@
       moreBtn.setAttribute('aria-expanded','false');
       moreMenu.innerHTML=overflowTools.length
         ?overflowTools.map(id=>'<button type="button" class="detail-more-item" role="menuitem" data-detail-tool="'+id+'">'+menuItemLabel(id)+'</button>').join('')
-        :'<div class="detail-more-item" style="opacity:.55;font-weight:400">暂无折叠项</div>';
+        :'<div class="detail-more-item empty-item">暂无折叠项</div>';
       moreBtn.onclick=e=>{
         e.stopPropagation();
+        if($('detail-copy-menu'))$('detail-copy-menu').classList.add('hidden');
         const hide=moreMenu.classList.toggle('hidden');
         moreBtn.setAttribute('aria-expanded',String(!hide));
       };
@@ -2026,16 +2076,16 @@
       :'';
     const locBadge=boxLoc
       ?(boxLoc.source==='manual'||(boxLoc.accuracy>0&&boxLoc.accuracy<=1.2)
-        ?'<span class="gps-pin-badge manual">🎯 人工校准</span>'
-        :(boxLoc.source==='kml'?'<span class="gps-pin-badge kml">🗺 KML导入</span>'
+        ?'<span class="gps-pin-badge manual">人工校准 ±1m</span>'
+        :(boxLoc.source==='kml'?'<span class="gps-pin-badge kml">KML导入</span>'
         :(boxLoc.source==='network'
-          ?'<span class="gps-pin-badge '+(silentUpgradingKey&&silentUpgradingKey===('detail:'+String(r.account||r.boxAsset||r.asset))?'upgrading':'network')+'">'+(silentUpgradingKey&&silentUpgradingKey===('detail:'+String(r.account||r.boxAsset||r.asset))?'📶 暂定·升精中…':'📶 网络暂定')+'</span>'
-          :'<span class="gps-pin-badge gnss">🛰 卫星精定</span>')))
+          ?'<span class="gps-pin-badge '+(silentUpgradingKey&&silentUpgradingKey===('detail:'+String(r.account||r.boxAsset||r.asset))?'upgrading':'network')+'">'+(silentUpgradingKey&&silentUpgradingKey===('detail:'+String(r.account||r.boxAsset||r.asset))?'暂定·升精中…':'网络暂定')+'</span>'
+          :'<span class="gps-pin-badge gnss">卫星精定</span>')))
       :'';
     const gpsCardHtml=boxLoc
       ?('<div class="detail-gps-card">'
-        +'<div class="detail-gps-head"><span>📍 '+(boxLoc.label?esc(boxLoc.label)+' · ':'')+Number(boxLoc.lat).toFixed(6)+', '+Number(boxLoc.lng).toFixed(6)+(boxLoc.accuracy?'（±'+Math.round(boxLoc.accuracy)+'m）':'')+locBadge+'</span>'
-        +'<div class="detail-gps-actions"><button type="button" id="detail-gps-tune" class="detail-gps-tune-btn">🎯 微调</button><button type="button" id="detail-gps-del" style="color:#a4443f;text-decoration:underline;font-size:11px">删除</button></div></div>'
+        +'<div class="detail-gps-head"><span>'+(boxLoc.label?esc(boxLoc.label)+' · ':'')+Number(boxLoc.lat).toFixed(6)+', '+Number(boxLoc.lng).toFixed(6)+(boxLoc.accuracy?'（±'+Math.round(boxLoc.accuracy)+'m）':'')+locBadge+'</span>'
+        +'<div class="detail-gps-actions"><button type="button" id="detail-gps-tune" class="detail-gps-tune-btn">'+icon('crosshair')+'微调</button><button type="button" id="detail-gps-del" class="link-btn danger">删除</button></div></div>'
         +(nativeSettings.amapKeySet?'<img class="box-static-map" src="https://tongshi.local/amap-static?lat='+encodeURIComponent(boxLoc.lat)+'&lng='+encodeURIComponent(boxLoc.lng)+'" alt="表箱位置小地图" onerror="this.remove()">':'')
         +'</div>'+altLocHtml)
       :'';
@@ -2047,23 +2097,23 @@
       const hasIdx=f.index!=null&&Number.isFinite(Number(f.index));
       const ck=hasIdx?('raw:'+Number(f.index)):(f.label==='台区'?'area':'');
       const editControl=(detailEditMode&&ck)?edBtn(ck,f.label,f.value):'';
-      return '<div class="field-row"><dt>'+esc(f.label)+(ck?edTag(ck):'')+'</dt><dd style="display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap"><span>'+esc(f.value||'—')+'</span>'+editControl+'</dd></div>';
+      return '<div class="field-row"><dt>'+esc(f.label)+(ck?edTag(ck):'')+'</dt><dd><span>'+esc(f.value||'—')+'</span>'+editControl+'</dd></div>';
     }).join('');
     const slotMap={
-      profile:'<div class="detail-profile"><div class="avatar">'+esc(Array.from(r.name)[0]||'户')+'</div><div style="flex:1;min-width:0"><h2>'+esc(r.name)+edTag('name')+'</h2><p>'+esc(profileArea||'暂无台区信息')+edTag('area')+'</p></div>'+(detailEditMode?'<div style="display:flex;flex-direction:column;gap:5px;flex-shrink:0">'+edBtn('name','户名',r.name)+edBtn('area','台区',profileArea)+'</div>':'')+'</div>',
+      profile:'<div class="detail-profile"><div class="detail-profile-main"><div class="detail-profile-top"><h2>'+esc(r.name)+edTag('name')+'</h2>'+noteStatusTag+'</div><p>'+esc(profileArea||'暂无台区信息')+edTag('area')+'</p></div>'+(detailEditMode?'<div class="detail-profile-edits">'+edBtn('name','户名',r.name)+edBtn('area','台区',profileArea)+'</div>':'')+'</div>',
       actions:actionsSlotHtml,
       badges:catTagsHtml,
       gpsMap:gpsSectionHtml,
       primaryKeys:'<div class="detail-primary">'
         +'<div class="detail-key single-line-key"><div><label>户号'+edTag('account')+'</label><p>'+esc(r.account||'未填写')+'</p></div><div class="detail-phone-actions">'+edBtn('account','户号',r.account)+'<button class="copy-button" id="copy-account" aria-label="复制户号">'+icon('copy')+'</button></div></div>'
-        +'<div class="detail-key single-line-key"><div><label>电表资产号'+edTag('asset')+'</label><p>'+esc(r.asset||'未填写')+'</p></div><div class="detail-phone-actions">'+edBtn('asset','电表资产号',r.asset)+'<button class="copy-button" id="copy-asset" aria-label="复制电表资产号">'+icon('copy')+'</button></div></div>'
+        +'<div class="detail-key single-line-key"><div><label>电表资产号'+edTag('asset')+'</label><p>'+renderAssetSplitHtml(r.asset,false)+'</p></div><div class="detail-phone-actions">'+edBtn('asset','电表资产号',r.asset)+'<button class="copy-button" id="copy-asset" aria-label="复制电表资产号">'+icon('copy')+'</button></div></div>'
         +(showBoxSection
-          ?(r.boxAsset
-            ?'<div class="detail-box-link"><div><span>同箱 <strong>'+boxCount+'</strong> 块电表</span><div class="detail-box-sub" id="copy-box-sub" title="点击复制表箱资产号">表箱资产号：'+esc(r.boxAsset)+' '+edTag('boxAsset')+edBtn('boxAsset','表箱资产号',r.boxAsset)+'</div></div><button type="button" class="view-box-button" id="view-box"'+(boxCount?'':' disabled')+'>'+icon('box')+'查看箱内电表'+icon('chevron')+'</button></div>'
+          ?'<div class="detail-key box-position-key'+(positionMissing(r)?' missing':'')+'"><div><label>箱内位置'+edPosTag()+'</label><p>'+esc(boxPosition(r))+'</p></div><div class="detail-phone-actions">'+edBtn('boxPos','箱内位置','')+(r.boxAsset?'<button type="button" class="view-box-button" id="view-box"'+(boxCount?'':' disabled')+'>同箱 '+boxCount+' 块'+icon('chevron')+'</button>':'')+'</div></div>'
+          +(r.boxAsset
+            ?'<div class="detail-key box-key"><div><label>表箱资产号'+edTag('boxAsset')+'</label><p id="copy-box-sub">'+esc(r.boxAsset)+'</p></div><div class="detail-phone-actions">'+edBtn('boxAsset','表箱资产号',r.boxAsset)+'<button type="button" class="copy-button" id="copy-box-asset" aria-label="复制表箱资产号">'+icon('copy')+'</button></div></div>'
             :'<div class="detail-key box-key"><div><label>表箱资产号'+edTag('boxAsset')+'</label><p>未填写</p></div><div class="detail-phone-actions">'+edBtn('boxAsset','表箱资产号','')+'</div></div>')
-          +'<div class="detail-key box-position-key'+(positionMissing(r)?' missing':'')+'"><div><label>箱内位置'+edPosTag()+'</label><p>'+esc(boxPosition(r))+'</p></div>'+edBtn('boxPos','箱内位置','')+'</div>'
           :'')
-        +(showPhoneSection?'<div class="detail-key phone-key"><div><label>联系电话'+edTag('phone')+'</label><p>'+esc(r.phone||'未填写')+'</p></div><div class="detail-phone-actions">'+edBtn('phone','联系电话',r.phone)+(r.phone?'<button type="button" class="copy-button" id="copy-phone" aria-label="复制联系电话">'+icon('copy')+'</button><button type="button" class="dial-button" id="dial-phone" aria-label="拨号给'+esc(r.name)+'，'+esc(r.phone)+'">'+icon('phone')+'拨号</button>':'')+'</div></div>':'')
+        +(showPhoneSection?'<div class="detail-key phone-key"><div><label>联系电话'+edTag('phone')+'</label><p>'+esc(r.phone||'未填写')+'</p></div><div class="detail-phone-actions">'+edBtn('phone','联系电话',r.phone)+(r.phone?'<button type="button" class="copy-button" id="copy-phone" aria-label="复制联系电话">'+icon('copy')+'</button><button type="button" class="dial-button solid" id="dial-phone" aria-label="拨号给'+esc(r.name)+'，'+esc(r.phone)+'">'+icon('phone')+'拨号</button>':'')+'</div></div>':'')
         +'</div>'+extraPhonesHtml+(r.phone?'<p class="detail-contact-note">打开系统拨号界面，确认号码后拨出。</p>':''),
       allFields:'<h3 class="detail-section-title">完整用户资料</h3><dl class="detail-fields">'+additionalHtml+'</dl>',
       note:noteHtml,
@@ -2105,9 +2155,25 @@
     if($('copy-asset'))$('copy-asset').onclick=()=>copy(r.asset);
     if(r.boxAsset){
       if($('copy-box-sub'))$('copy-box-sub').onclick=e=>{if(e.target&&e.target.closest&&e.target.closest('[data-edit-field]'))return;copy(r.boxAsset,'表箱资产号已复制');};
+      if($('copy-box-asset'))$('copy-box-asset').onclick=()=>copy(r.boxAsset,'表箱资产号已复制');
       if($('view-box'))$('view-box').onclick=()=>viewBox(r.boxAsset,r.id);
     }
     if(r.phone){if($('copy-phone'))$('copy-phone').onclick=()=>copy(r.phone);if($('dial-phone'))$('dial-phone').onclick=()=>dial(r.phone);}
+    const dialTarget=r.phone||validNotePhone||'';
+    const bDial=$('detail-bottom-dial'),bNav=$('detail-bottom-nav'),bPhoto=$('detail-bottom-photo'),bCopy=$('detail-copy-toggle'),cMenu=$('detail-copy-menu');
+    if(cMenu)cMenu.classList.add('hidden');
+    if(bCopy)bCopy.setAttribute('aria-expanded','false');
+    if(bDial){bDial.disabled=!dialTarget;bDial.onclick=()=>{if(dialTarget)dial(dialTarget);else toast('此户暂无可拨打电话');};}
+    if(bNav)bNav.onclick=()=>triggerDetailTool('nav');
+    if(bPhoto)bPhoto.onclick=()=>triggerDetailTool('photo');
+    if(bCopy&&cMenu){
+      bCopy.onclick=e=>{
+        e.stopPropagation();
+        if(moreMenu)moreMenu.classList.add('hidden');
+        const hide=cMenu.classList.toggle('hidden');
+        bCopy.setAttribute('aria-expanded',String(!hide));
+      };
+    }
     $('detail-content').querySelectorAll('[data-edit-field]').forEach(btn=>btn.onclick=e=>{
       e.stopPropagation();
       openFieldEditModal({colKey:btn.dataset.editField,label:btn.dataset.editLabel||btn.dataset.editField,value:btn.dataset.editVal||''});
@@ -2263,7 +2329,7 @@
     if(event.type==='photoAdded'){if(event.error){toast(String(event.error));return}if(data&&data.photo&&currentDetail&&String(currentDetail.id)===String(data.recordId)){currentDetail.photos=[data.photo].concat(Array.isArray(currentDetail.photos)?currentDetail.photos:[]);renderDetail(currentDetail);toast('带水印现场照片已保存');}return}
     if(event.type==='photoDeleted'){if(event.error){toast(String(event.error));return}if(currentDetail&&Array.isArray(currentDetail.photos)){currentDetail.photos=currentDetail.photos.filter(p=>String(p.id)!==String(data&&data.id));renderDetail(currentDetail);}toast('照片已删除');return}
     if(event.type==='photoCaptionUpdated'){if(event.error){toast(String(event.error));return}if(currentDetail&&Array.isArray(currentDetail.photos)&&data){currentDetail.photos.forEach(p=>{if(String(p.id)===String(data.id))p.caption=data.caption;});if(activePhoto&&String(activePhoto.id)===String(data.id))activePhoto.caption=data.caption;renderDetail(currentDetail);}toast('照片标签已更新');return}
-    if(event.type==='favoriteToggled'){if(event.error){toast(String(event.error));return}if(currentDetail&&data&&String(currentDetail.id)===String(data.recordId)){currentDetail.isFavorite=!!data.isFavorite;const fb=$('detail-fav-btn');if(fb){fb.textContent=data.isFavorite?'★':'☆';fb.classList.toggle('active',!!data.isFavorite);fb.setAttribute('aria-pressed',String(!!data.isFavorite));}toast(data.isFavorite?'已加入星标收藏':'已取消收藏');if(historySubTab==='favorites'&&state.tab==='history')send('listFavorites',[state.databaseId]);}return}
+    if(event.type==='favoriteToggled'){if(event.error){toast(String(event.error));return}if(currentDetail&&data&&String(currentDetail.id)===String(data.recordId)){currentDetail.isFavorite=!!data.isFavorite;const fb=$('detail-fav-btn');if(fb){fb.classList.toggle('active',!!data.isFavorite);fb.setAttribute('aria-pressed',String(!!data.isFavorite));}toast(data.isFavorite?'已加入星标收藏':'已取消收藏');if(historySubTab==='favorites'&&state.tab==='history')send('listFavorites',[state.databaseId]);}return}
     if(event.type==='favoritesList'){if(!event.error)renderFavorites(Array.isArray(data)?data:[]);return}
     if(event.type==='areaStats'){if(!event.error)renderAreaStats(data||{});return}
     if(event.type==='openDetailByAsset'){
@@ -2352,12 +2418,12 @@
   window.onScanAvailable=function(){if(ready&&!busy()){if(pendingBarcode)drainPendingBarcode();else if(Array.isArray(pendingBatch)&&pendingBatch.length)drainPendingBatch();else native('consumeScan')}};
   window.persistState=function(){if(state.query.trim()&&total>0)pushRecentQuery(state.query,state.mode);state.scroll=$('results-scroll').scrollTop;saveNow()};
   window.onAfterDial=function(){if(state.dialNudge&&!$('detail').classList.contains('hidden')&&currentDetail){dialNudgeActive=true;renderDetail(currentDetail);}};
-  window.handleBack=function(){if(busy())return true;if(!$('confirm-modal').classList.contains('hidden')){$('confirm-modal').classList.add('hidden');return true}if(!$('input-modal').classList.contains('hidden')){closeInputModal();return true}if($('survey-more-menu')&&!$('survey-more-menu').classList.contains('hidden')){$('survey-more-menu').classList.add('hidden');if($('survey-more-btn'))$('survey-more-btn').setAttribute('aria-expanded','false');return true}if($('sv-trash-modal')&&!$('sv-trash-modal').classList.contains('hidden')){$('sv-trash-modal').classList.add('hidden');return true}if($('sv-leave-modal')&&!$('sv-leave-modal').classList.contains('hidden')){$('sv-leave-modal').classList.add('hidden');return true}if($('sv-collab-modal')&&!$('sv-collab-modal').classList.contains('hidden')){$('sv-collab-modal').classList.add('hidden');return true}if($('sv-area-pick-modal')&&!$('sv-area-pick-modal').classList.contains('hidden')){$('sv-area-pick-modal').classList.add('hidden');return true}if($('sv-missing-modal')&&!$('sv-missing-modal').classList.contains('hidden')){$('sv-missing-modal').classList.add('hidden');return true}if($('pin-tuner-modal')&&!$('pin-tuner-modal').classList.contains('hidden')){$('pin-tuner-modal').classList.add('hidden');return true}if($('gnss-modal')&&!$('gnss-modal').classList.contains('hidden')){cancelGnssModal();return true}if($('survey-slot-modal')&&!$('survey-slot-modal').classList.contains('hidden')){$('survey-slot-modal').classList.add('hidden');return true}if($('ovital-modal')&&!$('ovital-modal').classList.contains('hidden')){$('ovital-modal').classList.add('hidden');return true}if($('cat-tags-modal')&&!$('cat-tags-modal').classList.contains('hidden')){$('cat-tags-modal').classList.add('hidden');return true}if($('task-add-modal')&&!$('task-add-modal').classList.contains('hidden')){$('task-add-modal').classList.add('hidden');return true}if($('detail-more-menu')&&!$('detail-more-menu').classList.contains('hidden')){$('detail-more-menu').classList.add('hidden');if($('detail-more-btn'))$('detail-more-btn').setAttribute('aria-expanded','false');return true}if($('box-photo-overlay')&&!$('box-photo-overlay').classList.contains('hidden')){$('box-photo-overlay').classList.add('hidden');return true}if($('photo-overlay')&&!$('photo-overlay').classList.contains('hidden')){$('photo-overlay').classList.add('hidden');return true}if($('field-edit-modal')&&!$('field-edit-modal').classList.contains('hidden')){$('field-edit-modal').classList.add('hidden');activeFieldEdit=null;return true}if($('box-profile-modal')&&!$('box-profile-modal').classList.contains('hidden')){$('box-profile-modal').classList.add('hidden');return true}if($('tail-keypad-modal')&&!$('tail-keypad-modal').classList.contains('hidden')){$('tail-keypad-modal').classList.add('hidden');return true}if($('sms-template-modal')&&!$('sms-template-modal').classList.contains('hidden')){$('sms-template-modal').classList.add('hidden');return true}if($('area-stats-modal')&&!$('area-stats-modal').classList.contains('hidden')){$('area-stats-modal').classList.add('hidden');return true}if($('snapshots-modal')&&!$('snapshots-modal').classList.contains('hidden')){$('snapshots-modal').classList.add('hidden');return true}if($('task-import-modal')&&!$('task-import-modal').classList.contains('hidden')){$('task-import-modal').classList.add('hidden');return true}if($('nearby-modal')&&!$('nearby-modal').classList.contains('hidden')){$('nearby-modal').classList.add('hidden');return true}if($('privacy-modal')&&!$('privacy-modal').classList.contains('hidden')){$('privacy-modal').classList.add('hidden');return true}if($('tasks-modal')&&!$('tasks-modal').classList.contains('hidden')){$('tasks-modal').classList.add('hidden');return true}if($('onboarding-modal')&&!$('onboarding-modal').classList.contains('hidden')){finishOnboarding();return true}if($('diff-modal')&&!$('diff-modal').classList.contains('hidden')){$('diff-modal').classList.add('hidden');return true}if(!$('migrate-modal').classList.contains('hidden')){closeMigrateModal();return true}if(!$('note-modal').classList.contains('hidden')){closeNoteModal();return true}if(!$('input-modal').classList.contains('hidden')){closeInputModal();return true}if(!$('advanced-modal').classList.contains('hidden')){closeAdvanced(false);return true}if(!$('qr-overlay').classList.contains('hidden')){$('qr-overlay').classList.add('hidden');return true;}if(!$('confirm-modal').classList.contains('hidden')){$('confirm-modal').classList.add('hidden');return true}if(!$('detail').classList.contains('hidden')){closeDetail();return true}if($('view-survey')&&!$('view-survey').classList.contains('hidden')){handleSurveyBack();return true}if(state.tab!=='query'){if(state.tab==='settings'&&activeSettingsCat){activeSettingsCat='';syncSettingsView();return true}switchTab('query');return true}if(state.query.trim()){if(total>0)pushRecentQuery(state.query,state.mode);state.query='';if(state.mode==='scan'||state.mode==='boxExact')state.mode='all';$('search-input').value='';searchInputFocused=false;$('search-input').blur();updateFilters();search(false);return true}window.persistState();return false};
+  window.handleBack=function(){if(busy())return true;if(!$('confirm-modal').classList.contains('hidden')){$('confirm-modal').classList.add('hidden');return true}if(!$('input-modal').classList.contains('hidden')){closeInputModal();return true}if($('survey-more-menu')&&!$('survey-more-menu').classList.contains('hidden')){$('survey-more-menu').classList.add('hidden');if($('survey-more-btn'))$('survey-more-btn').setAttribute('aria-expanded','false');return true}if($('sv-trash-modal')&&!$('sv-trash-modal').classList.contains('hidden')){$('sv-trash-modal').classList.add('hidden');return true}if($('sv-leave-modal')&&!$('sv-leave-modal').classList.contains('hidden')){$('sv-leave-modal').classList.add('hidden');return true}if($('sv-collab-modal')&&!$('sv-collab-modal').classList.contains('hidden')){$('sv-collab-modal').classList.add('hidden');return true}if($('sv-area-pick-modal')&&!$('sv-area-pick-modal').classList.contains('hidden')){$('sv-area-pick-modal').classList.add('hidden');return true}if($('sv-missing-modal')&&!$('sv-missing-modal').classList.contains('hidden')){$('sv-missing-modal').classList.add('hidden');return true}if($('pin-tuner-modal')&&!$('pin-tuner-modal').classList.contains('hidden')){$('pin-tuner-modal').classList.add('hidden');return true}if($('gnss-modal')&&!$('gnss-modal').classList.contains('hidden')){cancelGnssModal();return true}if($('survey-slot-modal')&&!$('survey-slot-modal').classList.contains('hidden')){$('survey-slot-modal').classList.add('hidden');return true}if($('ovital-modal')&&!$('ovital-modal').classList.contains('hidden')){$('ovital-modal').classList.add('hidden');return true}if($('cat-tags-modal')&&!$('cat-tags-modal').classList.contains('hidden')){$('cat-tags-modal').classList.add('hidden');return true}if($('task-add-modal')&&!$('task-add-modal').classList.contains('hidden')){$('task-add-modal').classList.add('hidden');return true}if($('detail-copy-menu')&&!$('detail-copy-menu').classList.contains('hidden')){$('detail-copy-menu').classList.add('hidden');if($('detail-copy-toggle'))$('detail-copy-toggle').setAttribute('aria-expanded','false');return true}if($('detail-more-menu')&&!$('detail-more-menu').classList.contains('hidden')){$('detail-more-menu').classList.add('hidden');if($('detail-more-btn'))$('detail-more-btn').setAttribute('aria-expanded','false');return true}if($('box-photo-overlay')&&!$('box-photo-overlay').classList.contains('hidden')){$('box-photo-overlay').classList.add('hidden');return true}if($('photo-overlay')&&!$('photo-overlay').classList.contains('hidden')){$('photo-overlay').classList.add('hidden');return true}if($('field-edit-modal')&&!$('field-edit-modal').classList.contains('hidden')){$('field-edit-modal').classList.add('hidden');activeFieldEdit=null;return true}if($('box-profile-modal')&&!$('box-profile-modal').classList.contains('hidden')){$('box-profile-modal').classList.add('hidden');return true}if($('tail-keypad-modal')&&!$('tail-keypad-modal').classList.contains('hidden')){$('tail-keypad-modal').classList.add('hidden');return true}if($('sms-template-modal')&&!$('sms-template-modal').classList.contains('hidden')){$('sms-template-modal').classList.add('hidden');return true}if($('area-stats-modal')&&!$('area-stats-modal').classList.contains('hidden')){$('area-stats-modal').classList.add('hidden');return true}if($('snapshots-modal')&&!$('snapshots-modal').classList.contains('hidden')){$('snapshots-modal').classList.add('hidden');return true}if($('task-import-modal')&&!$('task-import-modal').classList.contains('hidden')){$('task-import-modal').classList.add('hidden');return true}if($('nearby-modal')&&!$('nearby-modal').classList.contains('hidden')){$('nearby-modal').classList.add('hidden');return true}if($('privacy-modal')&&!$('privacy-modal').classList.contains('hidden')){$('privacy-modal').classList.add('hidden');return true}if($('tasks-modal')&&!$('tasks-modal').classList.contains('hidden')){$('tasks-modal').classList.add('hidden');return true}if($('onboarding-modal')&&!$('onboarding-modal').classList.contains('hidden')){finishOnboarding();return true}if($('diff-modal')&&!$('diff-modal').classList.contains('hidden')){$('diff-modal').classList.add('hidden');return true}if(!$('migrate-modal').classList.contains('hidden')){closeMigrateModal();return true}if(!$('note-modal').classList.contains('hidden')){closeNoteModal();return true}if(!$('input-modal').classList.contains('hidden')){closeInputModal();return true}if(!$('advanced-modal').classList.contains('hidden')){closeAdvanced(false);return true}if(!$('qr-overlay').classList.contains('hidden')){$('qr-overlay').classList.add('hidden');return true;}if(!$('confirm-modal').classList.contains('hidden')){$('confirm-modal').classList.add('hidden');return true}if(!$('detail').classList.contains('hidden')){closeDetail();return true}if($('view-survey')&&!$('view-survey').classList.contains('hidden')){handleSurveyBack();return true}if(state.tab!=='query'){if(state.tab==='settings'&&activeSettingsCat){activeSettingsCat='';syncSettingsView();return true}switchTab('query');return true}if(state.query.trim()){if(total>0)pushRecentQuery(state.query,state.mode);state.query='';if(state.mode==='scan'||state.mode==='boxExact')state.mode='all';$('search-input').value='';searchInputFocused=false;$('search-input').blur();updateFilters();search(false);return true}window.persistState();return false};
   $('search-input').value=state.query;updateFilters();switchTab(state.tab);
   $('search-input').addEventListener('compositionstart',()=>{isComposing=true});
   $('search-input').addEventListener('compositionend',e=>{isComposing=false;state.query=e.target.value;queueSearch()});
-  $('search-input').addEventListener('focus',()=>{searchInputFocused=true;renderQuickHistoryBar()});
-  $('search-input').addEventListener('blur',()=>{if(state.query.trim()&&total>0&&!isComposing)pushRecentQuery(state.query,state.mode);setTimeout(()=>{searchInputFocused=(document.activeElement===$('search-input'));renderQuickHistoryBar()},120)});
+  $('search-input').addEventListener('focus',()=>{searchInputFocused=true;$('app').classList.add('kbd-open');renderQuickHistoryBar()});
+  $('search-input').addEventListener('blur',()=>{if(state.query.trim()&&total>0&&!isComposing)pushRecentQuery(state.query,state.mode);setTimeout(()=>{searchInputFocused=(document.activeElement===$('search-input'));if(!searchInputFocused)$('app').classList.remove('kbd-open');renderQuickHistoryBar()},120)});
   $('search-input').addEventListener('input',e=>{state.query=e.target.value;queueSearch()});$('search-form').onsubmit=e=>{e.preventDefault();submit()};$('clear-search').onclick=()=>{if(state.query.trim()&&total>0)pushRecentQuery(state.query,state.mode);state.query='';$('search-input').value='';queueSearch();$('search-input').focus()};
   function openConfirmDialog(title,desc,confirmText,onConfirm){
     confirmHandler=onConfirm;
@@ -2885,10 +2951,10 @@
     if(!items.length){list.innerHTML='<div class="migrate-empty">'+(totalT?'当前分类/标签下无记录':'还没有今日任务，可在用户详情右上角「⋯」点击“加入今日任务”或点下方批量粘贴导入')+'</div>';return}
     list.innerHTML=items.map((raw,i)=>{
       const st=String(raw.noteStatus||'');
-      const tag=st==='ok'?'<span class="status-badge ok">✓ 已核实</span>':st==='issue'?'<span class="status-badge issue">⚠ 待消缺</span>':'<span class="status-badge">待办</span>';
+      const tag=st==='ok'?'<span class="status-badge ok">已核实</span>':st==='issue'?'<span class="status-badge issue">待消缺</span>':'<span class="status-badge">待办</span>';
       const tChips=String(raw.taskTags||'').split(',').map(s=>s.trim()).filter(Boolean).map(t=>'<span class="ts-chip task">'+esc(t)+'</span>').join('');
       const tNote=String(raw.taskNote||'').trim();
-      return '<button type="button" class="task-row" data-task-open="'+i+'"><div class="task-row-info"><strong>'+esc(raw.name||'未填户名')+' · '+esc(raw.account||'')+'</strong><small>'+esc(raw.area||'')+(raw.asset?' · 表尾 '+esc(String(raw.asset).slice(-5)):'')+'</small>'+(tChips||tNote?'<div class="ts-badge-row" style="margin-top:4px">'+tChips+(tNote?'<span style="font-size:11px;color:#466b5c">'+esc(tNote)+'</span>':'')+'</div>':'')+'</div>'+tag+'</button>';
+      return '<button type="button" class="task-row" data-task-open="'+i+'"><div class="task-row-info"><strong>'+esc(raw.name||'未填户名')+' · '+esc(raw.account||'')+'</strong><small>'+esc(raw.area||'')+(raw.asset?' · 表尾 '+esc(String(raw.asset).slice(-5)):'')+'</small>'+(tChips||tNote?'<div class="ts-badge-row" style="margin-top:4px">'+tChips+(tNote?'<span class="task-row-note">'+esc(tNote)+'</span>':'')+'</div>':'')+'</div>'+tag+'</button>';
     }).join('');
     list.querySelectorAll('[data-task-open]').forEach(btn=>btn.onclick=()=>{const it=items[Number(btn.dataset.taskOpen)];if(it){$('tasks-modal').classList.add('hidden');openDetail(it,false);}});
   }
@@ -3086,7 +3152,7 @@
   $('setting-reset-defaults').onclick=()=>openConfirmDialog('恢复默认设置？','仅重置字体大小、深色模式、扫码提示音与外勤偏好。<br>本地数据库、历史查询与备注完整保留。','恢复默认',resetAllDefaults);
   if($('open-notice'))$('open-notice').onclick=()=>native('showNotice');
   $('back-to-top').onclick=()=>{$('results-scroll').scrollTo({top:0,behavior:'smooth'})};
-  $('compact-search').onclick=()=>revealHomeChrome(true);$('compact-scan').onclick=()=>{if(!ready||busy())return;native('scan')};
+  $('compact-search').onclick=()=>revealHomeChrome(true);if($('compact-scan'))$('compact-scan').onclick=()=>{if(!ready||busy())return;native('scan')};
   document.querySelectorAll('[data-mode]').forEach(el=>el.onclick=()=>{if(state.mode===el.dataset.mode)return;state.mode=el.dataset.mode;queueSearch()});document.querySelectorAll('[data-tab]').forEach(el=>el.onclick=()=>switchTab(el.dataset.tab));
   $('scan-button').onclick=()=>{if(!ready||busy())return;$('search-input').blur();native('scan')};$('batch-scan-button').onclick=()=>{if(!ready||busy())return;$('search-input').blur();native('scanWithMode',[true])};
   $('active-database').onclick=()=>switchTab('data');$('import-button').onclick=()=>native('importCsv');$('detail-back').onclick=closeDetail;
@@ -3314,7 +3380,9 @@
   if($('diff-modal'))$('diff-modal').addEventListener('click',e=>{if(e.target===$('diff-modal'))$('diff-modal').classList.add('hidden')});
   if($('diff-export-csv'))$('diff-export-csv').onclick=()=>{if(!state.databaseId||!$('diff-old-select').value)return;native('exportDiffCsv',[$('diff-old-select').value,state.databaseId]);};
 
-  $('copy-brief').onclick=()=>copy(briefCopyText(),'简要信息已复制');if($('copy-verify-summary'))$('copy-verify-summary').onclick=()=>copy(verifySummaryCopyText(),'现场核查摘要已复制');$('copy-all').onclick=()=>{if(!currentDetail)return;const r=normalize(currentDetail),fields=detailFields(currentDetail);let entries=[{label:'户名',value:r.name},{label:'户号',value:r.account},{label:'资产号',value:r.asset},{label:'台区',value:r.area}];if(r.boxAsset){entries.push({label:'表箱资产号',value:r.boxAsset});entries.push({label:'箱内位置',value:boxPosition(r)})}fields.forEach(f=>{if(!entries.some(x=>x.label===f.label))entries.push(f)});if(r.phone&&!fields.some(f=>samePhoneField(f,r.phone)))entries.push({label:entries.some(f=>f.label==='联系电话')?'快速拨号号码':'联系电话',value:r.phone});if(currentDetail.notePhone)entries.push({label:'备用电话',value:currentDetail.notePhone});if(currentDetail.noteRemark)entries.push({label:'本地备注',value:currentDetail.noteRemark});copy(entries.map(f=>f.label+'：'+(f.value||'—')).join('\n'))};
+  function closeDetailCopyMenu(){if($('detail-copy-menu'))$('detail-copy-menu').classList.add('hidden');if($('detail-copy-toggle'))$('detail-copy-toggle').setAttribute('aria-expanded','false');}
+  document.addEventListener('click',e=>{const cm=$('detail-copy-menu'),cb=$('detail-copy-toggle');if(cm&&!cm.classList.contains('hidden')&&!cm.contains(e.target)&&(!cb||!cb.contains(e.target)))closeDetailCopyMenu();});
+  $('copy-brief').onclick=()=>{closeDetailCopyMenu();copy(briefCopyText(),'简要信息已复制');};if($('copy-verify-summary'))$('copy-verify-summary').onclick=()=>{closeDetailCopyMenu();copy(verifySummaryCopyText(),'现场核查摘要已复制');};$('copy-all').onclick=()=>{closeDetailCopyMenu();if(!currentDetail)return;const r=normalize(currentDetail),fields=detailFields(currentDetail);let entries=[{label:'户名',value:r.name},{label:'户号',value:r.account},{label:'资产号',value:r.asset},{label:'台区',value:r.area}];if(r.boxAsset){entries.push({label:'表箱资产号',value:r.boxAsset});entries.push({label:'箱内位置',value:boxPosition(r)})}fields.forEach(f=>{if(!entries.some(x=>x.label===f.label))entries.push(f)});if(r.phone&&!fields.some(f=>samePhoneField(f,r.phone)))entries.push({label:entries.some(f=>f.label==='联系电话')?'快速拨号号码':'联系电话',value:r.phone});if(currentDetail.notePhone)entries.push({label:'备用电话',value:currentDetail.notePhone});if(currentDetail.noteRemark)entries.push({label:'本地备注',value:currentDetail.noteRemark});copy(entries.map(f=>f.label+'：'+(f.value||'—')).join('\n'))};
   $('clear-history').onclick=()=>openConfirmDialog('清空最近查询？','清空后无法恢复。<br>本地用户数据库不受影响。','确认清空',()=>{if(ready&&state.databaseId&&!busy())send('clearHistory',[state.databaseId])});$('confirm-cancel').onclick=()=>{confirmHandler=null;$('confirm-modal').classList.add('hidden')};$('confirm-clear').onclick=()=>{const fn=confirmHandler;confirmHandler=null;$('confirm-modal').classList.add('hidden');if(fn)fn()};
   document.querySelectorAll('[data-provider]').forEach(el=>el.onclick=()=>selectProvider(el.dataset.provider));$('save-sponsor').onclick=saveSponsor;$('save-sponsor-large').onclick=saveSponsor;$('qr-close').onclick=()=>$('qr-overlay').classList.add('hidden');bindQrLongPress($('sponsor-qr'),true);bindQrLongPress($('qr-large'),false);$('open-licenses').onclick=()=>native('showLicenses');
   let scrollTimer,chromePullStart=null;
@@ -3758,7 +3826,7 @@
         const gt=$('survey-screen-box')&&$('survey-screen-box').querySelector('.sv-gps-txt');
         if(gt){
           if(svBox.hasGps)gt.textContent=gt.textContent.replace('·升精中…','');
-          else gt.textContent='📍 尚未记录位置';
+          else gt.textContent='尚未记录位置';
         }
       }
     }
@@ -3880,25 +3948,29 @@
       onProceed();
     });
   }
+  if($('survey-head-scanbox'))$('survey-head-scanbox').onclick=()=>{
+    closeSurveyMoreMenu();
+    if(svScreen==='box'&&svBox)native('scanForSurvey',[false,JSON.stringify({action:'boxNo'})]);
+  };
   function openSurveyMoreMenu(){
     const menu=$('survey-more-menu'),btn=$('survey-more-btn');
     if(!menu||!btn)return;
     const isOpen=!menu.classList.contains('hidden');
     if(isOpen){closeSurveyMoreMenu();return;}
     const prefTag=svMeterCheckPrefix?('（'+esc(svMeterCheckPrefix)+'）'):'（未设前缀）';
-    const prefItem='<button type="button" data-svm="toggle-prefix">🛡 严格前缀校验：'+(state.surveyStrictPrefix?'已开启':'已关闭')+'<small style="opacity:.7;font-weight:500">'+prefTag+'</small></button>';
+    const prefItem='<button type="button" data-svm="toggle-prefix">'+icon('shield')+'<span>严格前缀校验：'+(state.surveyStrictPrefix?'已开启':'已关闭')+'</span><small>'+prefTag+'</small></button>';
     if(svScreen==='project'&&svProject){
-      menu.innerHTML='<button type="button" data-svm="rename">✏️ 重命名台区</button>'
-        +'<button type="button" data-svm="bind-area">🔗 关联主库台区（查漏扫）</button>'
+      menu.innerHTML='<button type="button" data-svm="rename">'+icon('edit')+'<span>重命名台区</span></button>'
+        +'<button type="button" data-svm="bind-area">'+icon('link')+'<span>关联主库台区（查漏扫）</span></button>'
         +prefItem
-        +'<button type="button" data-svm="backup">📊 导出备份 CSV</button>'
+        +'<button type="button" data-svm="backup">'+icon('download')+'<span>导出备份 CSV</span></button>'
         +'<div class="menu-divider"></div>'
-        +'<button type="button" class="menu-danger" data-svm="trash-proj">🗑 移入回收站（30天可还原）</button>';
+        +'<button type="button" class="menu-danger" data-svm="trash-proj">'+icon('trash')+'<span>移入回收站（30天可还原）</span></button>';
     }else if(svScreen==='box'&&svBox){
       menu.innerHTML=prefItem
-        +'<button type="button" data-svm="clear-slots">🧹 清空本箱已扫表位</button>'
+        +'<button type="button" data-svm="clear-slots">'+icon('close')+'<span>清空本箱已扫表位</span></button>'
         +'<div class="menu-divider"></div>'
-        +'<button type="button" class="menu-danger" data-svm="del-box">🗑 删除此表箱（进回收站）</button>';
+        +'<button type="button" class="menu-danger" data-svm="del-box">'+icon('trash')+'<span>删除此表箱（进回收站）</span></button>';
     }else{
       return;
     }
@@ -3974,7 +4046,7 @@
     if(chainBar){
       if(svShowStreetChain&&svBox.hasPhoto&&!svBox.hasStreetPhoto){
         chainBar.classList.remove('hidden');
-        chainBar.innerHTML='<span>✅ 表箱照已存，顺手拍张街道远景照？</span><span style="display:flex;align-items:center;gap:4px"><button type="button" id="sv-chain-street-btn" class="sv-chain-go">🛣 拍街道照 →</button><button type="button" id="sv-chain-dismiss" class="sv-chain-x" aria-label="忽略">×</button></span>';
+        chainBar.innerHTML='<span>表箱近景照已存，顺手拍张街道远景照？</span><span style="display:flex;align-items:center;gap:4px"><button type="button" id="sv-chain-street-btn" class="sv-chain-go">拍街道照 ›</button><button type="button" id="sv-chain-dismiss" class="sv-chain-x" aria-label="忽略">×</button></span>';
         if($('sv-chain-street-btn'))$('sv-chain-street-btn').onclick=()=>{svShowStreetChain=false;renderSurveyStickyBar();native('captureBoxPhoto',['survey:'+svBox.id+':street',true]);};
         if($('sv-chain-dismiss'))$('sv-chain-dismiss').onclick=()=>{svShowStreetChain=false;renderSurveyStickyBar();};
       }else{
@@ -3982,25 +4054,28 @@
       }
     }
     bar.classList.remove('hidden');
-    const okGps=!!svBox.hasGps,okNear=!!svBox.hasPhoto,okStreet=!!svBox.hasStreetPhoto,okMeters=Number(svBox.installedCount||0)>0;
+    const okGps=!!svBox.hasGps,okNear=!!svBox.hasPhoto,okStreet=!!svBox.hasStreetPhoto;
     bar.innerHTML='<div class="sv-sticky-checks">'
-      +'<span class="sv-chk'+(okGps?' ok':'')+'">'+(okGps?'✓':'○')+'定位</span>'
-      +'<span class="sv-chk'+(okNear?' ok':'')+'">'+(okNear?'✓':'○')+'近景</span>'
-      +'<span class="sv-chk'+(okStreet?' ok':'')+'">'+(okStreet?'✓':'○')+'街道</span>'
-      +'<span class="sv-chk'+(okMeters?' ok':'')+'">⚡'+Number(svBox.installedCount||0)+'块</span>'
+      +'<span class="sv-chk'+(okGps?' ok':'')+'">'+(okGps?'✓':'○')+' 定位</span>'
+      +'<span class="sv-chk'+(okNear?' ok':'')+'">'+(okNear?'✓':'○')+' 近照</span>'
+      +'<span class="sv-chk'+(okStreet?' ok':'')+'">'+(okStreet?'✓':'○')+' 远景</span>'
       +'</div>'
-      +'<button type="button" id="sv-btn-done-next" class="sv-next-btn">✅ 本箱搞定 → 下一箱</button>';
+      +'<div class="sv-sticky-btns">'
+      +'<button type="button" id="sv-batch-scan" class="sv-scan-btn">连扫电表</button>'
+      +'<button type="button" id="sv-btn-done-next" class="sv-next-btn">下一箱 ›</button>'
+      +'</div>';
+    if($('sv-batch-scan'))$('sv-batch-scan').onclick=()=>native('scanForSurvey',[true,JSON.stringify({action:'meters',targetSlotIndex:0})]);
     if($('sv-btn-done-next'))$('sv-btn-done-next').onclick=()=>onSurveyFinishAndNext();
   }
   function onSurveyFinishAndNext(){
     if(!svBox)return;
     const missing=[];
-    if(!svBox.hasGps)missing.push({key:'gps',txt:'📍 尚未记录表箱 GPS 定位',btn:'马上定位'});
-    if(!svBox.hasPhoto)missing.push({key:'near',txt:'📦 尚未拍「表箱近景照」',btn:'拍表箱照'});
-    if(!svBox.hasStreetPhoto)missing.push({key:'street',txt:'🛣 尚未拍「街道远景照」',btn:'拍街道照'});
-    if(Number(svBox.installedCount||0)===0)missing.push({key:'meters',txt:'⚡ 箱内还没有录电表',btn:'去连扫'});
+    if(!svBox.hasGps)missing.push({key:'gps',txt:'尚未记录表箱 GPS 定位',btn:'马上定位'});
+    if(!svBox.hasPhoto)missing.push({key:'near',txt:'尚未拍「表箱近景照」',btn:'拍表箱照'});
+    if(!svBox.hasStreetPhoto)missing.push({key:'street',txt:'尚未拍「街道远景照」',btn:'拍街道照'});
+    if(Number(svBox.installedCount||0)===0)missing.push({key:'meters',txt:'箱内还没有录电表',btn:'去连扫'});
     if(!missing.length){
-      toast('✅ 本箱资料齐全，已开启下一箱',{type:'success'});
+      toast('本箱资料齐全，已开启下一箱',{type:'success'});
       createNewSurveyBox();
       return;
     }
@@ -4023,21 +4098,24 @@
   if($('sv-leave-modal'))$('sv-leave-modal').addEventListener('click',e=>{if(e.target===$('sv-leave-modal'))$('sv-leave-modal').classList.add('hidden');});
 
   function syncSurveyHeader(){
-    const t=$('survey-title'),sub=$('survey-subtitle'),act=$('survey-head-action'),moreBtn=$('survey-more-btn');
+    const t=$('survey-title'),sub=$('survey-subtitle'),act=$('survey-head-action'),scanBoxBtn=$('survey-head-scanbox'),moreBtn=$('survey-more-btn');
     closeSurveyMoreMenu();
     if(svScreen==='projects'){
       t.textContent='新台区表箱建档';sub.textContent='自动定位 · 零打字标隐患 · 查漏扫协作';
       if(act){act.textContent='+ 新建台区';act.classList.remove('hidden');}
+      if(scanBoxBtn)scanBoxBtn.classList.add('hidden');
       if(moreBtn)moreBtn.classList.add('hidden');
       $('survey-screen-projects').classList.remove('hidden');$('survey-screen-project').classList.add('hidden');$('survey-screen-box').classList.add('hidden');
     }else if(svScreen==='project'&&svProject){
       t.textContent=svProject.name;sub.textContent='共 '+svProject.totalBoxes+' 个表箱 · 剩余 '+svProject.vacantSlots+' 个空表位';
       if(act){act.textContent='+ 新建表箱';act.classList.remove('hidden');}
+      if(scanBoxBtn)scanBoxBtn.classList.add('hidden');
       if(moreBtn)moreBtn.classList.remove('hidden');
       $('survey-screen-projects').classList.add('hidden');$('survey-screen-project').classList.remove('hidden');$('survey-screen-box').classList.add('hidden');
     }else if(svScreen==='box'&&svBox){
-      t.textContent=svBox.boxNo;sub.textContent=svBox.specLabel+' · 剩 '+svBox.vacantCount+' 空位';
+      t.textContent=svBox.boxNo;sub.textContent=svBox.specLabel+(svProject&&svProject.name?' · '+svProject.name:'');
       if(act)act.classList.add('hidden');
+      if(scanBoxBtn)scanBoxBtn.classList.remove('hidden');
       if(moreBtn)moreBtn.classList.remove('hidden');
       $('survey-screen-projects').classList.add('hidden');$('survey-screen-project').classList.add('hidden');$('survey-screen-box').classList.remove('hidden');
     }
@@ -4132,15 +4210,15 @@
     }else{
       html=svProjects.map(p=>'<div class="sv-card" data-sv-pid="'+esc(p.id)+'">'
         +'<div class="sv-card-top"><strong>'+esc(p.name)+'</strong><span class="sv-badge '+(p.vacantCount>0?'vac':'full')+'">'+(p.vacantCount>0?'剩 '+p.vacantCount+' 空位':'已满箱')+'</span></div>'
-        +'<p style="font-size:12px;opacity:.78;margin:6px 0 0">📦 '+p.boxCount+' 箱 · ⚡ 已装 '+p.meterCount+'/'+p.totalSlots+' 位'
-        +(p.boundArea?' · 🔗 '+esc(p.boundArea):'')
-        +(p.unmatchedCount?' · <span style="color:#b45309">待匹配 '+p.unmatchedCount+'</span>':'')+'</p>'
+        +'<p class="sv-card-meta">'+p.boxCount+' 箱 · 已装 '+p.meterCount+'/'+p.totalSlots+' 位'
+        +(p.boundArea?' · 已关联 '+esc(p.boundArea):'')
+        +(p.unmatchedCount?' · <span class="sv-unmatched-txt">待匹配 '+p.unmatchedCount+'</span>':'')+'</p>'
         +'</div>').join('');
     }
-    html+='<button type="button" id="sv-import-bundle-root" class="sv-import-banner">📥 导入同事的建档协作包（.tssurvey.zip）</button>';
+    html+='<button type="button" id="sv-import-bundle-root" class="sv-import-banner">导入同事的建档协作包（.tssurvey.zip）</button>';
     const trashTotal=svTrashed.length+svTrashedBoxes.length;
     html+='<button type="button" id="sv-trash-entry-btn" class="sv-trash-entry">'
-      +'<span class="sv-trash-entry-left"><span style="font-size:20px;line-height:1">🗑</span><span><strong>回收站</strong><small>'
+      +'<span class="sv-trash-entry-left">'+icon('trash')+'<span><strong>回收站</strong><small>'
       +(trashTotal>0?('包含 '+svTrashed.length+' 个台区、'+svTrashedBoxes.length+' 个表箱 · 30 天内可还原'):'删除的台区与表箱自动保留 30 天')
       +'</small></span></span>'
       +'<span class="sv-trash-count'+(trashTotal>0?' has':'')+'">'+(trashTotal>0?(trashTotal+' 项 ›'):'空 ›')+'</span>'
@@ -4283,13 +4361,13 @@
       const tot=Number(svProject.dbAreaTotal||0),sc=Number(svProject.areaScanned||0),ms=Number(svProject.areaMissing||0);
       const pct=tot>0?Math.min(100,Math.round(sc*100/tot)):0;
       covHtml='<div class="sv-cov-card">'
-        +'<div class="sv-cov-top"><strong>🔗 '+esc(svProject.boundArea)+'</strong><button type="button" id="sv-btn-missing" class="sv-cov-btn'+(ms>0?' warn':'')+'">'+(ms>0?('漏扫 '+ms+' 户 · 点查看 ›'):'✅ 已全扫清零')+'</button></div>'
+        +'<div class="sv-cov-top"><strong>'+esc(svProject.boundArea)+'</strong><button type="button" id="sv-btn-missing" class="sv-cov-btn'+(ms>0?' warn':'')+'">'+(ms>0?('漏扫 '+ms+' 户 · 查看 ›'):'已全扫清零')+'</button></div>'
         +'<div class="sv-cov-bar"><div class="sv-cov-fill" style="width:'+pct+'%"></div></div>'
-        +'<div class="sv-cov-foot"><span>已扫 '+sc+' / '+tot+' 户（覆盖率 '+pct+'%）</span><button type="button" id="sv-btn-bind-area" style="font-size:11px;color:var(--teal);font-weight:700">换台区</button></div>'
+        +'<div class="sv-cov-foot"><span>已扫 '+sc+' / '+tot+' 户（覆盖率 '+pct+'%）</span><button type="button" id="sv-btn-bind-area" class="link-btn">换台区</button></div>'
         +'</div>';
     }else{
       covHtml='<div class="sv-cov-card">'
-        +'<div class="sv-cov-top"><strong style="font-weight:650">🔍 未绑定主库台区 · 无法自动查漏扫</strong><button type="button" id="sv-btn-bind-area" class="sv-cov-btn">🔗 关联台区</button></div>'
+        +'<div class="sv-cov-top"><strong>未绑定主库台区 · 暂无法自动查漏扫</strong><button type="button" id="sv-btn-bind-area" class="sv-cov-btn">关联台区</button></div>'
         +(svSuggestedArea?'<div class="sv-cov-foot"><span>刚才扫到主库台区：'+esc(svSuggestedArea)+'</span><button type="button" id="sv-btn-quick-bind" class="sv-cov-btn">一键绑定</button></div>':'')
         +'</div>';
     }
@@ -4302,22 +4380,22 @@
       +'</div>'
       +covHtml
       +'<div class="sv-toolbar">'
-      +'<button type="button" id="sv-btn-new-box" class="primary">+ 新建表箱采集</button>'
-      +'<button type="button" id="sv-btn-rematch">🔄 匹配当前数据库</button>'
-      +'<button type="button" id="sv-btn-csv">📊 导出台账 CSV</button>'
-      +'<button type="button" id="sv-btn-kml">🗺 推奥维(按空位)</button>'
-      +'<button type="button" id="sv-btn-summary">📋 复制群汇报</button>'
-      +'<button type="button" id="sv-btn-collab">🤝 协作包分享/合并</button>'
-      +'<button type="button" id="sv-btn-writeback" style="grid-column:1 / -1">📥 一键回写主库（表箱号 + 行列 + GPS + 双图 + 标签）</button>'
+      +'<button type="button" id="sv-btn-new-box" class="primary">'+icon('plus')+'新建表箱采集</button>'
+      +'<button type="button" id="sv-btn-rematch">'+icon('db')+'匹配当前数据库</button>'
+      +'<button type="button" id="sv-btn-csv">'+icon('download')+'导出台账 CSV</button>'
+      +'<button type="button" id="sv-btn-kml">'+icon('map')+'推奥维(按空位)</button>'
+      +'<button type="button" id="sv-btn-summary">'+icon('copy')+'复制群汇报</button>'
+      +'<button type="button" id="sv-btn-collab">'+icon('link')+'协作包分享/合并</button>'
+      +'<button type="button" id="sv-btn-writeback" class="full-span">'+icon('upload')+'一键回写主库（表箱号 + 行列 + GPS + 双图 + 标签）</button>'
       +'</div>'
       +'<div class="sv-filter-row">'
       +[
         ['all','全部 ('+boxes.length+')'],
-        ['vac','🟢 有空位 ('+svProject.vacancyBoxes+')'],
-        ['full','🔵 已满箱 ('+svProject.fullBoxes+')'],
-        ['inc','🔴 缺图/缺定位 ('+Number(svProject.incompleteBoxes||0)+')'],
-        ['haz','⚠ 有隐患 ('+Number(svProject.hazardBoxes||0)+')'],
-        ['unm','⏳ 待匹配 ('+svProject.unmatchedMeters+'块)']
+        ['vac','有空位 ('+svProject.vacancyBoxes+')'],
+        ['full','已满箱 ('+svProject.fullBoxes+')'],
+        ['inc','缺图/定位 ('+Number(svProject.incompleteBoxes||0)+')'],
+        ['haz','有隐患 ('+Number(svProject.hazardBoxes||0)+')'],
+        ['unm','待匹配 ('+svProject.unmatchedMeters+'块)']
       ].map(f=>'<button type="button" class="sv-pill'+(svFilter===f[0]?' active':'')+'" data-sv-flt="'+f[0]+'">'+f[1]+'</button>').join('')
       +'</div>'
       +(filtered.length?filtered.map(b=>{
@@ -4329,23 +4407,23 @@
         if(!b.hasPhoto)missPills.push('<span class="sv-mini-tag miss">缺近景照</span>');
         if(!b.hasStreetPhoto)missPills.push('<span class="sv-mini-tag miss">缺街道照</span>');
         const tagPills=bTags.slice(0,3).map(t=>'<span class="sv-mini-tag'+(isSurveyHazardTag(t)?' haz':'')+'">'+esc(t)+'</span>');
-        if(b.hasHazard&&!bTags.some(isSurveyHazardTag))tagPills.push('<span class="sv-mini-tag haz">⚠ 表位异常/故障</span>');
+        if(b.hasHazard&&!bTags.some(isSurveyHazardTag))tagPills.push('<span class="sv-mini-tag haz">表位异常/故障</span>');
         const allChips=missPills.concat(tagPills).join('');
         return '<div class="sv-card" data-sv-bid="'+esc(b.id)+'">'
           +'<div class="sv-card-flex"><div class="sv-card-main">'
-          +'<div class="sv-card-top"><strong>'+esc(b.boxNo)+' <small style="font-weight:500;opacity:.7">'+esc(b.specLabel)+'</small></strong>'
+          +'<div class="sv-card-top"><strong>'+esc(b.boxNo)+' <small class="detail-note-meta">'+esc(b.specLabel)+'</small></strong>'
           +'<span class="sv-badge '+(b.vacantCount>0?'vac':'full')+'">'+(b.vacantCount>0?'剩 '+b.vacantCount+' 空位 · '+b.installedCount+'/'+b.totalSlots:'已满 · '+b.installedCount+'/'+b.totalSlots)+'</span></div>'
-          +'<p style="font-size:12px;opacity:.8;margin:6px 0 0">'
-          +(b.hasGps?(b.locSource==='manual'?'🎯 ±1m':(b.locSource==='network'?'📶 ±'+Math.round(b.accuracy||30)+'m':'🛰 ±'+Math.round(b.accuracy||3)+'m')):'📍 未定位')
-          +((b.hasPhoto||b.hasStreetPhoto)?(' · 📷 '+(Number(!!b.hasPhoto)+Number(!!b.hasStreetPhoto))+'/2图'):'')
-          +(b.unmatchedCount?' · <span style="color:#b45309">待匹配 '+b.unmatchedCount+'</span>':'')
+          +'<p class="sv-card-meta">'
+          +(b.hasGps?(b.locSource==='manual'?'校准 ±1m':(b.locSource==='network'?'网络 ±'+Math.round(b.accuracy||30)+'m':'卫星 ±'+Math.round(b.accuracy||3)+'m')):'未定位')
+          +((b.hasPhoto||b.hasStreetPhoto)?(' · 照片 '+(Number(!!b.hasPhoto)+Number(!!b.hasStreetPhoto))+'/2'):'')
+          +(b.unmatchedCount?' · <span class="sv-unmatched-txt">待匹配 '+b.unmatchedCount+'</span>':'')
           +(b.preview?' · '+esc(b.preview):'')+'</p>'
           +(allChips?'<div class="sv-card-tags">'+allChips+'</div>':'')
           +'</div>'
           +((m1||m2)?'<div class="sv-card-thumbs">'+m1+m2+'</div>':'')
           +'</div></div>';
       }).join('')
-        :'<div class="sv-card" style="text-align:center;opacity:.75">暂无符合筛选的表箱</div>');
+        :'<div class="sv-card" style="text-align:center">暂无符合筛选的表箱</div>');
     if($('sv-btn-new-box'))$('sv-btn-new-box').onclick=()=>createNewSurveyBox();
     if($('sv-btn-bind-area'))$('sv-btn-bind-area').onclick=()=>openSurveyAreaPickModal();
     if($('sv-btn-missing'))$('sv-btn-missing').onclick=()=>openSurveyMissingModal();
@@ -4460,7 +4538,7 @@
       }
     }
     const isAutoLocating=!svBox.hasGps&&silentUpgradingKey==='survey:'+svBox.id;
-    const gpsTag=svBox.locSource==='manual'?'🎯±1m':(svBox.locSource==='network'?(silentUpgradingKey==='survey:'+svBox.id?'📶±'+Math.round(svBox.accuracy||30)+'m·升精中…':'📶±'+Math.round(svBox.accuracy||30)+'m'):'🛰±'+Math.round(svBox.accuracy||3)+'m');
+    const gpsTag=svBox.locSource==='manual'?'校准 ±1m':(svBox.locSource==='network'?(silentUpgradingKey==='survey:'+svBox.id?'网络 ±'+Math.round(svBox.accuracy||30)+'m·升精中…':'网络 ±'+Math.round(svBox.accuracy||30)+'m'):'卫星 ±'+Math.round(svBox.accuracy||3)+'m');
     const gpsTxt=svBox.hasGps?(Number(svBox.lat).toFixed(6)+', '+Number(svBox.lng).toFixed(6)+' ('+gpsTag+')'):(isAutoLocating?'正在后台自动定位中…':'尚未记录位置');
     const selSlotObj=svSwapA?slots.find(x=>x.slotIndex===svSwapA):null;
     const curTags=Array.isArray(svBox.tags)?svBox.tags:[];
@@ -4477,29 +4555,28 @@
     }).join('');
     const notePreviewHtml=curTags.length
       ?curTags.slice(0,3).map(t=>'<span class="sv-mini-tag'+(isSurveyHazardTag(t)?' haz':'')+'">'+esc(t)+'</span>').join('')+(curTags.length>3?'<span class="sv-mini-tag">+'+(curTags.length-3)+'</span>':'')
-      :(svBox.remark?'<span class="sv-mini-tag">'+esc(svBox.remark.slice(0,12))+'</span>':'<span style="font-weight:500;opacity:.65;font-size:11.5px">点展开快速标签 / 方位备注</span>');
-    const gpsNavBtns=svBox.hasGps?'<button type="button" id="sv-nav-btn" class="detail-gps-tune-btn">🧭 导航</button><button type="button" id="sv-ovital-btn" class="detail-gps-tune-btn">🗺 奥维</button>':'';
-    el.innerHTML='<div class="sv-card">'
-      +'<div style="display:flex;gap:6px;align-items:center"><input id="sv-boxno-in" class="modal-input" style="margin:0;flex:1" value="'+esc(svBox.boxNo)+'" placeholder="表箱编号"><button type="button" id="sv-scan-boxno" class="setting-action-btn">📷 扫箱码</button></div>'
-      +'<div class="sv-spec-summary">'
-      +'<button type="button" id="sv-spec-toggle" class="sv-spec-toggle">规格：'+esc(svBox.specLabel)+(svSpecsExpanded?' ▴':' ▾')+'</button>'
-      +'<button type="button" id="sv-spec-add-inline" class="sv-spec-action">+ 切换 / 新增</button>'
+      :(svBox.remark?'<span class="sv-mini-tag">'+esc(svBox.remark.slice(0,12))+'</span>':'<span class="sv-collapse-placeholder">点展开快捷标签 / 方位备注</span>');
+    const gpsNavBtns=svBox.hasGps?'<button type="button" id="sv-nav-btn" class="detail-gps-tune-btn">导航</button><button type="button" id="sv-ovital-btn" class="detail-gps-tune-btn">奥维</button>':'';
+    el.innerHTML='<div class="sv-card sv-meta-card">'
+      +'<div class="sv-meta-row1">'
+      +'<input id="sv-boxno-in" class="sv-boxno-input" value="'+esc(svBox.boxNo)+'" placeholder="表箱编号 / 22位箱号">'
+      +'<button type="button" id="sv-spec-toggle" class="sv-spec-toggle">'+esc(svBox.specLabel)+(svSpecsExpanded?' ▴':' ▾')+'</button>'
       +'</div>'
       +(svSpecsExpanded?'<div class="sv-spec-panel">'
         +'<div class="ts-jchip-bar"><span>'+(svSpecsEditing?'摇晃编辑中：点右上角 × 删除规格':'长按任意规格可摇晃删除')+'</span>'
-        +(svSpecsEditing?'<span style="display:flex;gap:5px"><button type="button" id="sv-spec-reset" class="ts-jchip-reset">恢复默认</button><button type="button" id="sv-spec-done" class="ts-jchip-done">✓ 完成</button></span>':'')
+        +(svSpecsEditing?'<span style="display:flex;gap:5px"><button type="button" id="sv-spec-reset" class="ts-jchip-reset">恢复默认</button><button type="button" id="sv-spec-done" class="ts-jchip-done">完成</button></span>':'')
         +'</div>'
         +'<div id="sv-spec-jgroup" class="ts-jchip-group'+(svSpecsEditing?' editing':'')+'">'+specChipsHtml
         +(!svSpecsEditing?'<button type="button" id="sv-spec-add" class="ts-jchip-add">+ 新增规格</button>':'')
         +'</div></div>':'')
-      +'<div class="sv-gps-strip"><span class="sv-gps-txt">📍 '+esc(gpsTxt)+'</span><span class="sv-gps-actions"><button type="button" id="sv-gps-btn" class="detail-gps-tune-btn">定位</button><button type="button" id="sv-pin-btn" class="detail-gps-tune-btn">🎯 微调</button>'+gpsNavBtns+'</span></div>'
+      +'<div class="sv-gps-strip"><span class="sv-gps-txt">'+esc(gpsTxt)+'</span><span class="sv-gps-actions"><button type="button" id="sv-gps-btn" class="detail-gps-tune-btn">定位</button><button type="button" id="sv-pin-btn" class="detail-gps-tune-btn">微调</button>'+gpsNavBtns+'</span></div>'
       +'<button type="button" id="sv-notes-toggle" class="sv-collapse-row" aria-expanded="'+String(svNotesExpanded)+'">'
-      +'<span class="sv-collapse-left"><span>🏷 现场便签</span>'+notePreviewHtml+'</span>'
+      +'<span class="sv-collapse-left"><span>现场便签</span>'+notePreviewHtml+'</span>'
       +'<span class="sv-collapse-arrow">'+(svNotesExpanded?'收起 ▴':'展开 ▾')+'</span>'
       +'</button>'
       +(svNotesExpanded?'<div class="sv-collapse-body">'
         +'<div class="ts-jchip-bar"><span>'+(svTagsEditing?'摇晃编辑中：点右上角 × 删除标签':'长按任意标签可摇晃删除 · 同步主库')+'</span>'
-        +(svTagsEditing?'<span style="display:flex;gap:5px"><button type="button" id="sv-btag-reset" class="ts-jchip-reset">恢复默认</button><button type="button" id="sv-btag-done" class="ts-jchip-done">✓ 完成</button></span>':'')
+        +(svTagsEditing?'<span style="display:flex;gap:5px"><button type="button" id="sv-btag-reset" class="ts-jchip-reset">恢复默认</button><button type="button" id="sv-btag-done" class="ts-jchip-done">完成</button></span>':'')
         +'</div>'
         +'<div id="sv-btag-jgroup" class="ts-jchip-group'+(svTagsEditing?' editing':'')+'">'+boxTagChipsHtml
         +(!svTagsEditing?'<button type="button" id="sv-btag-add" class="ts-jchip-add">+ 新增标签</button>':'')
@@ -4507,25 +4584,23 @@
         +'<input id="sv-remark-in" class="modal-input" style="margin:8px 0 0" value="'+esc(svBox.remark||'')+'" placeholder="补充方位备注（选填，点上方标签已够用）">'
         +'</div>':'')
       +'</div>'
-      +'<div class="sv-vac-banner"><span>共 '+svBox.totalSlots+' 位 · 已装 '+svBox.installedCount+(svBox.disabledCount?' · 故障 '+svBox.disabledCount:'')+' · 🟢 剩余 '+svBox.vacantCount+' 个空位</span></div>'
-      +'<div class="sv-toolbar">'
-      +'<button type="button" id="sv-batch-scan" class="primary">📷 连扫箱内电表</button>'
-      +'<button type="button" id="sv-manual-add">+ 手输资产号</button>'
-      +'<button type="button" id="sv-swap-toggle" style="grid-column:1 / -1">'+(svSwapMode?(selSlotObj?'已选 '+slotCode(selSlotObj)+'，请点要对调的另一格（再点取消）':'请依次点击两个格子对调位置（再点取消）'):'⇄ 位置扫串？点两格一键对调')+'</button>'
+      +'<div class="sv-grid-head"><strong>箱内表位 · 自下而上 (1-1在左下)</strong><span>已装 '+svBox.installedCount+'/'+svBox.totalSlots+(svBox.disabledCount?' · 故障 '+svBox.disabledCount:'')+' · 剩 '+svBox.vacantCount+' 空位</span></div>'
+      +'<div class="sv-grid-aux">'
+      +'<button type="button" id="sv-manual-add">'+icon('plus')+'手输资产号</button>'
+      +'<button type="button" id="sv-swap-toggle"'+(svSwapMode?' class="active"':'')+'>'+icon('swap')+(svSwapMode?(selSlotObj?'已选 '+slotCode(selSlotObj)+'，点另一格':'点两格对调(再点取消)'):'位置对调')+'</button>'
       +'</div>'
-      +'<p class="sv-order-hint">⬆ 连扫顺序：左下 <strong>1-1</strong> → 右下 <strong>1-2</strong> → 依次往上（2-1、2-2、3-1…）</p>'
       +'<div class="sv-grid" style="grid-template-columns:repeat('+Math.min(4,cols)+',1fr)">'
       +visualSlots.map(s=>{
         if(s._spacer)return '<div class="sv-cell-spacer" aria-hidden="true"></div>';
         const code=slotCode(s);
         const selCls=(svSwapMode&&svSwapA===s.slotIndex)?' swap-sel':'';
-        if(s.state==='disabled')return '<button type="button" class="sv-cell disabled'+selCls+'" data-sv-slot="'+s.slotIndex+'"><span class="sv-cell-pos">'+code+'</span><strong>🚫 故障位</strong><small>点恢复</small></button>';
+        if(s.state==='disabled')return '<button type="button" class="sv-cell disabled'+selCls+'" data-sv-slot="'+s.slotIndex+'"><span class="sv-cell-pos">'+code+'</span><strong>故障位</strong><small>点恢复</small></button>';
         if(s.state==='meter'){
           const tail=String(s.asset||'').slice(-6);
           const stOpt=slotPool.find(o=>o.id===s.slotStatus)||SV_SLOT_STATUS_OPTS.find(o=>o.id===s.slotStatus);
           const stPill=stOpt?('<span class="sv-cell-st'+(stOpt.cls?' '+stOpt.cls:'')+'">'+esc(stOpt.short||stOpt.label)+'</span>'):(s.slotStatus?'<span class="sv-cell-st">'+esc(String(s.slotStatus).replace(/^custom_/,''))+'</span>':'');
           return '<button type="button" class="sv-cell meter'+(s.matchedDb?'':' unmatched')+selCls+'" data-sv-slot="'+s.slotIndex+'">'
-            +'<span class="sv-cell-pos">'+code+(s.matchedDb?' ✓':' 待匹配')+stPill+'</span>'
+            +'<span class="sv-cell-pos">'+code+(s.matchedDb?' · 已扫':' · 待匹配')+stPill+'</span>'
             +'<span class="sv-cell-name">'+esc(s.custName||(s.slotNote||'未匹配户名'))+'</span>'
             +'<span class="sv-cell-tail">尾 '+esc(tail)+'</span>'
             +'<span class="sv-cell-sub">'+esc(s.slotNote||s.account||'点标状态/编辑')+'</span></button>';
@@ -4533,10 +4608,10 @@
         return '<button type="button" class="sv-cell empty'+selCls+'" data-sv-slot="'+s.slotIndex+'"><span class="sv-cell-pos">'+code+'</span><strong>+ 空位</strong></button>';
       }).join('')+'</div>'
       +'<div class="sv-card sv-photo-card">'
-      +'<div class="sv-photo-card-head"><span>📷 表箱照片留证</span><small>随奥维 KMZ & 主库同步</small></div>'
+      +'<div class="sv-photo-card-head"><span>表箱照片留证</span><small>随奥维 KMZ & 主库同步</small></div>'
       +'<div class="dual-photo-grid">'
-      +buildDualPhotoCardHtml('survey:'+svBox.id,svBox.hasPhoto?{sha1:svBox.photoSha1||'1'}:null,'表箱近景照','拍表箱外观/挂锁','📦')
-      +buildDualPhotoCardHtml('survey:'+svBox.id+':street',svBox.hasStreetPhoto?{sha1:svBox.streetPhotoSha1||'1'}:null,'街道远景照','拍路口/门牌认路','🛣')
+      +buildDualPhotoCardHtml('survey:'+svBox.id,svBox.hasPhoto?{sha1:svBox.photoSha1||'1'}:null,'表箱近景照','拍表箱外观/挂锁','box')
+      +buildDualPhotoCardHtml('survey:'+svBox.id+':street',svBox.hasStreetPhoto?{sha1:svBox.streetPhotoSha1||'1'}:null,'街道远景照','拍路口/门牌认路','street')
       +'</div>'
       +'</div>';
     bindBoxSharedCardEvents(el,()=>null);
@@ -4706,12 +4781,12 @@
     if(dBtn){
       const canJump=(s.state==='meter'&&!!(s.matchedDb||s.asset||s.account));
       dBtn.classList.toggle('hidden',!canJump);
-      if(canJump)dBtn.textContent='👤 查看主库用户详情 / 拨号'+(s.custName?'（'+s.custName+'）':'')+' ›';
+      if(canJump)dBtn.textContent='查看主库用户详情 / 拨号'+(s.custName?'（'+s.custName+'）':'')+' ›';
     }
     $('sv-slot-asset').value=s.asset||'';
     $('sv-slot-name').value=s.custName||'';
     $('sv-slot-note').value=s.slotNote||'';
-    $('sv-slot-disable-btn').textContent=s.state==='disabled'?'恢复为空位':'🚫 标故障位';
+    $('sv-slot-disable-btn').textContent=s.state==='disabled'?'恢复为空位':'标故障位';
     renderSlotQuickChips();
     $('survey-slot-modal').classList.remove('hidden');
   }

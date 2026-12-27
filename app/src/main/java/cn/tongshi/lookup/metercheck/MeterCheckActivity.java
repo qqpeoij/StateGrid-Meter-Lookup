@@ -4,14 +4,17 @@ import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.content.ClipData;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.content.res.Configuration;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.MediaStore;
+import android.view.View;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
@@ -72,16 +75,45 @@ public final class MeterCheckActivity extends Activity {
     private boolean pendingTableIsXlsx = false;
     private List<List<String>> pendingTableMatrix = null;
 
+    @Override protected void attachBaseContext(Context newBase) {
+        float raw = newBase.getResources().getConfiguration().fontScale;
+        super.attachBaseContext(newBase);
+        Configuration override = new Configuration();
+        override.fontScale = cn.tongshi.lookup.AppSettings.clampNativeFontScale(raw > 0f ? raw : 1.0f, true);
+        applyOverrideConfiguration(override);
+    }
+
+    private void applyWindowAppearance(boolean dark) {
+        int bg = dark ? 0xff0c1117 : 0xfff1f4f8;
+        getWindow().setStatusBarColor(bg);
+        getWindow().setNavigationBarColor(bg);
+        getWindow().getDecorView().setSystemUiVisibility(dark ? 0
+                : (View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR));
+        if (webView != null) webView.setBackgroundColor(bg);
+    }
+
     @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
     @Override protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        Intent launch = getIntent();
+        String theme = launch != null ? launch.getStringExtra("mc_theme") : "light";
+        String contrast = launch != null ? launch.getStringExtra("mc_contrast") : "normal";
+        String font = launch != null ? launch.getStringExtra("mc_font") : "normal";
+        if (theme == null || theme.isEmpty()) theme = "light";
+        if (contrast == null || contrast.isEmpty()) contrast = "normal";
+        if (font == null || font.isEmpty()) font = "normal";
+        boolean dark = "dark".equalsIgnoreCase(theme);
+        applyWindowAppearance(dark);
+
         db = MeterCheckDb.get(this);
         ScanFeedback.warmup(this);
 
         webView = new WebView(this);
+        webView.setBackgroundColor(dark ? 0xff0c1117 : 0xfff1f4f8);
         WebSettings ws = webView.getSettings();
         ws.setJavaScriptEnabled(true);
         ws.setDomStorageEnabled(true);
+        ws.setTextZoom(100);
         // Allow local https://app.local/ interception for crops/photos/previews while blocking ALL external hosts in shouldInterceptRequest!
         ws.setBlockNetworkLoads(false);
         ws.setBlockNetworkImage(false);
@@ -122,13 +154,6 @@ public final class MeterCheckActivity extends Activity {
                 .register("media.stats", params -> cn.tongshi.lookup.core.media.MediaStoreManager.getStorageStats(MeterCheckActivity.this));
         webView.addJavascriptInterface(coreBridge, "TSCoreBridge");
         setContentView(webView);
-        Intent launch = getIntent();
-        String theme = launch != null ? launch.getStringExtra("mc_theme") : "light";
-        String contrast = launch != null ? launch.getStringExtra("mc_contrast") : "normal";
-        String font = launch != null ? launch.getStringExtra("mc_font") : "normal";
-        if (theme == null || theme.isEmpty()) theme = "light";
-        if (contrast == null || contrast.isEmpty()) contrast = "normal";
-        if (font == null || font.isEmpty()) font = "normal";
         webView.loadUrl("file:///android_asset/metercheck/index.html?theme=" + Uri.encode(theme)
                 + "&contrast=" + Uri.encode(contrast) + "&font=" + Uri.encode(font));
 
@@ -138,6 +163,19 @@ public final class MeterCheckActivity extends Activity {
 
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        if (intent != null && (intent.hasExtra("mc_theme") || intent.hasExtra("mc_contrast") || intent.hasExtra("mc_font"))) {
+            String theme = intent.getStringExtra("mc_theme");
+            String contrast = intent.getStringExtra("mc_contrast");
+            String font = intent.getStringExtra("mc_font");
+            boolean dark = "dark".equalsIgnoreCase(theme);
+            applyWindowAppearance(dark);
+            final String js = "try{window.TSUI&&window.TSUI.applyTheme({theme:"
+                    + JSONObject.quote(dark ? "dark" : "light")
+                    + ",highContrast:" + ("high".equalsIgnoreCase(contrast) ? "true" : "false")
+                    + ",fontScale:" + JSONObject.quote(font == null || font.isEmpty() ? "normal" : font)
+                    + "});}catch(e){}";
+            ui.post(() -> { if (webView != null) webView.evaluateJavascript(js, null); });
+        }
         handleIncomingShareIntent(intent);
         handlePullAreaIntent(intent);
     }

@@ -1030,7 +1030,7 @@
         <div style="display:flex;align-items:center;min-width:0;flex:1;">
           ${checkHtml}
           <div style="min-width:0;">
-            ${m.customerName ? `<div style="font-weight:700;font-size:14.5px;color:#0F172A;margin-bottom:2px;">${esc(m.customerName)}</div>` : ""}
+            ${m.customerName ? `<div class="mc-cust-name">${esc(m.customerName)}</div>` : ""}
             <div class="asset-mono" style="font-size:15.5px;">${esc(formatAsset(m.assetNo))}</div>
           </div>
         </div>
@@ -1620,7 +1620,7 @@
   }
 
   function openConfirm(title, desc, okText, onOk, danger) {
-    openModal(title, `<div class="small" style="color:#334155;line-height:1.6;">${esc(desc)}</div>`, [
+    openModal(title, `<div class="small mc-confirm-desc">${esc(desc)}</div>`, [
       { label: "取消", cls: "ghost", onClick: closeModal },
       { label: okText, cls: danger ? "danger" : "primary", onClick: () => { closeModal(); onOk(); } }
     ]);

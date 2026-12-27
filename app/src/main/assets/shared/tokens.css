@@ -1,60 +1,170 @@
-/* Shared Design Tokens v4.0 — single source of truth for 电能表速查 & 台区核表 & all future mini-tools */
+/* Shared Design Tokens v5.0 — Scheme 2 "Precision Instrument Cobalt-Slate"
+ * Single Source of Truth for 电能表速查, 台区核表, and all mini-tools. */
 :root {
-  --ts-bg: #f6f8f5;
-  --ts-surface: #ffffff;
-  --ts-ink: #153d36;
-  --ts-text: #243f38;
-  --ts-sub: #4c665d;
-  --ts-muted: #74857d;
-  --ts-line: #e4ebe5;
-  --ts-teal: #167463;
-  --ts-teal-dark: #0f5649;
-  --ts-soft: #e9f2ec;
-  --ts-green: #16a34a;
-  --ts-green-soft: #dcfce7;
-  --ts-amber: #d97706;
-  --ts-amber-soft: #fef3c7;
-  --ts-red: #dc2626;
-  --ts-red-soft: #fee2e2;
-  --ts-radius-sm: 10px;
-  --ts-radius-md: 14px;
-  --ts-radius-lg: 18px;
-  --ts-radius-xl: 21px;
-  --ts-shadow-sm: 0 2px 8px rgba(21, 61, 54, 0.05);
-  --ts-shadow-md: 0 8px 26px rgba(21, 61, 54, 0.09);
+  /* Surfaces */
+  --ts-bg: #F1F4F8;
+  --ts-surface: #FFFFFF;
+  --ts-surface-2: #E8EEF5;
+  --ts-surface-tint: #F7F9FC;
+
+  /* Typography */
+  --ts-ink: #0F172A;
+  --ts-text: #1E293B;
+  --ts-sub: #475569;
+  --ts-muted: #64748B;
+
+  /* Borders */
+  --ts-line: #D0DAE6;
+  --ts-line-soft: #E4EBF2;
+  --ts-border-w: 1px;
+
+  /* Primary — Industrial Deep Cobalt */
+  --ts-primary: #1A4E8A;
+  --ts-primary-dark: #123966;
+  --ts-primary-btn: #1A4E8A;
+  --ts-primary-btn-active: #123966;
+  --ts-primary-soft: #E8F0FA;
+  --ts-primary-border: #B8CFE8;
+  --ts-primary-ring: rgba(26, 78, 138, 0.16);
+
+  /* Backward-compatible aliases (mapped to Primary so legacy refs stay synced) */
+  --ts-teal: var(--ts-primary);
+  --ts-teal-dark: var(--ts-primary-dark);
+  --ts-soft: var(--ts-primary-soft);
+
+  /* Semantic Status Colors (100% channel-separated from Cobalt Primary) */
+  --ts-green: #16A34A;
+  --ts-green-soft: #DCFCE7;
+  --ts-green-border: #86EFAC;
+  --ts-green-ink: #166534;
+
+  --ts-amber: #D97706;
+  --ts-amber-soft: #FEF3C7;
+  --ts-amber-border: #FCD34D;
+  --ts-amber-ink: #92400E;
+
+  --ts-orange: #EA580C;
+  --ts-orange-soft: #FFEDD5;
+  --ts-orange-ink: #9A3412;
+
+  --ts-red: #DC2626;
+  --ts-red-soft: #FEE2E2;
+  --ts-red-border: #FCA5A5;
+  --ts-red-ink: #991B1B;
+
+  --ts-purple: #6D28D9;
+  --ts-purple-soft: #EDE9FE;
+  --ts-purple-border: #C4B5FD;
+  --ts-purple-ink: #5B21B6;
+
+  --ts-cyan-soft: #E0F2FE;
+  --ts-cyan-border: #7DD3FC;
+  --ts-cyan-ink: #075985;
+
+  /* Geometry — restrained sharp industrial radii */
+  --ts-radius-xs: 6px;
+  --ts-radius-sm: 8px;
+  --ts-radius-md: 11px;
+  --ts-radius-lg: 15px;
+  --ts-radius-xl: 18px;
+
+  /* Elevation — crisp borders over heavy blur shadows */
+  --ts-shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+  --ts-shadow-md: 0 6px 20px rgba(15, 23, 42, 0.10);
+  --ts-scrim: rgba(12, 18, 28, 0.56);
+
+  /* 5-Level Font Scale */
   --ts-font-scale: 1;
 }
 
-[data-theme="dark"] {
-  --ts-bg: #0f1916;
-  --ts-surface: #162420;
-  --ts-ink: #d8eee4;
-  --ts-text: #dcebe3;
-  --ts-sub: #a8c4b8;
-  --ts-muted: #8ca69b;
-  --ts-line: #243a33;
-  --ts-teal: #43c2a2;
-  --ts-teal-dark: #259e81;
-  --ts-soft: #1c322c;
-  --ts-green-soft: #163827;
-  --ts-amber-soft: #3b2d12;
-  --ts-red-soft: #3f1d1d;
-  --ts-shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.25);
-  --ts-shadow-md: 0 8px 30px rgba(0, 0, 0, 0.4);
+/* Dark Mode — strictly mounted on :root, body, and #app [data-theme="dark"] */
+:root[data-theme="dark"],
+body[data-theme="dark"],
+#app[data-theme="dark"] {
+  --ts-bg: #0C1117;
+  --ts-surface: #151D28;
+  --ts-surface-2: #1C2736;
+  --ts-surface-tint: #111822;
+
+  --ts-ink: #F1F5F9;
+  --ts-text: #DCE5F0;
+  --ts-sub: #9FB0C4;
+  --ts-muted: #7F93AA;
+
+  --ts-line: #29374A;
+  --ts-line-soft: #1F2B3B;
+
+  --ts-primary: #58A6FF;
+  --ts-primary-dark: #3B82F6;
+  --ts-primary-btn: #1F5EA8;
+  --ts-primary-btn-active: #184C8A;
+  --ts-primary-soft: #14263D;
+  --ts-primary-border: #2A4B73;
+  --ts-primary-ring: rgba(88, 166, 255, 0.24);
+
+  --ts-green: #22C55E;
+  --ts-green-soft: #0F271B;
+  --ts-green-border: #1F6F42;
+  --ts-green-ink: #86EFAC;
+
+  --ts-amber: #F59E0B;
+  --ts-amber-soft: #2A1F0E;
+  --ts-amber-border: #8A5B14;
+  --ts-amber-ink: #FCD34D;
+
+  --ts-orange: #FB923C;
+  --ts-orange-soft: #331B0E;
+  --ts-orange-ink: #FDBA74;
+
+  --ts-red: #F87171;
+  --ts-red-soft: #36181A;
+  --ts-red-border: #7F2D32;
+  --ts-red-ink: #FCA5A5;
+
+  --ts-purple: #A78BFA;
+  --ts-purple-soft: #261B44;
+  --ts-purple-border: #5B3FA6;
+  --ts-purple-ink: #DDD6FE;
+
+  --ts-cyan-soft: #102A3A;
+  --ts-cyan-border: #1F5270;
+  --ts-cyan-ink: #7DD3FC;
+
+  --ts-shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.35);
+  --ts-shadow-md: 0 10px 28px rgba(0, 0, 0, 0.52);
+  --ts-scrim: rgba(4, 7, 12, 0.72);
 }
 
-[data-contrast="high"] {
-  --ts-muted: #465750;
-  --ts-line: #b4c8bc;
-  --ts-teal: #0b5c4d;
+/* Outdoor Direct-Sunlight High-Contrast Mode */
+:root[data-contrast="high"],
+#app[data-contrast="high"] {
+  --ts-bg: #E7ECF2;
+  --ts-sub: #1E293B;
+  --ts-muted: #334155;
+  --ts-line: #8FA4BC;
+  --ts-line-soft: #B5C5D6;
+  --ts-border-w: 1.5px;
+  --ts-primary: #123D70;
+  --ts-primary-btn: #123D70;
+  --ts-primary-border: #7BA3CF;
 }
 
-[data-theme="dark"][data-contrast="high"] {
-  --ts-muted: #b8d0c5;
-  --ts-line: #496e62;
-  --ts-teal: #5ce0be;
+:root[data-theme="dark"][data-contrast="high"],
+body[data-theme="dark"][data-contrast="high"],
+#app[data-theme="dark"][data-contrast="high"] {
+  --ts-bg: #070A0E;
+  --ts-surface: #131B26;
+  --ts-sub: #CBD6E4;
+  --ts-muted: #AFC0D4;
+  --ts-line: #4C6482;
+  --ts-line-soft: #33465E;
+  --ts-border-w: 1.5px;
+  --ts-primary: #79B8FF;
+  --ts-primary-btn: #2568B8;
+  --ts-primary-border: #4A78AD;
 }
 
+/* 5-Level Internal Font Scaling (App locks Android WebView textZoom=100) */
 [data-font="compact"] { --ts-font-scale: 0.92; }
 [data-font="normal"]  { --ts-font-scale: 1; }
 [data-font="medium"]  { --ts-font-scale: 1.08; }
