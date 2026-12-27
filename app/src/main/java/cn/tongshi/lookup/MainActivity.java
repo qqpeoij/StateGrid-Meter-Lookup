@@ -166,9 +166,10 @@ public class MainActivity extends Activity {
         web.addJavascriptInterface(new Bridge(),"Android");
         coreBridge=new cn.tongshi.lookup.core.bridge.BridgeRouter(this,web)
                 .register("system.info",params->new JSONObject()
-                        .put("version","4.6.1")
+                        .put("version","4.6.2")
                         .put("schemaVersion",cn.tongshi.lookup.core.db.SchemaMigrations.TARGET_SCHEMA_VERSION)
-                        .put("sdkInt",Build.VERSION.SDK_INT))
+                        .put("sdkInt",Build.VERSION.SDK_INT)
+                        .put("meterCheckPrefix",cn.tongshi.lookup.metercheck.MeterCheckSettings.getGlobalPrefixes(MainActivity.this)))
                 .register("card.setCols",params->store.setHomeCardColumns(params.optString("colsCsv","")))
                 .register("card.getCols",params->store.getHomeCardColumns())
                 .register("media.stats",params->cn.tongshi.lookup.core.media.MediaStoreManager.getStorageStats(MainActivity.this))
@@ -254,7 +255,22 @@ public class MainActivity extends Activity {
                 .register("survey.clearBoxSlots",params->ensureSurveyRepo().clearBoxSlots(params.optString("id","")))
                 .register("survey.deleteBox",params->ensureSurveyRepo().deleteBox(params.optString("id","")))
                 .register("survey.getBox",params->ensureSurveyRepo().getBox(params.optString("id","")))
-                .register("survey.scanOrAddMeters",params->ensureSurveyRepo().scanOrAddMeters(params))
+                .register("survey.scanOrAddMeters",params->{
+                    if(params.optBoolean("strictPrefix",false)&&params.optString("requiredPrefix","").trim().isEmpty()){
+                        String pref=cn.tongshi.lookup.metercheck.MeterCheckSettings.getGlobalPrefixes(MainActivity.this);
+                        if(pref!=null&&!pref.trim().isEmpty())params.put("requiredPrefix",pref.trim());
+                    }
+                    return ensureSurveyRepo().scanOrAddMeters(params);
+                })
+                .register("survey.getPrefixInfo",params->new JSONObject()
+                        .put("prefix",cn.tongshi.lookup.metercheck.MeterCheckSettings.getGlobalPrefixes(MainActivity.this)))
+                .register("survey.findMainRecord",params->{
+                    String code=params.optString("asset","").trim();
+                    String acc=params.optString("account","").trim();
+                    JSONObject hit=!code.isEmpty()?store.findMeterForSurvey(code):null;
+                    if(hit==null&&!acc.isEmpty()&&!acc.equals(code))hit=store.findMeterForSurvey(acc);
+                    return hit!=null?hit:new JSONObject().put("recordId",0);
+                })
                 .register("survey.updateSlot",params->ensureSurveyRepo().updateSlot(params))
                 .register("survey.swapSlots",params->ensureSurveyRepo().swapSlots(
                         params.optString("boxId",""),params.optInt("slotA",0),params.optInt("slotB",0)))

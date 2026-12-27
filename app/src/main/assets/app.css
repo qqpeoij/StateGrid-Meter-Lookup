@@ -888,3 +888,8 @@ body[data-theme="dark"] .ts-jchip.hazard.active{background:#d97706;border-color:
 body[data-theme="dark"] .ts-jchip-x{border-color:#162420}
 body[data-theme="dark"] .ts-jchip-add{background:#12382f;color:#6ee7b7;border-color:#2d9d86}
 body[data-theme="dark"] .sv-collapse-row{background:#1b2824;border-color:#2f443d}
+.sv-chain-float{flex-shrink:0;padding:8px 14px;background:#ecfdf5;border-top:1px solid #86efac;color:#14532d;display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;font-weight:700}
+body[data-theme="dark"] .sv-chain-float{background:#113226;border-top-color:#237552;color:#a7f3d0}
+.sv-slot-detail-btn{width:100%;margin:0 0 10px;padding:9px 12px;border-radius:11px;border:1px solid #167463;background:#ecfdf5;color:#0f5c4e;font-size:12.5px;font-weight:750;text-align:center}
+body[data-theme="dark"] .sv-slot-detail-btn{background:#12382f;color:#6ee7b7;border-color:#2d9d86}
+.sv-gps-actions{display:flex;gap:5px;flex-wrap:wrap;flex-shrink:0}

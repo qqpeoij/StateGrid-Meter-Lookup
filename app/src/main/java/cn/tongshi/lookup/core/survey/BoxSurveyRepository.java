@@ -855,8 +855,7 @@ public final class BoxSurveyRepository {
             return false;
         }
         if (requiredPrefix != null && !requiredPrefix.trim().isEmpty()) {
-            String pref = requiredPrefix.trim();
-            if (s.matches("^\\d+$") && !s.startsWith(pref)) return false;
+            if (!cn.tongshi.lookup.metercheck.MeterCheckSettings.matchesPrefixList(requiredPrefix, s)) return false;
         }
         return true;
     }

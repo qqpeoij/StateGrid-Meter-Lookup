@@ -151,7 +151,7 @@
       visit:normalizeTagArray(src.visit,DEFAULT_CUSTOM_TAGS.visit)
     };
   }
-  const state={query:'',mode:'all',tab:'query',detailId:null,scroll:0,databaseId:'',fields:[],advanced:emptyAdvanced(),theme:'light',highContrast:false,fontScale:'normal',fontScaleUserSet:false,autoCollapse:true,defaultAllFields:false,dialNudge:true,boxFlipRows:true,boxFlipRowsUserSet:false,boxCopyFull:false,recentQueriesByDb:{},customFieldTags:null,detailOuterTools:null,customTaskTags:null,surveySpecs:null,surveyBoxTags:null,surveySlotTags:null,lastSurveySpec:null,uiPrefs:null};
+  const state={query:'',mode:'all',tab:'query',detailId:null,scroll:0,databaseId:'',fields:[],advanced:emptyAdvanced(),theme:'light',highContrast:false,fontScale:'normal',fontScaleUserSet:false,autoCollapse:true,defaultAllFields:false,dialNudge:true,boxFlipRows:true,boxFlipRowsUserSet:false,boxCopyFull:false,recentQueriesByDb:{},customFieldTags:null,detailOuterTools:null,customTaskTags:null,surveySpecs:null,surveyBoxTags:null,surveySlotTags:null,surveyStrictPrefix:false,lastSurveySpec:null,uiPrefs:null};
   const DEFAULT_SEARCH_PLACEHOLDER='户号 / 户名 / 电表资产号 / 表箱资产号';
   const MAX_RECENT_QUERIES=12;
   let ready=false,initializing=false,stateLoaded=false,statsLoaded=false,initialState={},requestSequence=0,generation=0,latestSearch='',latestDetail='',latestHistory='',latestStats='',latestDatabases='',latestDiagnostics='',latestMigrate='',latestSwitch='',latestDelete='',latestRename='',latestSuggest='',latestAdvCount='',latestPresets='',latestNote='',latestOtherDb='',latestDiff='',latestTasks='',taskFilter='all',taskTagFilter='',taskAddRecord=null,taskAddSelected=new Set(),tasksData=null,activePhoto=null,activeNotice=null,onboardingSlide=0,appLockState={enabled:false,biometric:true,biometricSupported:false},permStatus={camera:false,location:false,audio:false,storage:true,allGranted:false},detailEditMode=false,activeFieldEdit=null,activeBoxProfileKey='',selectedBoxProfileTags=new Set(),activeBoxPhotoKey='',activeBoxSummary=null,lastRequestedBoxSummaryKey='',currentRows=[],currentDetail=null,total=0,more=false,loading=false,importing=false,switching=false,historyRows=[],allDatabases=[],stats={},diagnosticsData=null,otherDbMatches=[],diffData=null,diffActiveTab='added',noteModalStatus='',timer=null,spinnerTimer=null,saveTimer=null,recentSettleTimer=null,isComposing=false,searchInputFocused=false,toastTimer=null,suggestTimer=null,suggestBlurTimer=null,countTimer=null,restoreScroll=null,requests={},provider='wechat',pendingImport=false,appOpenedPending=false,lastAppOpenToken='',pendingBarcode='',lastScanFromPhoto=false,lastBatchFromPhoto=false,pendingBatch=null,lastBatchCodes=[],resultContext={matchType:'',boxAsset:'',totalScanned:0,matchedBoxes:[],boxAudits:[],unmatched:[]},homeChromeCollapsed=false,chromeScrollFrame=0,chromeAnimating=false,chromeAnimTimer=0,chromeAnimToken=0,activeSuggest=null,suppressSuggestFocusOnce=false,suggestTouchMoved=false,suggestMultiMode={},filterPresets=[],boxHighlightId=null,boxHighlightScrolled=false,inputModalHandler=null,modalReturnFocus=null,advPreviewTotal=null,dialNudgeActive=false,confirmHandler=null,nativeSettings={scanBeepEnabled:true,scanSoundLoud:true,scanAudioStream:'media',scanVibrateEnabled:true,scanDefaultTorch:false,scanCloseupZoom:false,autoCheckUpdate:true,scanTtsEnabled:true,scanTtsFields:'name,tail',scanTtsTailLen:5,autoScanGps:true,webDavConfigured:false,webDavUrl:'',webDavUser:'',webDavPassMasked:'',webDavHasKey:false,webDavAutoSync:true,webDavLastSyncAt:0,webDavAuthor:'',webDavPendingUpload:false,amapKey:'',amapKeySet:false,amapKeyMasked:'',batchCooldownMs:1800,preserveOnBackground:true,mediaMuted:false,streamMuted:false,streamPercent:80,alarmStream:false};
@@ -175,20 +175,34 @@
       btn.textContent=permStatus.allGranted?'✓ 全部权限已开启':'一键开启缺失权限';
     }
   }
+  const settingsTagsEditing={tool:false,mount:false,visit:false,task:false};
   function renderCustomTagsSettings(){
     const tags=getCustomTags();
     ['tool','mount','visit'].forEach(cat=>{
       const host=$('custom-tags-'+cat);
       if(!host)return;
       const list=tags[cat]||[];
+      const ed=!!settingsTagsEditing[cat];
+      host.className='ts-jchip-group'+(ed?' editing':'');
       if(!list.length){host.innerHTML='<span class="box-loc-note">当前暂无标签，可在下方输入添加</span>';return;}
-      host.innerHTML=list.map((t,idx)=>'<span class="custom-tag-pill"><span>'+esc(t)+'</span><button type="button" data-del-tag-cat="'+cat+'" data-del-tag-idx="'+idx+'" aria-label="删除标签 '+esc(t)+'">×</button></span>').join('');
-      host.querySelectorAll('[data-del-tag-cat]').forEach(b=>b.onclick=()=>{
-        const c=b.dataset.delTagCat,i=Number(b.dataset.delTagIdx),cur=getCustomTags();
-        if(!Array.isArray(cur[c]))return;
-        cur[c].splice(i,1);
-        setCustomTags(cur,true);
+      host.innerHTML=list.map((t,idx)=>'<span class="ts-jchip" data-jchip-idx="'+idx+'" role="button" tabindex="0">'+esc(t)
+        +'<button type="button" class="ts-jchip-x" data-jchip-del="'+idx+'" aria-label="删除标签 '+esc(t)+'">×</button></span>').join('')
+        +(ed?'<button type="button" class="ts-jchip-done" data-done-tag-cat="'+cat+'">✓ 完成</button>':'');
+      bindJiggleChipGroup(host,{
+        editing:ed,
+        onEnterEdit:()=>{settingsTagsEditing[cat]=true;renderCustomTagsSettings();},
+        onToggle:()=>{toast('长按标签进入摇晃编辑后可点右上角 × 删除');},
+        onDelete:idx=>{
+          const cur=getCustomTags();
+          if(!Array.isArray(cur[cat]))return;
+          const rm=cur[cat][idx];
+          cur[cat].splice(idx,1);
+          setCustomTags(cur,true);
+          toast('已删除标签：'+(rm||''));
+        }
       });
+      const doneBtn=host.querySelector('[data-done-tag-cat]');
+      if(doneBtn)doneBtn.onclick=()=>{settingsTagsEditing[cat]=false;renderCustomTagsSettings();};
     });
   }
   function syncDetailEditToggle(){
@@ -1150,6 +1164,7 @@
     if(Array.isArray(src.surveySpecs)&&src.surveySpecs.length)state.surveySpecs=src.surveySpecs;
     if(Array.isArray(src.surveyBoxTags)&&src.surveyBoxTags.length)state.surveyBoxTags=src.surveyBoxTags;
     if(Array.isArray(src.surveySlotTags)&&src.surveySlotTags.length)state.surveySlotTags=src.surveySlotTags;
+    if(typeof src.surveyStrictPrefix==='boolean')state.surveyStrictPrefix=src.surveyStrictPrefix;
     if(src.lastSurveySpec&&typeof src.lastSurveySpec==='object'&&src.lastSurveySpec.label)state.lastSurveySpec=src.lastSurveySpec;
     if(src.uiPrefs&&typeof src.uiPrefs==='object')state.uiPrefs=src.uiPrefs;
   }
@@ -1427,36 +1442,63 @@
       btn.setAttribute('aria-pressed',String(act));
     });
   }
+  let visitTagsEditing=false;
   function renderVisitTagsBar(){
     const host=$('visit-tags-bar'),ta=$('note-remark-input');
     if(!host)return;
     const list=getCustomTags().visit||[];
     const cur=String(ta&&ta.value||'');
+    host.className='ts-jchip-group'+(visitTagsEditing?' editing':'');
     host.innerHTML=list.map((t,idx)=>{
       const tok='【'+t+'】';
       const act=cur.includes(tok)||cur.includes(t);
-      return '<button type="button" class="phrase-chip'+(act?' active':'')+'" data-visit-idx="'+idx+'">'+esc(t)+'</button>';
-    }).join('');
-    host.querySelectorAll('[data-visit-idx]').forEach(btn=>btn.onclick=()=>{
-      if(!ta)return;
-      const t=list[Number(btn.dataset.visitIdx)];
-      if(!t)return;
-      const tok='【'+t+'】';
-      let v=String(ta.value||'');
-      if(v.includes(tok)){
-        v=v.split(tok).join('').replace(/；{2,}/g,'；').replace(/^[；\s]+|[；\s]+$/g,'');
-      }else if(v.includes(t)){
-        v=v.split(t).join('').replace(/；{2,}/g,'；').replace(/^[；\s]+|[；\s]+$/g,'');
-      }else{
-        v=v.trim()?tok+' '+v.trim():tok;
+      return '<span class="ts-jchip'+(act?' active':'')+'" data-jchip-idx="'+idx+'" role="button" tabindex="0">'+esc(t)
+        +'<button type="button" class="ts-jchip-x" data-jchip-del="'+idx+'" aria-label="删除 '+esc(t)+'">×</button></span>';
+    }).join('')
+      +(visitTagsEditing?'<button type="button" id="visit-chip-done" class="ts-jchip-done">✓ 完成</button>'
+        :'<button type="button" id="visit-chip-add" class="ts-jchip-add">+ 新增</button>');
+    bindJiggleChipGroup(host,{
+      editing:visitTagsEditing,
+      onEnterEdit:()=>{visitTagsEditing=true;renderVisitTagsBar();},
+      onToggle:idx=>{
+        if(!ta)return;
+        const t=list[idx];
+        if(!t)return;
+        const tok='【'+t+'】';
+        let v=String(ta.value||'');
+        if(v.includes(tok)){
+          v=v.split(tok).join('').replace(/；{2,}/g,'；').replace(/^[；\s]+|[；\s]+$/g,'');
+        }else if(v.includes(t)){
+          v=v.split(t).join('').replace(/；{2,}/g,'；').replace(/^[；\s]+|[；\s]+$/g,'');
+        }else{
+          v=v.trim()?tok+' '+v.trim():tok;
+        }
+        ta.value=v;
+        renderVisitTagsBar();
+        ta.focus();
+      },
+      onDelete:idx=>{
+        const c=getCustomTags();
+        if(!Array.isArray(c.visit)||c.visit.length<=1){toast('至少保留 1 个快捷短语');return;}
+        const rm=c.visit[idx];
+        c.visit.splice(idx,1);
+        setCustomTags(c,true);
+        renderVisitTagsBar();
+        toast('已删除短语：'+(rm||''));
       }
-      ta.value=v;
+    });
+    if($('visit-chip-done'))$('visit-chip-done').onclick=()=>{visitTagsEditing=false;renderVisitTagsBar();};
+    if($('visit-chip-add'))$('visit-chip-add').onclick=()=>openInputModal({title:'新增备注快捷短语',desc:'输入常用外勤备注短语（自动同步全班组）',placeholder:'如：表箱上锁需物业开',value:''},val=>{
+      const v=String(val||'').trim().slice(0,18);if(!v)return;
+      const c=getCustomTags();
+      if(!c.visit.includes(v)){c.visit.push(v);setCustomTags(c,true);}
       renderVisitTagsBar();
-      ta.focus();
+      toast('已新增短语：'+v,{type:'success'});
     });
   }
   function openNoteModal(){
     if(!currentDetail)return;
+    visitTagsEditing=false;
     modalReturnFocus=document.activeElement;
     $('note-phone-input').value=currentDetail.notePhone||'';
     $('note-remark-input').value=currentDetail.noteRemark||'';
@@ -2216,7 +2258,7 @@
     if(event.type==='databaseTrashed'||event.type==='databaseRestored'){switching=false;$('switch-modal').classList.add('hidden');if(event.error){toast(String(event.error));return}if(data&&data.stats)resetForDatabase(data.stats);if(data&&Array.isArray(data.databases))renderDatabases(data.databases);if(data&&Array.isArray(data.trashed))renderTrashedDatabases(data.trashed);search(false);refreshHistory();toast(event.type==='databaseTrashed'?'已移入回收站（7天内可还原）':'已从回收站还原并切换');return}
     if(event.type==='trashedDatabases'){if(!event.error)renderTrashedDatabases(Array.isArray(data)?data:[]);return}
     if(event.type==='teamBundlePacked'){if(event.error){toast('打包上传失败：'+String(event.error));return}toast('加密班组分享包已上传坚果云（'+String(data&&data.datasetName||'')+(data&&data.hasAmapKey?' + 高德Key':'')+(data&&data.hasSettings?' + 全部设置':'')+(data&&data.hasMeterCheck?' + 小工具配置':'')+(data&&data.hasCloudOcrKeys?'(含云OCR密钥)':'')+'），请展示下方二维码并当面告知密码');const p=$('bundle-qr-panel'),img=$('bundle-qr-img');if(p&&img){p.classList.remove('hidden');img.src='https://tongshi.local/bundle-qr.png?t='+Date.now();}return}
-    if(event.type==='teamBundleImported'){if(event.error){toast('班组包导入失败：'+String(event.error));return}if(data&&data.settings){nativeSettings=Object.assign({},nativeSettings,data.settings);}if(data&&data.forceCloudSettings){state.theme='light';state.highContrast=false;state.fontScale='normal';state.autoCollapse=true;state.defaultAllFields=false;state.dialNudge=true;}if(data&&data.uiSettings&&typeof data.uiSettings==='object'){const ui=data.uiSettings;if(ui.theme==='dark'||ui.theme==='light')state.theme=ui.theme;if(typeof ui.highContrast==='boolean')state.highContrast=ui.highContrast;if(ui.fontScale)state.fontScale=normalizeFontScale(ui.fontScale);if(typeof ui.autoCollapse==='boolean')state.autoCollapse=ui.autoCollapse;if(typeof ui.defaultAllFields==='boolean')state.defaultAllFields=ui.defaultAllFields;if(typeof ui.dialNudge==='boolean')state.dialNudge=ui.dialNudge;if(ui.customFieldTags&&typeof ui.customFieldTags==='object'){state.customFieldTags=normalizeCustomTags(ui.customFieldTags);renderCustomTagsSettings();send('saveCustomTagsSync',[JSON.stringify(state.customFieldTags)]);}}applyAppearance(false);updateAdvancedUI();syncSettingsUI();if(data&&data.databaseId){state.databaseId=data.databaseId;state.detailId=null;state.query='';resetAdvancedState();save();switchTab('query');}refreshDatabases();refreshStats();const mig=Number(data&&data.migratedNotes||0);toast('已全面切换云端数据库与设置：'+String(data&&data.datasetName||'')+'（'+Number(data&&data.importedRows||0)+' 条'+(mig>0?'，自动迁移 '+mig+' 条旧备注':'')+(data&&data.amapKeyImported?'，含高德Key':'')+(data&&data.meterCheckImported?'，含小工具配置':'')+(data&&data.cloudOcrKeysImported?'及云OCR密钥':'')+'）');return}
+    if(event.type==='teamBundleImported'){if(event.error){toast('班组包导入失败：'+String(event.error));return}if(data&&data.settings){nativeSettings=Object.assign({},nativeSettings,data.settings);}if(data&&data.forceCloudSettings){state.theme='light';state.highContrast=false;state.fontScale='normal';state.autoCollapse=true;state.defaultAllFields=false;state.dialNudge=true;}if(data&&data.uiSettings&&typeof data.uiSettings==='object'){const ui=data.uiSettings;if(ui.theme==='dark'||ui.theme==='light')state.theme=ui.theme;if(typeof ui.highContrast==='boolean')state.highContrast=ui.highContrast;if(ui.fontScale)state.fontScale=normalizeFontScale(ui.fontScale);if(typeof ui.autoCollapse==='boolean')state.autoCollapse=ui.autoCollapse;if(typeof ui.defaultAllFields==='boolean')state.defaultAllFields=ui.defaultAllFields;if(typeof ui.dialNudge==='boolean')state.dialNudge=ui.dialNudge;if(ui.customFieldTags&&typeof ui.customFieldTags==='object'){state.customFieldTags=normalizeCustomTags(ui.customFieldTags);renderCustomTagsSettings();send('saveCustomTagsSync',[JSON.stringify(state.customFieldTags)]);}if(Array.isArray(ui.customTaskTags)&&ui.customTaskTags.length){state.customTaskTags=normalizeTagArray(ui.customTaskTags,DEFAULT_TASK_TAGS);renderDetailAndTaskPrefs();}if(Array.isArray(ui.surveySpecs)&&ui.surveySpecs.length)state.surveySpecs=ui.surveySpecs;if(Array.isArray(ui.surveyBoxTags)&&ui.surveyBoxTags.length)state.surveyBoxTags=ui.surveyBoxTags;if(Array.isArray(ui.surveySlotTags)&&ui.surveySlotTags.length)state.surveySlotTags=ui.surveySlotTags;if(typeof ui.surveyStrictPrefix==='boolean')state.surveyStrictPrefix=ui.surveyStrictPrefix;}applyAppearance(false);updateAdvancedUI();syncSettingsUI();if(data&&data.databaseId){state.databaseId=data.databaseId;state.detailId=null;state.query='';resetAdvancedState();save();switchTab('query');}refreshDatabases();refreshStats();const mig=Number(data&&data.migratedNotes||0);toast('已全面切换云端数据库与设置：'+String(data&&data.datasetName||'')+'（'+Number(data&&data.importedRows||0)+' 条'+(mig>0?'，自动迁移 '+mig+' 条旧备注':'')+(data&&data.amapKeyImported?'，含高德Key':'')+(data&&data.meterCheckImported?'，含小工具配置':'')+(data&&data.cloudOcrKeysImported?'及云OCR密钥':'')+'）');return}
     if(event.type==='boxLocationDeleted'){const delKey=data&&data.boxAsset?String(data.boxAsset):'';if(currentDetail){if(Array.isArray(currentDetail.altLocations)&&currentDetail.altLocations.some(a=>a.boxAsset===delKey)){currentDetail.altLocations=currentDetail.altLocations.filter(a=>a.boxAsset!==delKey);toast('已删除备选位置');}else{delete currentDetail.boxLocation;toast('已删除表箱坐标');}renderDetail(currentDetail);}return}
     if(event.type==='photoAdded'){if(event.error){toast(String(event.error));return}if(data&&data.photo&&currentDetail&&String(currentDetail.id)===String(data.recordId)){currentDetail.photos=[data.photo].concat(Array.isArray(currentDetail.photos)?currentDetail.photos:[]);renderDetail(currentDetail);toast('带水印现场照片已保存');}return}
     if(event.type==='photoDeleted'){if(event.error){toast(String(event.error));return}if(currentDetail&&Array.isArray(currentDetail.photos)){currentDetail.photos=currentDetail.photos.filter(p=>String(p.id)!==String(data&&data.id));renderDetail(currentDetail);}toast('照片已删除');return}
@@ -2386,7 +2428,20 @@
   if($('data-scan-bundle-btn'))$('data-scan-bundle-btn').onclick=()=>native('scanWebDavConfigQr',[]);
   if($('data-pack-bundle-btn'))$('data-pack-bundle-btn').onclick=()=>{
     if(!nativeSettings.webDavConfigured){toast('请先在【设置 → 班组云同步】配置或扫码导入坚果云');return}
-    const uiJson=JSON.stringify({theme:state.theme,highContrast:!!state.highContrast,fontScale:state.fontScale,autoCollapse:!!state.autoCollapse,defaultAllFields:!!state.defaultAllFields,dialNudge:!!state.dialNudge,customFieldTags:getCustomTags()});
+    const uiJson=JSON.stringify({
+      theme:state.theme,
+      highContrast:!!state.highContrast,
+      fontScale:state.fontScale,
+      autoCollapse:!!state.autoCollapse,
+      defaultAllFields:!!state.defaultAllFields,
+      dialNudge:!!state.dialNudge,
+      customFieldTags:getCustomTags(),
+      customTaskTags:getCustomTaskTags(),
+      surveySpecs:getSurveySpecs(),
+      surveyBoxTags:getSurveyBoxTagPool(),
+      surveySlotTags:getSurveySlotTagPool(),
+      surveyStrictPrefix:!!state.surveyStrictPrefix
+    });
     send('packAndUploadTeamBundleWithUi',[state.databaseId,uiJson]);
   };
   if($('data-show-bundle-qr'))$('data-show-bundle-qr').onclick=()=>{
@@ -2613,16 +2668,30 @@
     const taskHost=$('custom-task-tags-list');
     if(taskHost){
       const list=getCustomTaskTags();
+      const ed=!!settingsTagsEditing.task;
+      taskHost.className='ts-jchip-group'+(ed?' editing':'');
       taskHost.innerHTML=list.length
-        ?list.map((t,idx)=>'<span class="custom-tag-pill"><span>'+esc(t)+'</span><button type="button" data-del-task-tag="'+idx+'" aria-label="删除任务标签 '+esc(t)+'">×</button></span>').join('')
+        ?(list.map((t,idx)=>'<span class="ts-jchip" data-jchip-idx="'+idx+'" role="button" tabindex="0">'+esc(t)
+          +'<button type="button" class="ts-jchip-x" data-jchip-del="'+idx+'" aria-label="删除任务标签 '+esc(t)+'">×</button></span>').join('')
+          +(ed?'<button type="button" id="done-settings-task-tags" class="ts-jchip-done">✓ 完成</button>':''))
         :'<span class="box-loc-note">当前暂无任务标签</span>';
-      taskHost.querySelectorAll('[data-del-task-tag]').forEach(b=>b.onclick=()=>{
-        const cur=getCustomTaskTags();
-        cur.splice(Number(b.dataset.delTaskTag),1);
-        state.customTaskTags=cur;
-        save();
-        renderDetailAndTaskPrefs();
-      });
+      if(list.length){
+        bindJiggleChipGroup(taskHost,{
+          editing:ed,
+          onEnterEdit:()=>{settingsTagsEditing.task=true;renderDetailAndTaskPrefs();},
+          onToggle:()=>{toast('长按标签进入摇晃编辑后可点右上角 × 删除');},
+          onDelete:idx=>{
+            const cur=getCustomTaskTags();
+            const rm=cur[idx];
+            cur.splice(idx,1);
+            state.customTaskTags=cur;
+            save();
+            renderDetailAndTaskPrefs();
+            toast('已删除任务标签：'+(rm||''));
+          }
+        });
+        if($('done-settings-task-tags'))$('done-settings-task-tags').onclick=()=>{settingsTagsEditing.task=false;renderDetailAndTaskPrefs();};
+      }
     }
   }
   const addTaskTagBtn=$('add-task-tag-btn'),addTaskTagInp=$('add-task-tag-input');
@@ -3147,26 +3216,57 @@
       send('updateRecordField',[Number(currentDetail.id),activeFieldEdit.colKey,val,state.databaseId]);
     }
   };
+  const bpTagsEditing={tool:false,mount:false};
   function renderBoxProfileTagPickers(){
     const custom=getCustomTags();
-    const renderCat=(hostId,arr)=>{
+    const renderCat=(cat,hostId,title)=>{
       const host=$(hostId);if(!host)return;
-      if(!arr.length){host.innerHTML='<span class="box-loc-note">可在【设置 → 现场快捷标签自定义】添加</span>';return;}
-      host.innerHTML=arr.map((t,idx)=>'<button type="button" class="phrase-chip'+(selectedBoxProfileTags.has(t)?' active':'')+'" data-bp-cat="'+hostId+'" data-bp-idx="'+idx+'">'+esc(t)+'</button>').join('');
-      host.querySelectorAll('[data-bp-idx]').forEach(btn=>btn.onclick=()=>{
-        const tag=arr[Number(btn.dataset.bpIdx)];
-        if(!tag)return;
-        if(selectedBoxProfileTags.has(tag))selectedBoxProfileTags.delete(tag);
-        else selectedBoxProfileTags.add(tag);
+      const arr=Array.isArray(custom[cat])?custom[cat]:[];
+      const ed=!!bpTagsEditing[cat];
+      host.className='ts-jchip-group'+(ed?' editing':'');
+      host.innerHTML=arr.map((t,idx)=>'<span class="ts-jchip'+(selectedBoxProfileTags.has(t)?' active':'')+'" data-jchip-idx="'+idx+'" role="button" tabindex="0">'+esc(t)
+        +'<button type="button" class="ts-jchip-x" data-jchip-del="'+idx+'" aria-label="删除 '+esc(t)+'">×</button></span>').join('')
+        +(ed?'<button type="button" class="ts-jchip-done" data-bp-done="'+cat+'">✓ 完成</button>'
+          :'<button type="button" class="ts-jchip-add" data-bp-add="'+cat+'">+ 新增</button>');
+      bindJiggleChipGroup(host,{
+        editing:ed,
+        onEnterEdit:()=>{bpTagsEditing[cat]=true;renderBoxProfileTagPickers();},
+        onToggle:idx=>{
+          const tag=arr[idx];if(!tag)return;
+          if(selectedBoxProfileTags.has(tag))selectedBoxProfileTags.delete(tag);
+          else selectedBoxProfileTags.add(tag);
+          renderBoxProfileTagPickers();
+        },
+        onDelete:idx=>{
+          const c=getCustomTags();
+          if(!Array.isArray(c[cat])||c[cat].length<=1){toast('至少保留 1 个标签');return;}
+          const rm=c[cat][idx];
+          selectedBoxProfileTags.delete(rm);
+          c[cat].splice(idx,1);
+          setCustomTags(c,true);
+          renderBoxProfileTagPickers();
+          toast('已删除标签：'+(rm||''));
+        }
+      });
+      const doneBtn=host.querySelector('[data-bp-done]');
+      if(doneBtn)doneBtn.onclick=()=>{bpTagsEditing[cat]=false;renderBoxProfileTagPickers();};
+      const addBtn=host.querySelector('[data-bp-add]');
+      if(addBtn)addBtn.onclick=()=>openInputModal({title:'新增'+title,desc:'添加后自动同步至班组快捷标签库',placeholder:'标签名称',value:''},val=>{
+        const v=String(val||'').trim().slice(0,16);if(!v)return;
+        const c=getCustomTags();
+        if(!c[cat].includes(v)){c[cat].push(v);setCustomTags(c,true);}
+        selectedBoxProfileTags.add(v);
         renderBoxProfileTagPickers();
+        toast('已新增并选中：'+v,{type:'success'});
       });
     };
-    renderCat('box-tool-tags-wrap',custom.tool||[]);
-    renderCat('box-mount-tags-wrap',custom.mount||[]);
+    renderCat('tool','box-tool-tags-wrap','进场/工具标签');
+    renderCat('mount','box-mount-tags-wrap','位置/环境标签');
   }
   function openBoxProfileModal(boxKey,existing){
     activeBoxProfileKey=String(boxKey||'').trim();
     if(!activeBoxProfileKey)return;
+    bpTagsEditing.tool=false;bpTagsEditing.mount=false;
     const prevTags=existing&&Array.isArray(existing.tags)?existing.tags:[];
     selectedBoxProfileTags=new Set(prevTags.map(x=>String(x||'').trim()).filter(Boolean));
     if($('box-profile-note-input'))$('box-profile-note-input').value=existing&&existing.note?String(existing.note):'';
@@ -3733,7 +3833,12 @@
     const s=String(t||'');
     return s.indexOf('⚠')>=0||s.indexOf('坏')>=0||s.indexOf('老化')>=0||s.indexOf('锈')>=0||s.indexOf('扩容')>=0||s.indexOf('破')>=0||s.indexOf('无锁')>=0;
   }
-  let svScreen='projects',svProjects=[],svTrashed=[],svTrashedBoxes=[],svProject=null,svBox=null,svFilter='all',svSwapMode=false,svSwapA=0,svEditingSlot=null,svEditingSlotStatus='',svSpecsEditing=false,svSpecsExpanded=false,svNotesExpanded=false,svTagsEditing=false,svSlotTagsEditing=false,svShowStreetChain=false,svSuggestedArea='',svMissingCache=null,svAreaListCache=[];
+  let svScreen='projects',svProjects=[],svTrashed=[],svTrashedBoxes=[],svProject=null,svBox=null,svFilter='all',svSwapMode=false,svSwapA=0,svEditingSlot=null,svEditingSlotStatus='',svSpecsEditing=false,svSpecsExpanded=false,svNotesExpanded=false,svTagsEditing=false,svSlotTagsEditing=false,svShowStreetChain=false,svSuggestedArea='',svMissingCache=null,svAreaListCache=[],svMeterCheckPrefix='';
+  function refreshSurveyPrefixInfo(){
+    if(window.TSBridge&&window.TSBridge.available()){
+      window.TSBridge.call('survey.getPrefixInfo',{}).then(r=>{if(r&&typeof r.prefix==='string')svMeterCheckPrefix=r.prefix.trim();}).catch(()=>{});
+    }
+  }
   function closeSurveyMoreMenu(){
     if($('survey-more-menu'))$('survey-more-menu').classList.add('hidden');
     if($('survey-more-btn'))$('survey-more-btn').setAttribute('aria-expanded','false');
@@ -3742,6 +3847,7 @@
     closeSurveyMoreMenu();
     ['query','history','data','sponsor','settings'].forEach(t=>{if($('view-'+t))$('view-'+t).classList.add('hidden');});
     if($('view-survey'))$('view-survey').classList.remove('hidden');
+    refreshSurveyPrefixInfo();
     loadSurveyProjects();
   }
   function handleSurveyBack(){
@@ -3779,14 +3885,18 @@
     if(!menu||!btn)return;
     const isOpen=!menu.classList.contains('hidden');
     if(isOpen){closeSurveyMoreMenu();return;}
+    const prefTag=svMeterCheckPrefix?('（'+esc(svMeterCheckPrefix)+'）'):'（未设前缀）';
+    const prefItem='<button type="button" data-svm="toggle-prefix">🛡 严格前缀校验：'+(state.surveyStrictPrefix?'已开启':'已关闭')+'<small style="opacity:.7;font-weight:500">'+prefTag+'</small></button>';
     if(svScreen==='project'&&svProject){
       menu.innerHTML='<button type="button" data-svm="rename">✏️ 重命名台区</button>'
         +'<button type="button" data-svm="bind-area">🔗 关联主库台区（查漏扫）</button>'
+        +prefItem
         +'<button type="button" data-svm="backup">📊 导出备份 CSV</button>'
         +'<div class="menu-divider"></div>'
         +'<button type="button" class="menu-danger" data-svm="trash-proj">🗑 移入回收站（30天可还原）</button>';
     }else if(svScreen==='box'&&svBox){
-      menu.innerHTML='<button type="button" data-svm="clear-slots">🧹 清空本箱已扫表位</button>'
+      menu.innerHTML=prefItem
+        +'<button type="button" data-svm="clear-slots">🧹 清空本箱已扫表位</button>'
         +'<div class="menu-divider"></div>'
         +'<button type="button" class="menu-danger" data-svm="del-box">🗑 删除此表箱（进回收站）</button>';
     }else{
@@ -3804,6 +3914,15 @@
             svProject=proj;renderSurveyProject();toast('已重命名台区',{type:'success'});
           }).catch(e=>toast(e.message||'修改失败',{type:'error'}));
         });
+      }else if(act==='toggle-prefix'){
+        state.surveyStrictPrefix=!state.surveyStrictPrefix;
+        save();
+        refreshSurveyPrefixInfo();
+        if(state.surveyStrictPrefix){
+          toast(svMeterCheckPrefix?('已开启严格前缀校验：仅允许「'+svMeterCheckPrefix+'」开头电表'):'已开启严格前缀校验（请先在「台区核表」中设置资产号前缀）',{type:'success'});
+        }else{
+          toast('已关闭严格前缀校验（恢复仅拦截明显乱码）');
+        }
       }else if(act==='bind-area'&&svProject){
         openSurveyAreaPickModal();
       }else if(act==='backup'&&svProject){
@@ -3845,9 +3964,23 @@
     if(m&&!m.classList.contains('hidden')&&!m.contains(e.target)&&(!b||!b.contains(e.target)))closeSurveyMoreMenu();
   });
   function renderSurveyStickyBar(){
-    const bar=$('survey-sticky-next');
+    const bar=$('survey-sticky-next'),chainBar=$('survey-chain-float');
     if(!bar)return;
-    if(svScreen!=='box'||!svBox){bar.classList.add('hidden');return;}
+    if(svScreen!=='box'||!svBox){
+      bar.classList.add('hidden');
+      if(chainBar)chainBar.classList.add('hidden');
+      return;
+    }
+    if(chainBar){
+      if(svShowStreetChain&&svBox.hasPhoto&&!svBox.hasStreetPhoto){
+        chainBar.classList.remove('hidden');
+        chainBar.innerHTML='<span>✅ 表箱照已存，顺手拍张街道远景照？</span><span style="display:flex;align-items:center;gap:4px"><button type="button" id="sv-chain-street-btn" class="sv-chain-go">🛣 拍街道照 →</button><button type="button" id="sv-chain-dismiss" class="sv-chain-x" aria-label="忽略">×</button></span>';
+        if($('sv-chain-street-btn'))$('sv-chain-street-btn').onclick=()=>{svShowStreetChain=false;renderSurveyStickyBar();native('captureBoxPhoto',['survey:'+svBox.id+':street',true]);};
+        if($('sv-chain-dismiss'))$('sv-chain-dismiss').onclick=()=>{svShowStreetChain=false;renderSurveyStickyBar();};
+      }else{
+        chainBar.classList.add('hidden');
+      }
+    }
     bar.classList.remove('hidden');
     const okGps=!!svBox.hasGps,okNear=!!svBox.hasPhoto,okStreet=!!svBox.hasStreetPhoto,okMeters=Number(svBox.installedCount||0)>0;
     bar.innerHTML='<div class="sv-sticky-checks">'
@@ -4345,9 +4478,7 @@
     const notePreviewHtml=curTags.length
       ?curTags.slice(0,3).map(t=>'<span class="sv-mini-tag'+(isSurveyHazardTag(t)?' haz':'')+'">'+esc(t)+'</span>').join('')+(curTags.length>3?'<span class="sv-mini-tag">+'+(curTags.length-3)+'</span>':'')
       :(svBox.remark?'<span class="sv-mini-tag">'+esc(svBox.remark.slice(0,12))+'</span>':'<span style="font-weight:500;opacity:.65;font-size:11.5px">点展开快速标签 / 方位备注</span>');
-    const chainHtml=(svShowStreetChain&&svBox.hasPhoto&&!svBox.hasStreetPhoto)
-      ?'<div class="sv-chain-banner"><span>✅ 表箱照已存，趁在现场顺手拍张街道照？</span><span style="display:flex;align-items:center;gap:4px"><button type="button" id="sv-chain-street-btn" class="sv-chain-go">🛣 拍街道照 →</button><button type="button" id="sv-chain-dismiss" class="sv-chain-x" aria-label="忽略">×</button></span></div>'
-      :'';
+    const gpsNavBtns=svBox.hasGps?'<button type="button" id="sv-nav-btn" class="detail-gps-tune-btn">🧭 导航</button><button type="button" id="sv-ovital-btn" class="detail-gps-tune-btn">🗺 奥维</button>':'';
     el.innerHTML='<div class="sv-card">'
       +'<div style="display:flex;gap:6px;align-items:center"><input id="sv-boxno-in" class="modal-input" style="margin:0;flex:1" value="'+esc(svBox.boxNo)+'" placeholder="表箱编号"><button type="button" id="sv-scan-boxno" class="setting-action-btn">📷 扫箱码</button></div>'
       +'<div class="sv-spec-summary">'
@@ -4361,7 +4492,7 @@
         +'<div id="sv-spec-jgroup" class="ts-jchip-group'+(svSpecsEditing?' editing':'')+'">'+specChipsHtml
         +(!svSpecsEditing?'<button type="button" id="sv-spec-add" class="ts-jchip-add">+ 新增规格</button>':'')
         +'</div></div>':'')
-      +'<div class="sv-gps-strip"><span class="sv-gps-txt">📍 '+esc(gpsTxt)+'</span><span style="display:flex;gap:5px;flex-shrink:0"><button type="button" id="sv-gps-btn" class="detail-gps-tune-btn">定位</button><button type="button" id="sv-pin-btn" class="detail-gps-tune-btn">🎯 微调</button></span></div>'
+      +'<div class="sv-gps-strip"><span class="sv-gps-txt">📍 '+esc(gpsTxt)+'</span><span class="sv-gps-actions"><button type="button" id="sv-gps-btn" class="detail-gps-tune-btn">定位</button><button type="button" id="sv-pin-btn" class="detail-gps-tune-btn">🎯 微调</button>'+gpsNavBtns+'</span></div>'
       +'<button type="button" id="sv-notes-toggle" class="sv-collapse-row" aria-expanded="'+String(svNotesExpanded)+'">'
       +'<span class="sv-collapse-left"><span>🏷 现场便签</span>'+notePreviewHtml+'</span>'
       +'<span class="sv-collapse-arrow">'+(svNotesExpanded?'收起 ▴':'展开 ▾')+'</span>'
@@ -4407,11 +4538,21 @@
       +buildDualPhotoCardHtml('survey:'+svBox.id,svBox.hasPhoto?{sha1:svBox.photoSha1||'1'}:null,'表箱近景照','拍表箱外观/挂锁','📦')
       +buildDualPhotoCardHtml('survey:'+svBox.id+':street',svBox.hasStreetPhoto?{sha1:svBox.streetPhotoSha1||'1'}:null,'街道远景照','拍路口/门牌认路','🛣')
       +'</div>'
-      +chainHtml
       +'</div>';
     bindBoxSharedCardEvents(el,()=>null);
-    if($('sv-chain-street-btn'))$('sv-chain-street-btn').onclick=()=>{svShowStreetChain=false;native('captureBoxPhoto',['survey:'+svBox.id+':street',true]);};
-    if($('sv-chain-dismiss'))$('sv-chain-dismiss').onclick=()=>{svShowStreetChain=false;renderSurveyBox();};
+    if($('sv-nav-btn'))$('sv-nav-btn').onclick=()=>{if(svBox&&svBox.hasGps)native('navigateTo',[Number(svBox.lat),Number(svBox.lng),svBox.boxNo,svBox.remark||'']);};
+    if($('sv-ovital-btn'))$('sv-ovital-btn').onclick=()=>{
+      if(!svBox||!svBox.hasGps||!window.TSBridge||!window.TSBridge.available())return;
+      const useGcj=(($('ov-coord-select')&&$('ov-coord-select').value)==='gcj02');
+      window.TSBridge.call('ovital.openPoint',{
+        lat:Number(svBox.lat),lng:Number(svBox.lng),
+        label:svBox.boxNo+' ['+svBox.specLabel+']',
+        category:svBox.vacantCount>0?'normal':'three',
+        useGcj02:useGcj,
+        boxAsset:'survey:'+svBox.id,
+        desc:'已装 '+svBox.installedCount+'/'+svBox.totalSlots+' · 剩余 '+svBox.vacantCount+' 空位'+(svBox.remark?' · '+svBox.remark:'')
+      }).then(()=>toast('已调起奥维地图查看此表箱',{type:'success'})).catch(e=>toast(e.message||'调起奥维失败',{type:'error'}));
+    };
     if($('sv-notes-toggle'))$('sv-notes-toggle').onclick=()=>{svNotesExpanded=!svNotesExpanded;if(!svNotesExpanded)svTagsEditing=false;renderSurveyBox();};
     if($('sv-btag-jgroup')){
       bindJiggleChipGroup($('sv-btag-jgroup'),{
@@ -4497,7 +4638,7 @@
     if($('sv-batch-scan'))$('sv-batch-scan').onclick=()=>native('scanForSurvey',[true,JSON.stringify({action:'meters',targetSlotIndex:0})]);
     if($('sv-manual-add'))$('sv-manual-add').onclick=()=>openInputModal({title:'手输电表资产号',desc:'输入单个资产号，按 1-1 → 1-2 → 2-1 顺序填入空位',placeholder:'22位电表资产号',value:''},val=>{
       const v=String(val||'').trim();if(!v)return;
-      window.TSBridge.call('survey.scanOrAddMeters',{projectId:svProject.id,boxId:svBox.id,barcodes:[v],targetSlotIndex:0}).then(res=>{
+      window.TSBridge.call('survey.scanOrAddMeters',{projectId:svProject.id,boxId:svBox.id,barcodes:[v],targetSlotIndex:0,strictPrefix:!!state.surveyStrictPrefix}).then(res=>{
         processSurveyScanResponse(res,0);
       }).catch(e=>toast(e.message||'录入失败',{type:'error'}));
     });
@@ -4561,6 +4702,12 @@
     svEditingSlotStatus=s.slotStatus||'';
     svSlotTagsEditing=false;
     $('sv-slot-title').textContent='表位 '+slotCode(s)+'（#'+s.slotIndex+'）';
+    const dBtn=$('sv-slot-detail-btn');
+    if(dBtn){
+      const canJump=(s.state==='meter'&&!!(s.matchedDb||s.asset||s.account));
+      dBtn.classList.toggle('hidden',!canJump);
+      if(canJump)dBtn.textContent='👤 查看主库用户详情 / 拨号'+(s.custName?'（'+s.custName+'）':'')+' ›';
+    }
     $('sv-slot-asset').value=s.asset||'';
     $('sv-slot-name').value=s.custName||'';
     $('sv-slot-note').value=s.slotNote||'';
@@ -4568,6 +4715,17 @@
     renderSlotQuickChips();
     $('survey-slot-modal').classList.remove('hidden');
   }
+  if($('sv-slot-detail-btn'))$('sv-slot-detail-btn').onclick=()=>{
+    if(!svEditingSlot||!window.TSBridge||!window.TSBridge.available())return;
+    window.TSBridge.call('survey.findMainRecord',{asset:svEditingSlot.asset||'',account:svEditingSlot.account||''}).then(r=>{
+      if(r&&Number(r.recordId||0)>0){
+        $('survey-slot-modal').classList.add('hidden');
+        openDetail({id:Number(r.recordId),name:r.name||svEditingSlot.custName||''},false);
+      }else{
+        toast('当前主库未找到该户，请先导库或匹配数据库');
+      }
+    }).catch(e=>toast(e.message||'查询主库失败',{type:'error'}));
+  };
   if($('sv-slot-cancel-btn'))$('sv-slot-cancel-btn').onclick=()=>$('survey-slot-modal').classList.add('hidden');
   if($('survey-slot-modal'))$('survey-slot-modal').addEventListener('click',e=>{if(e.target===$('survey-slot-modal'))$('survey-slot-modal').classList.add('hidden');});
   if($('sv-slot-scan-btn'))$('sv-slot-scan-btn').onclick=()=>{
@@ -4625,7 +4783,7 @@
       return;
     }
     const tSlot=Number(ctx.targetSlotIndex||0);
-    window.TSBridge.call('survey.scanOrAddMeters',{projectId:svProject.id,boxId:svBox.id,barcodes:data.barcodes,targetSlotIndex:tSlot}).then(res=>{
+    window.TSBridge.call('survey.scanOrAddMeters',{projectId:svProject.id,boxId:svBox.id,barcodes:data.barcodes,targetSlotIndex:tSlot,strictPrefix:!!state.surveyStrictPrefix}).then(res=>{
       processSurveyScanResponse(res,tSlot);
     }).catch(e=>toast(e.message||'扫码录入失败',{type:'error'}));
   }

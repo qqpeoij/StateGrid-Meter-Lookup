@@ -403,7 +403,7 @@
         <div class="setting-row"><span><strong>重新查看新手引导</strong><small>3 屏快速了解模板导入、扫码导航与隐私安全</small></span><button id="open-onboarding" type="button" class="setting-action-btn">查看引导</button></div>
       </section>
       <div class="privacy"><svg aria-hidden="true"><use href="#i-shield"/></svg><div><strong>台账留在手机里</strong><br>台账、查询、扫码、拍照与坐标全程保存在本机，绝不上传任何用户个人信息；联网权限仅用于检查新版本与接收远程公告（可在上方关闭）。</div></div>
-      <button id="open-licenses" class="license-button">开源许可</button><div class="app-version">电能表速查 · 4.6.1</div>
+      <button id="open-licenses" class="license-button">开源许可</button><div class="app-version">电能表速查 · 4.6.2</div>
     </div>
   </main>
   <main id="view-survey" class="view hidden" aria-label="新台区表箱建档">
@@ -426,6 +426,7 @@
       <div id="survey-screen-project" class="hidden"></div>
       <div id="survey-screen-box" class="hidden"></div>
     </div>
+    <div id="survey-chain-float" class="sv-chain-float hidden"></div>
     <div id="survey-sticky-next" class="sv-sticky-next hidden"></div>
   </main>
   <nav class="bottom-nav" aria-label="主导航"><button class="nav-button active" data-tab="query" aria-current="page"><svg aria-hidden="true"><use href="#i-search"/></svg><span>查询</span></button><button class="nav-button" data-tab="history"><svg aria-hidden="true"><use href="#i-clock"/></svg><span>最近</span></button><button class="nav-button" data-tab="data"><svg aria-hidden="true"><use href="#i-db"/></svg><span>数据</span></button><button class="nav-button" data-tab="sponsor"><svg aria-hidden="true"><use href="#i-grid"/></svg><span>小工具</span></button><button class="nav-button" data-tab="settings"><svg aria-hidden="true"><use href="#i-settings"/></svg><span>设置</span></button></nav>
@@ -827,6 +828,7 @@
   <div id="survey-slot-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="sv-slot-title">
     <div class="modal" style="text-align:left">
       <h3 id="sv-slot-title">表位编辑</h3>
+      <button id="sv-slot-detail-btn" type="button" class="sv-slot-detail-btn hidden">👤 查看主库用户详情 / 拨号 ›</button>
       <label class="modal-label">电表资产号（可留空仅标备注）</label>
       <input id="sv-slot-asset" class="modal-input" type="text" placeholder="扫入或输入22位资产号">
       <label class="modal-label">户名 / 门牌备注（如：302室 / 东户）</label>
