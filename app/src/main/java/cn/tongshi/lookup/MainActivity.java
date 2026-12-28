@@ -93,6 +93,7 @@ public class MainActivity extends Activity {
     private cn.tongshi.lookup.core.bridge.BridgeRouter coreBridge;
     private String currentFontScale="normal";
     private boolean currentHighContrast=false;
+    private String currentUiSkin="cobalt";
     private boolean pageFinished,homeRequested,dialReturnPending,updateCheckedThisRun,appLockedNow,lockDialogShowing;
     private long lastStoppedAt,openingSequence;
     private float rawSystemFontScale=1.0f;
@@ -453,9 +454,14 @@ public class MainActivity extends Activity {
         if(state==null)handleIncomingIntent(getIntent());
         new Handler(Looper.getMainLooper()).postDelayed(()->runStartupPermissionCheck(false),550);
     }
+    private static int resolveWindowBg(boolean dark,String skin){
+        if("green".equals(skin))return dark?0xff0b1210:0xffeff5f3;
+        if("iron".equals(skin))return dark?0xff090a0d:0xffefefef;
+        return dark?0xff0c1117:0xfff1f4f8;
+    }
     private void applyWindowAppearance(boolean dark){
         currentDarkTheme=dark;
-        int bg=dark?0xff0c1117:0xfff1f4f8;
+        int bg=resolveWindowBg(dark,currentUiSkin);
         getWindow().setStatusBarColor(bg);
         getWindow().setNavigationBarColor(bg);
         getWindow().getDecorView().setSystemUiVisibility(dark?0:(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR));
@@ -482,6 +488,14 @@ public class MainActivity extends Activity {
         obj.put("systemFontScale",Math.round(rawSystemFontScale*100.0)/100.0);
         obj.put("recommendedFontScale",AppSettings.recommendedFontScale(rawSystemFontScale));
         obj.put("alarmStream",vs.alarmStream);
+        String bdAk=cn.tongshi.lookup.metercheck.MeterCheckSettings.getBaiduApiKey(MainActivity.this);
+        String bdSk=cn.tongshi.lookup.metercheck.MeterCheckSettings.getBaiduSecretKey(MainActivity.this);
+        boolean bdEnabled=cn.tongshi.lookup.metercheck.MeterCheckSettings.isCloudOcrEnabled(MainActivity.this);
+        boolean bdHasKeys=!bdAk.isEmpty()&&!bdSk.isEmpty();
+        obj.put("baiduOcrEnabled",bdEnabled);
+        obj.put("baiduOcrHasKeys",bdHasKeys);
+        obj.put("baiduOcrConfigured",bdEnabled&&bdHasKeys);
+        obj.put("baiduApiKeyMasked",bdAk.length()>=8?(bdAk.substring(0,4)+"****"+bdAk.substring(bdAk.length()-4)):(bdAk.isEmpty()?"":"****"));
         return obj;
     }
     @Override protected void onResume(){
@@ -502,6 +516,7 @@ public class MainActivity extends Activity {
                 triggerBackgroundWebDavSync(false,true);
             }
             try{send("permissionsStatus","",buildPermissionsStatusJson(),null);}catch(JSONException ignored){}
+            try{send("nativeSettings","",buildNativeSettingsJson(),null);}catch(JSONException ignored){}
         }
     }
     @Override protected void onStop(){lastStoppedAt=System.currentTimeMillis();openings.stopped();super.onStop();}
@@ -1250,6 +1265,14 @@ public class MainActivity extends Activity {
                 currentFontScale=(fontScale==null||fontScale.trim().isEmpty())?"normal":fontScale.trim();
             });
         }
+        @JavascriptInterface public void syncUiSkin(String skin){
+            runOnUiThread(()->{
+                String clean=(skin==null?"":skin.trim().toLowerCase(Locale.ROOT));
+                if(!"green".equals(clean)&&!"iron".equals(clean))clean="cobalt";
+                currentUiSkin=clean;
+                if(!destroyed)applyWindowAppearance(currentDarkTheme);
+            });
+        }
         @JavascriptInterface public void openMeterCheck(String areaName,String databaseId){
             runOnUiThread(()->{
                 if(store!=null)activeDataStore=store;
@@ -1257,7 +1280,10 @@ public class MainActivity extends Activity {
                 it.putExtra("mc_theme",currentDarkTheme?"dark":"light");
                 it.putExtra("mc_contrast",currentHighContrast?"high":"normal");
                 it.putExtra("mc_font",currentFontScale);
-                if(areaName!=null&&!areaName.trim().isEmpty()){
+                it.putExtra("mc_skin",currentUiSkin);
+                if("__settings__".equals(areaName)){
+                    it.putExtra("mc_open_view","settings");
+                }else if(areaName!=null&&!areaName.trim().isEmpty()){
                     it.putExtra(cn.tongshi.lookup.metercheck.MeterCheckActivity.EXTRA_PULL_AREA_NAME,areaName.trim());
                     it.putExtra(cn.tongshi.lookup.metercheck.MeterCheckActivity.EXTRA_PULL_DATABASE_ID,databaseId==null?"":databaseId);
                 }

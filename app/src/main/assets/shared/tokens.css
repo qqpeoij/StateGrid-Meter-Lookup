@@ -1,7 +1,9 @@
-/* Shared Design Tokens v5.0 — Scheme 2 "Precision Instrument Cobalt-Slate"
+/* Shared Design Tokens v5.1 — Multi-Skin Precision Instrument System
+ * Skins: cobalt (default, 工业深蓝) | green (国网锋锐绿) | iron (强光铁黑)
+ * Orthogonal with data-theme (light/dark), data-contrast (normal/high), data-font (5 levels).
  * Single Source of Truth for 电能表速查, 台区核表, and all mini-tools. */
 :root {
-  /* Surfaces */
+  /* Surfaces (Cobalt Default · Light) */
   --ts-bg: #F1F4F8;
   --ts-surface: #FFFFFF;
   --ts-surface-2: #E8EEF5;
@@ -27,12 +29,12 @@
   --ts-primary-border: #B8CFE8;
   --ts-primary-ring: rgba(26, 78, 138, 0.16);
 
-  /* Backward-compatible aliases (mapped to Primary so legacy refs stay synced) */
+  /* Backward-compatible aliases */
   --ts-teal: var(--ts-primary);
   --ts-teal-dark: var(--ts-primary-dark);
   --ts-soft: var(--ts-primary-soft);
 
-  /* Semantic Status Colors (100% channel-separated from Cobalt Primary) */
+  /* Semantic Status Colors */
   --ts-green: #16A34A;
   --ts-green-soft: #DCFCE7;
   --ts-green-border: #86EFAC;
@@ -77,7 +79,46 @@
   --ts-font-scale: 1;
 }
 
-/* Dark Mode — strictly mounted on :root, body, and #app [data-theme="dark"] */
+/* ==================== SKIN: 国网锋锐绿 (Light) ==================== */
+:root[data-skin="green"],
+body[data-skin="green"],
+#app[data-skin="green"] {
+  --ts-bg: #EFF5F3;
+  --ts-surface: #FFFFFF;
+  --ts-surface-2: #E2ECE9;
+  --ts-surface-tint: #F6FAF8;
+  --ts-line: #C6D8D3;
+  --ts-line-soft: #DEEAE6;
+  --ts-primary: #006B5B;
+  --ts-primary-dark: #005044;
+  --ts-primary-btn: #006B5B;
+  --ts-primary-btn-active: #005044;
+  --ts-primary-soft: #E1F3EE;
+  --ts-primary-border: #99CFC1;
+  --ts-primary-ring: rgba(0, 107, 91, 0.16);
+}
+
+/* ==================== SKIN: 强光铁黑 (Light) ==================== */
+:root[data-skin="iron"],
+body[data-skin="iron"],
+#app[data-skin="iron"] {
+  --ts-bg: #EFEFEF;
+  --ts-surface: #FFFFFF;
+  --ts-surface-2: #E4E6E9;
+  --ts-surface-tint: #F7F7F8;
+  --ts-line: #C5CBD3;
+  --ts-line-soft: #DFE3E8;
+  --ts-primary: #18202C;
+  --ts-primary-dark: #090D12;
+  --ts-primary-btn: #18202C;
+  --ts-primary-btn-active: #090D12;
+  --ts-primary-soft: #E8ECEF;
+  --ts-primary-border: #AEB8C4;
+  --ts-primary-ring: rgba(24, 32, 44, 0.16);
+}
+
+/* ==================== DARK MODE (Cobalt Default) ==================== */
+/* Strictly mounted on :root, body, and #app [data-theme="dark"] */
 :root[data-theme="dark"],
 body[data-theme="dark"],
 #app[data-theme="dark"] {
@@ -135,8 +176,47 @@ body[data-theme="dark"],
   --ts-scrim: rgba(4, 7, 12, 0.72);
 }
 
-/* Outdoor Direct-Sunlight High-Contrast Mode */
+/* ==================== SKIN: 国网锋锐绿 (Dark) ==================== */
+:root[data-theme="dark"][data-skin="green"],
+body[data-theme="dark"][data-skin="green"],
+#app[data-theme="dark"][data-skin="green"] {
+  --ts-bg: #0B1210;
+  --ts-surface: #131E1B;
+  --ts-surface-2: #1B2B26;
+  --ts-surface-tint: #101917;
+  --ts-line: #273D36;
+  --ts-line-soft: #1D2E29;
+  --ts-primary: #34D399;
+  --ts-primary-dark: #10B981;
+  --ts-primary-btn: #0D7A66;
+  --ts-primary-btn-active: #0A6151;
+  --ts-primary-soft: #102B24;
+  --ts-primary-border: #225E4F;
+  --ts-primary-ring: rgba(52, 211, 153, 0.24);
+}
+
+/* ==================== SKIN: 强光铁黑 (Dark) ==================== */
+:root[data-theme="dark"][data-skin="iron"],
+body[data-theme="dark"][data-skin="iron"],
+#app[data-theme="dark"][data-skin="iron"] {
+  --ts-bg: #090A0D;
+  --ts-surface: #14161B;
+  --ts-surface-2: #1E222A;
+  --ts-surface-tint: #101216;
+  --ts-line: #2F3540;
+  --ts-line-soft: #222730;
+  --ts-primary: #E2E8F0;
+  --ts-primary-dark: #CBD5E1;
+  --ts-primary-btn: #334155;
+  --ts-primary-btn-active: #475569;
+  --ts-primary-soft: #222832;
+  --ts-primary-border: #4B5565;
+  --ts-primary-ring: rgba(226, 232, 240, 0.22);
+}
+
+/* ==================== HIGH CONTRAST (Light + Skins) ==================== */
 :root[data-contrast="high"],
+body[data-contrast="high"],
 #app[data-contrast="high"] {
   --ts-bg: #E7ECF2;
   --ts-sub: #1E293B;
@@ -149,6 +229,29 @@ body[data-theme="dark"],
   --ts-primary-border: #7BA3CF;
 }
 
+:root[data-contrast="high"][data-skin="green"],
+body[data-contrast="high"][data-skin="green"],
+#app[data-contrast="high"][data-skin="green"] {
+  --ts-bg: #E3EEEA;
+  --ts-line: #7EA59B;
+  --ts-line-soft: #ACC6BF;
+  --ts-primary: #005447;
+  --ts-primary-btn: #005447;
+  --ts-primary-border: #5BA995;
+}
+
+:root[data-contrast="high"][data-skin="iron"],
+body[data-contrast="high"][data-skin="iron"],
+#app[data-contrast="high"][data-skin="iron"] {
+  --ts-bg: #E5E7EB;
+  --ts-line: #7B8594;
+  --ts-line-soft: #AEB6C2;
+  --ts-primary: #090D12;
+  --ts-primary-btn: #090D12;
+  --ts-primary-border: #64748B;
+}
+
+/* ==================== HIGH CONTRAST (Dark + Skins) ==================== */
 :root[data-theme="dark"][data-contrast="high"],
 body[data-theme="dark"][data-contrast="high"],
 #app[data-theme="dark"][data-contrast="high"] {
@@ -162,6 +265,30 @@ body[data-theme="dark"][data-contrast="high"],
   --ts-primary: #79B8FF;
   --ts-primary-btn: #2568B8;
   --ts-primary-border: #4A78AD;
+}
+
+:root[data-theme="dark"][data-contrast="high"][data-skin="green"],
+body[data-theme="dark"][data-contrast="high"][data-skin="green"],
+#app[data-theme="dark"][data-contrast="high"][data-skin="green"] {
+  --ts-bg: #070D0B;
+  --ts-surface: #111D19;
+  --ts-line: #446B60;
+  --ts-line-soft: #2D4D44;
+  --ts-primary: #5EEAD4;
+  --ts-primary-btn: #0F8A73;
+  --ts-primary-border: #368773;
+}
+
+:root[data-theme="dark"][data-contrast="high"][data-skin="iron"],
+body[data-theme="dark"][data-contrast="high"][data-skin="iron"],
+#app[data-theme="dark"][data-contrast="high"][data-skin="iron"] {
+  --ts-bg: #050608;
+  --ts-surface: #121419;
+  --ts-line: #525B6B;
+  --ts-line-soft: #39404D;
+  --ts-primary: #F8FAFC;
+  --ts-primary-btn: #3F4F66;
+  --ts-primary-border: #64748B;
 }
 
 /* 5-Level Internal Font Scaling (App locks Android WebView textZoom=100) */

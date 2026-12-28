@@ -83,8 +83,14 @@ public final class MeterCheckActivity extends Activity {
         applyOverrideConfiguration(override);
     }
 
-    private void applyWindowAppearance(boolean dark) {
-        int bg = dark ? 0xff0c1117 : 0xfff1f4f8;
+    private static int resolveWindowBg(boolean dark, String skin) {
+        if ("green".equals(skin)) return dark ? 0xff0b1210 : 0xffeff5f3;
+        if ("iron".equals(skin)) return dark ? 0xff090a0d : 0xffefefef;
+        return dark ? 0xff0c1117 : 0xfff1f4f8;
+    }
+
+    private void applyWindowAppearance(boolean dark, String skin) {
+        int bg = resolveWindowBg(dark, skin);
         getWindow().setStatusBarColor(bg);
         getWindow().setNavigationBarColor(bg);
         getWindow().getDecorView().setSystemUiVisibility(dark ? 0
@@ -99,17 +105,21 @@ public final class MeterCheckActivity extends Activity {
         String theme = launch != null ? launch.getStringExtra("mc_theme") : "light";
         String contrast = launch != null ? launch.getStringExtra("mc_contrast") : "normal";
         String font = launch != null ? launch.getStringExtra("mc_font") : "normal";
+        String skin = launch != null ? launch.getStringExtra("mc_skin") : "cobalt";
+        String openView = launch != null ? launch.getStringExtra("mc_open_view") : "";
         if (theme == null || theme.isEmpty()) theme = "light";
         if (contrast == null || contrast.isEmpty()) contrast = "normal";
         if (font == null || font.isEmpty()) font = "normal";
+        if (skin == null || skin.isEmpty()) skin = "cobalt";
+        if (openView == null) openView = "";
         boolean dark = "dark".equalsIgnoreCase(theme);
-        applyWindowAppearance(dark);
+        applyWindowAppearance(dark, skin);
 
         db = MeterCheckDb.get(this);
         ScanFeedback.warmup(this);
 
         webView = new WebView(this);
-        webView.setBackgroundColor(dark ? 0xff0c1117 : 0xfff1f4f8);
+        webView.setBackgroundColor(resolveWindowBg(dark, skin));
         WebSettings ws = webView.getSettings();
         ws.setJavaScriptEnabled(true);
         ws.setDomStorageEnabled(true);
@@ -155,7 +165,9 @@ public final class MeterCheckActivity extends Activity {
         webView.addJavascriptInterface(coreBridge, "TSCoreBridge");
         setContentView(webView);
         webView.loadUrl("file:///android_asset/metercheck/index.html?theme=" + Uri.encode(theme)
-                + "&contrast=" + Uri.encode(contrast) + "&font=" + Uri.encode(font));
+                + "&contrast=" + Uri.encode(contrast) + "&font=" + Uri.encode(font)
+                + "&skin=" + Uri.encode(skin)
+                + (openView.isEmpty() ? "" : ("&view=" + Uri.encode(openView))));
 
         handleIncomingShareIntent(getIntent());
         handlePullAreaIntent(getIntent());
@@ -163,17 +175,25 @@ public final class MeterCheckActivity extends Activity {
 
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
-        if (intent != null && (intent.hasExtra("mc_theme") || intent.hasExtra("mc_contrast") || intent.hasExtra("mc_font"))) {
+        if (intent != null && (intent.hasExtra("mc_theme") || intent.hasExtra("mc_contrast") || intent.hasExtra("mc_font") || intent.hasExtra("mc_skin") || intent.hasExtra("mc_open_view"))) {
             String theme = intent.getStringExtra("mc_theme");
             String contrast = intent.getStringExtra("mc_contrast");
             String font = intent.getStringExtra("mc_font");
+            String skin = intent.getStringExtra("mc_skin");
+            String openView = intent.getStringExtra("mc_open_view");
             boolean dark = "dark".equalsIgnoreCase(theme);
-            applyWindowAppearance(dark);
+            String cleanSkin = (skin == null || skin.isEmpty()) ? "cobalt" : skin;
+            applyWindowAppearance(dark, cleanSkin);
             final String js = "try{window.TSUI&&window.TSUI.applyTheme({theme:"
                     + JSONObject.quote(dark ? "dark" : "light")
                     + ",highContrast:" + ("high".equalsIgnoreCase(contrast) ? "true" : "false")
                     + ",fontScale:" + JSONObject.quote(font == null || font.isEmpty() ? "normal" : font)
-                    + "});}catch(e){}";
+                    + ",skin:" + JSONObject.quote(cleanSkin)
+                    + "});"
+                    + (openView != null && !openView.isEmpty()
+                        ? ("window.onAutoOpenView&&window.onAutoOpenView(" + JSONObject.quote(openView) + ");")
+                        : "")
+                    + "}catch(e){}";
             ui.post(() -> { if (webView != null) webView.evaluateJavascript(js, null); });
         }
         handleIncomingShareIntent(intent);

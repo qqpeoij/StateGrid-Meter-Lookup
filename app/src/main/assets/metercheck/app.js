@@ -122,8 +122,8 @@
       try {
         const cfg = JSON.parse(api.getSettings() || "{}");
         $("homeShieldText").textContent = cfg.cloudReady
-          ? "百度云高精度复核已就绪（默认仅传异常数字小切片）"
-          : "离线优先 · 未开启云端时零流量运行";
+          ? "百度云高精度识图在线 · 核对台账本地存储"
+          : "核心台账本地存储 · 可在设置中按需开启百度云识图";
       } catch (e) {}
       renderHome();
     } else if (view === "settings") {
@@ -1366,8 +1366,8 @@
 
     const noNet = !cfg.hasNetworkPermission;
     $("securityStatus").textContent = noNet
-      ? "✓ 本安装包未申请任何联网权限（物理级断网）"
-      : "ℹ 已声明联网权限（仅用于你主动开启的百度云 OCR 接口 aip.baidubce.com；WebView 仍禁止联网；关闭开关即完全离线）";
+      ? "✓ 当前安装包未声明联网权限，仅使用本地能力"
+      : "ℹ 核心核对台账保存在本机；联网权限仅在您主动启用百度云 OCR（aip.baidubce.com）等云服务时按需发起，WebView 界面保持本地加载隔离";
     $("securityStatus").className = "sec-status";
     const perms = Array.isArray(cfg.requestedPermissions) ? cfg.requestedPermissions : [];
     $("permList").innerHTML = perms.map((p) => {
@@ -1755,6 +1755,27 @@
     state.typeFilter = "";
     navigate("workspace");
   };
+  window.onAutoOpenView = (viewName) => {
+    if (viewName === "settings") {
+      navigate("settings");
+      setTimeout(() => {
+        const card = document.querySelector("#view-settings .cloud-card");
+        if (card) {
+          card.scrollIntoView({ behavior: "smooth", block: "center" });
+          card.style.transition = "box-shadow .25s ease, border-color .25s ease";
+          card.style.boxShadow = "0 0 0 3px var(--ts-primary-ring)";
+          card.style.borderColor = "var(--ts-primary)";
+          setTimeout(() => { card.style.boxShadow = ""; card.style.borderColor = ""; }, 1600);
+        }
+      }, 120);
+    }
+  };
   loadTags();
-  navigate("home");
+  let initialView = "home";
+  try {
+    const sp = new URLSearchParams(window.location.search || "");
+    if (sp.get("view") === "settings") initialView = "settings";
+  } catch (e) {}
+  if (initialView === "settings") window.onAutoOpenView("settings");
+  else navigate("home");
 })();
