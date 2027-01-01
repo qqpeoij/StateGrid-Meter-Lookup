@@ -1510,6 +1510,21 @@
   const SETTINGS_CAT_TITLES={display:'外观与显示定制',scan:'扫码与播报规则',field:'外勤偏好与快捷标签',sync:'数据分享与班组同步',services:'地图与识图服务',about:'权限、安全与维护'};
   let activeSettingsCat='';
   let settingsFlashTimer=0;
+  let autoGpsPermWarned=false;
+  let activeRuntimeLogCat='ALL';
+  window.addEventListener('error',e=>{
+    try{
+      const m=String((e&&e.message)||'JS Error')+(e&&e.lineno?(' @L'+e.lineno):'');
+      if(window.Android&&typeof window.Android.logJsError==='function')window.Android.logJsError(m);
+    }catch(_){}
+  });
+  window.addEventListener('unhandledrejection',e=>{
+    try{
+      const r=e&&e.reason;
+      const m='PromiseRejected: '+String(r&&r.message?r.message:r||'unknown');
+      if(window.Android&&typeof window.Android.logJsError==='function')window.Android.logJsError(m);
+    }catch(_){}
+  });
   function updateSettingsCategorySummaries(){
     const setBadge=(id,text,tone)=>{
       const el=$(id);if(!el)return;
@@ -1575,7 +1590,7 @@
     {id:'app-lock',title:'应用锁（PIN 密码与指纹解锁）',sub:'防止手机借出遗失泄露台账与客户电话',cat:'about',anchor:'sr-app-lock',py:'yingyongsuo mima pin zhiwen mianrong anquan yys mm zw lock',val:()=>appLockState.enabled?'已开启':'未开启'},
     {id:'privacy',title:'隐私政策与权限说明',sub:'查看本地存储原则与按需联网服务说明',cat:'about',anchor:'sr-privacy',py:'yinsi zhengce quanxian shuoming ys zc privacy',val:()=>'查看'},
     {id:'update',title:'检查更新与自动检测新版',sub:'检测新版本与打开蒲公英官方下载页',cat:'about',anchor:'sr-auto-update',py:'gengxin xinban pugongying xiazai gx xb pgy update',val:()=>nativeSettings.autoCheckUpdate!==false?'自动检测':'手动'},
-    {id:'crash',title:'问题反馈与崩溃日志',sub:'一键分享诊断日志或清空历史崩溃记录',cat:'about',anchor:'sr-crash',py:'fankui bengkui rizhi zhenduan fk bk rz crash log',val:()=>'日志'},
+    {id:'crash',title:'运行日志与问题反馈（诊断报告）',sub:'查看近期定位/扫码/同步/异常运行日志，一键分享脱敏报告文件',cat:'about',anchor:'sr-crash',py:'yunxing rizhi fankui bengkui zhenduan baogao dingwei yxrz rz fk bk zd crash log',val:()=>'日志'},
     {id:'cache',title:'清理导入临时解析缓存',sub:'释放表格导入临时残余，不影响台账与备注',cat:'about',anchor:'sr-clear-cache',py:'huancun qingli linshi shifang hc ql cache clear',val:()=>'清理'},
     {id:'reset',title:'恢复默认外观与扫码设置',sub:'重置皮肤、字号、深色与扫码反馈（不删数据）',cat:'about',anchor:'sr-reset',py:'huifu moren chongzhi hf mr cz reset',val:()=>'重置'},
     {id:'onboarding',title:'重新查看新手引导',sub:'3 屏速览模板导入、扫码导航与隐私机制',cat:'about',anchor:'sr-onboarding',py:'xinshou yindao jiaocheng bangzhu xs yd jc help',val:()=>'3屏'}
@@ -1666,7 +1681,7 @@
   if($('settings-cmdk-clear'))$('settings-cmdk-clear').onclick=()=>{$('settings-cmdk-input').value='';filterSettingsCmdk();$('settings-cmdk-input').focus();};
   document.querySelectorAll('[data-open-set-cat]').forEach(btn=>btn.onclick=()=>{activeSettingsCat=btn.dataset.openSetCat||'';syncSettingsView();});
   if($('settings-sub-back'))$('settings-sub-back').onclick=()=>{activeSettingsCat='';syncSettingsView();};
-  function switchTab(tab){if(busy())return;if($('view-survey'))$('view-survey').classList.add('hidden');if(!['query','history','data','sponsor','settings'].includes(tab))tab='query';if(homeChromeCollapsed||chromeAnimating){if(tab==='query')$('results-scroll').scrollTop=0;setHomeChromeCollapsed(false,true)}state.tab=tab;['query','history','data','sponsor','settings'].forEach(t=>$('view-'+t).classList.toggle('hidden',t!==tab));document.querySelectorAll('[data-tab]').forEach(el=>{const active=el.dataset.tab===tab;el.classList.toggle('active',active);if(active)el.setAttribute('aria-current','page');else el.removeAttribute('aria-current')});if(tab!=='query')$('search-input').blur();updateBackToTop();save();if(ready&&tab==='history')refreshHistory();if(tab==='data'){if(ready){refreshStats();refreshDiagnostics();}refreshDatabases();refreshCoreStatusCard();}if(tab==='sponsor')renderToolbox();if(tab==='settings'){if($('settings-cmdk-input'))$('settings-cmdk-input').value='';activeSettingsCat='';if(ready){refreshNativeSettings();send('getPermissionsStatus',[]);}renderCustomTagsSettings();renderDetailAndTaskPrefs();syncSettingsUI();syncSettingsView();}}
+  function switchTab(tab){if(busy())return;if($('view-survey'))$('view-survey').classList.add('hidden');if(!['query','history','data','sponsor','settings'].includes(tab))tab='query';if(homeChromeCollapsed||chromeAnimating){if(tab==='query')$('results-scroll').scrollTop=0;setHomeChromeCollapsed(false,true)}state.tab=tab;['query','history','data','sponsor','settings'].forEach(t=>$('view-'+t).classList.toggle('hidden',t!==tab));document.querySelectorAll('[data-tab]').forEach(el=>{const active=el.dataset.tab===tab;el.classList.toggle('active',active);if(active)el.setAttribute('aria-current','page');else el.removeAttribute('aria-current')});if(tab!=='query')$('search-input').blur();updateBackToTop();save();if(ready&&tab==='history')refreshHistory();if(tab==='data'){if(ready){refreshStats();refreshDiagnostics();}refreshDatabases();refreshCoreStatusCard();}if(tab==='sponsor')renderToolbox();if(tab==='settings'){if($('settings-cmdk-input'))$('settings-cmdk-input').value='';activeSettingsCat='';if(ready){refreshNativeSettings();send('getPermissionsStatus',[]);send('getCrashStatus',[]);}renderCustomTagsSettings();renderDetailAndTaskPrefs();syncSettingsUI();syncSettingsView();}}
   function openInputModal(opts,onConfirm){
     modalReturnFocus=document.activeElement;
     inputModalHandler=onConfirm;
@@ -2473,8 +2488,10 @@
     if(event.type==='updateChecked'){const box=$('update-check-status');if(box)box.classList.remove('hidden');if(event.error){if(box)box.textContent='检查更新失败：'+String(event.error);toast('检查更新失败，可点右侧打开蒲公英下载页');return}const st=data&&data.status||'';if(st==='available'){if(box)box.textContent='发现新版本 v'+String(data.versionName||'')+'，已弹出更新提示（可在蒲公英下载）。';}else if(st==='latest'){if(box)box.textContent='当前已是最新版本 v'+String(data.currentVersionName||data.versionName||'3.0.0');toast('当前已是最新版本');}else{const msg=String(data&&data.message||'请检查网络连接后重试');if(box)box.textContent='暂未获取到版本信息：'+msg;toast('暂未获取到更新信息，可点右侧打开蒲公英');}return}
     if(event.type==='notesBackupImported'){if(event.error)toast(String(event.error));else if(data&&data.cancelled)toast('已取消导入备注包');else{const m=Number(data&&data.imported||0)+Number(data&&data.updated||0),s=Number(data&&data.skipped||0),u=Number(data&&data.unmatched||0),loc=Number(data&&data.locationsImported||0);toast('已恢复 '+m+' 条备注'+(loc?'、'+loc+' 个表箱坐标':'')+(s?'，跳过 '+s+' 条':'')+(u?'，未匹配 '+u+' 条':''));refreshStats();refreshDiagnostics();refreshDatabases();search(false);}return}
     if(event.type==='remoteNotice'){if(data&&data.id&&(data.title||data.content)){activeNotice=data;const b=$('remote-notice-banner');if(b){$('remote-notice-title').textContent=data.title||'通知';$('remote-notice-content').textContent=data.content||'';const lk=$('remote-notice-link');if(lk)lk.classList.toggle('hidden',!data.url);b.classList.remove('hidden');}}return}
-    if(event.type==='crashStatus'){const el=$('crash-status-note');if(el&&data){const cnt=Number(data.count||0);el.textContent=cnt>0?'检测到 '+cnt+' 条本地崩溃日志（不含台账），可一键分享给作者':'运行正常 · 暂无崩溃记录';}return}
-    if(event.type==='crashCleared'){toast('已清理 '+Number(data&&data.cleared||0)+' 条崩溃日志');send('getCrashStatus',[]);return}
+    if(event.type==='crashStatus'){const el=$('crash-status-note');if(el&&data){const cnt=Number(data.count||0),rt=Number(data.runtimeCount||0);const kb=Math.max(0,Math.round(Number(data.runtimeBytes||0)/1024));el.textContent='运行日志 '+rt+' 条（'+kb+' KB） · 崩溃记录 '+cnt+' 条（源头脱敏，不含台账隐私）';}return}
+    if(event.type==='runtimeLogs'){if(event.error){toast('读取运行日志失败：'+String(event.error));return}renderRuntimeLogsModal(data||{});return}
+    if(event.type==='diagnosticSummary'){if(event.error){toast('生成诊断摘要失败：'+String(event.error));return}if(data&&data.text)copy(String(data.text),'诊断报告摘要已复制，可直接粘贴发微信');return}
+    if(event.type==='crashCleared'){toast('已清空全部崩溃与运行诊断日志');send('getCrashStatus',[]);if($('runtime-logs-modal')&&!$('runtime-logs-modal').classList.contains('hidden'))loadRuntimeLogs();return}
     if(event.type==='appLockStatus'){if(event.error){toast(String(event.error));return}if(data){appLockState=data;setPill('setting-app-lock',!!data.enabled,'已开启','未开启');const bioRow=$('row-lock-bio');if(bioRow)bioRow.classList.toggle('hidden',!(data.enabled&&data.biometricSupported));setPill('setting-lock-bio',!!data.biometric,'已开启','已关闭');}return}
     if(event.type==='boxLocationSaved'){if($('gnss-modal'))$('gnss-modal').classList.add('hidden');if(event.error){toast(String(event.error),{type:'error'});return}if(data&&currentDetail){currentDetail.boxLocation=data;renderDetail(currentDetail);toast('高精度 GPS 坐标已保存（已绑定户号，换表不丢）',{type:'success'});scheduleAutoWebDavSync();}return}
     if(event.type==='gnssProgress'){handleGnssProgressEvent(event.error,data);return}
@@ -2492,7 +2509,64 @@
       else loadSurveyProjects();
       return;
     }
-    if(event.type==='autoGpsRecorded'){if(data&&data.saved&&data.addedAlt){const d=Number(data.distanceMeters||0);const distTxt=d>=1000?((d/1000).toFixed(1)+' 公里'):(d+' 米');const lbl=data.location&&data.location.label?(' · '+data.location.label):'';toast('检测到位置偏差约 '+distTxt+'，已保留原位置并新增备选位置'+lbl);if(currentDetail&&Array.isArray(data.allLocations)&&data.allLocations.length){const base=data.allLocations[0].boxAsset;if(currentDetail.boxAsset===base||('meter:'+currentDetail.asset)===base){currentDetail.boxLocation=data.allLocations[0];currentDetail.altLocations=data.allLocations.slice(1);renderDetail(currentDetail);}}scheduleAutoWebDavSync();return}if(data&&data.saved&&data.location){const acc=Math.round(Number(data.location.accuracy||0));const lbl=data.location.label?(' · '+data.location.label):'';toast('已自动记录 GPS 定位'+lbl+(acc>0?'（±'+acc+'m）':''));if(currentDetail&&(currentDetail.boxAsset===data.location.boxAsset||('meter:'+currentDetail.asset)===data.location.boxAsset)){currentDetail.boxLocation=data.location;renderDetail(currentDetail);}scheduleAutoWebDavSync();}return}
+    if(event.type==='autoGpsRecorded'){
+      if(data&&data.skipped){
+        const rc=String(data.reasonCode||'');
+        if(!autoGpsPermWarned&&(rc==='gps_disabled'||rc==='coarse_only'||rc==='no_permission')){
+          autoGpsPermWarned=true;
+          if(rc==='gps_disabled')toast('手机未开定位开关，本次扫码未自动记录 GPS（开启系统定位即可）');
+          else if(rc==='coarse_only')toast('当前仅授予模糊位置，扫码无法自动定位（请去设置→权限开启确切位置）');
+          else toast('尚未授予定位权限，本次扫码未自动记录 GPS（可去设置→权限体检开启）');
+        }
+        return;
+      }
+      const patchRowsGps=(locKeyCandidate)=>{
+        const lk=String(locKeyCandidate||'').trim().toLowerCase();
+        if(!lk||!Array.isArray(currentRows)||!currentRows.length)return;
+        let touched=false;
+        currentRows.forEach(raw=>{
+          const n=normalize(raw);
+          const rk=(n.boxAsset||(n.asset?('meter:'+n.asset):'')).toLowerCase();
+          const mk=n.asset?('meter:'+n.asset).toLowerCase():'';
+          if(rk===lk||mk===lk||(n.boxAsset&&n.boxAsset.toLowerCase()===lk)){
+            if(!raw.hasGps){raw.hasGps=true;touched=true;}
+          }
+        });
+        if(touched)renderRows();
+      };
+      if(data&&data.saved&&data.addedAlt){
+        const d=Number(data.distanceMeters||0);
+        const distTxt=d>=1000?((d/1000).toFixed(1)+' 公里'):(d+' 米');
+        const lbl=data.location&&data.location.label?(' · '+data.location.label):'';
+        toast('检测到位置偏差约 '+distTxt+'，已保留原位置并新增备选位置'+lbl);
+        if(currentDetail&&Array.isArray(data.allLocations)&&data.allLocations.length){
+          const base=data.allLocations[0].boxAsset;
+          if(currentDetail.boxAsset===base||('meter:'+currentDetail.asset)===base){
+            currentDetail.boxLocation=data.allLocations[0];
+            currentDetail.altLocations=data.allLocations.slice(1);
+            renderDetail(currentDetail);
+          }
+        }
+        patchRowsGps(data.locKey||(data.location&&data.location.boxAsset));
+        scheduleAutoWebDavSync();
+        return;
+      }
+      if(data&&data.saved&&data.location){
+        const acc=Math.round(Number(data.location.accuracy||0));
+        const lbl=data.location.label?(' · '+data.location.label):'';
+        const srcTxt=data.source==='network'?'网络兜底':'卫星';
+        if(!data.isUpgrade){
+          toast('已自动记录 GPS（'+srcTxt+(acc>0?' ±'+acc+'m':'')+'）'+lbl);
+        }
+        if(currentDetail&&(currentDetail.boxAsset===data.location.boxAsset||('meter:'+currentDetail.asset)===data.location.boxAsset)){
+          currentDetail.boxLocation=data.location;
+          renderDetail(currentDetail);
+        }
+        patchRowsGps(data.locKey||data.location.boxAsset);
+        scheduleAutoWebDavSync();
+      }
+      return;
+    }
     if(event.type==='webDavSaved'){if(event.error){toast('配置保存或测试失败：'+String(event.error));if($('webdav-status'))$('webdav-status').textContent='连接失败：'+String(event.error);return}if(data&&data.settings){nativeSettings=Object.assign({},nativeSettings,data.settings);syncSettingsUI();}if($('webdav-pass'))$('webdav-pass').value='';toast('坚果云 / WebDAV 配置已保存并连接成功');return}
     if(event.type==='webDavConfigImported'){if(event.error){toast('二维码导入失败：'+String(event.error));return}if(data&&data.settings){nativeSettings=Object.assign({},nativeSettings,data.settings);syncSettingsUI();}toast('已通过二维码导入坚果云同步配置并验证连通');if(state.tab==='query')send('syncWebDavNow',[state.databaseId]);return}
     if(event.type==='webDavTested'){if(event.error){toast('连接失败：'+String(event.error));return}toast('WebDAV 连通正常（目录内 '+Number(data&&data.fileCount||0)+' 个同步包）');return}
@@ -2654,7 +2728,7 @@
   window.onScanAvailable=function(){if(ready&&!busy()){if(pendingBarcode)drainPendingBarcode();else if(Array.isArray(pendingBatch)&&pendingBatch.length)drainPendingBatch();else native('consumeScan')}};
   window.persistState=function(){if(state.query.trim()&&total>0)pushRecentQuery(state.query,state.mode);state.scroll=$('results-scroll').scrollTop;saveNow()};
   window.onAfterDial=function(){if(state.dialNudge&&!$('detail').classList.contains('hidden')&&currentDetail){dialNudgeActive=true;renderDetail(currentDetail);}};
-  window.handleBack=function(){if(busy())return true;if(!$('confirm-modal').classList.contains('hidden')){$('confirm-modal').classList.add('hidden');return true}if(!$('input-modal').classList.contains('hidden')){closeInputModal();return true}if($('survey-more-menu')&&!$('survey-more-menu').classList.contains('hidden')){$('survey-more-menu').classList.add('hidden');if($('survey-more-btn'))$('survey-more-btn').setAttribute('aria-expanded','false');return true}if($('sv-trash-modal')&&!$('sv-trash-modal').classList.contains('hidden')){$('sv-trash-modal').classList.add('hidden');return true}if($('sv-leave-modal')&&!$('sv-leave-modal').classList.contains('hidden')){$('sv-leave-modal').classList.add('hidden');return true}if($('sv-collab-modal')&&!$('sv-collab-modal').classList.contains('hidden')){$('sv-collab-modal').classList.add('hidden');return true}if($('sv-area-pick-modal')&&!$('sv-area-pick-modal').classList.contains('hidden')){$('sv-area-pick-modal').classList.add('hidden');return true}if($('sv-missing-modal')&&!$('sv-missing-modal').classList.contains('hidden')){$('sv-missing-modal').classList.add('hidden');return true}if($('pin-tuner-modal')&&!$('pin-tuner-modal').classList.contains('hidden')){$('pin-tuner-modal').classList.add('hidden');return true}if($('gnss-modal')&&!$('gnss-modal').classList.contains('hidden')){cancelGnssModal();return true}if($('survey-slot-modal')&&!$('survey-slot-modal').classList.contains('hidden')){$('survey-slot-modal').classList.add('hidden');return true}if($('ovital-modal')&&!$('ovital-modal').classList.contains('hidden')){$('ovital-modal').classList.add('hidden');return true}if($('cat-tags-modal')&&!$('cat-tags-modal').classList.contains('hidden')){$('cat-tags-modal').classList.add('hidden');return true}if($('task-add-modal')&&!$('task-add-modal').classList.contains('hidden')){$('task-add-modal').classList.add('hidden');return true}if($('detail-copy-menu')&&!$('detail-copy-menu').classList.contains('hidden')){$('detail-copy-menu').classList.add('hidden');if($('detail-copy-toggle'))$('detail-copy-toggle').setAttribute('aria-expanded','false');return true}if($('detail-more-menu')&&!$('detail-more-menu').classList.contains('hidden')){$('detail-more-menu').classList.add('hidden');if($('detail-more-btn'))$('detail-more-btn').setAttribute('aria-expanded','false');return true}if($('box-photo-overlay')&&!$('box-photo-overlay').classList.contains('hidden')){$('box-photo-overlay').classList.add('hidden');return true}if($('photo-overlay')&&!$('photo-overlay').classList.contains('hidden')){$('photo-overlay').classList.add('hidden');return true}if($('field-edit-modal')&&!$('field-edit-modal').classList.contains('hidden')){$('field-edit-modal').classList.add('hidden');activeFieldEdit=null;return true}if($('box-profile-modal')&&!$('box-profile-modal').classList.contains('hidden')){$('box-profile-modal').classList.add('hidden');return true}if($('tail-keypad-modal')&&!$('tail-keypad-modal').classList.contains('hidden')){$('tail-keypad-modal').classList.add('hidden');return true}if($('sms-template-modal')&&!$('sms-template-modal').classList.contains('hidden')){$('sms-template-modal').classList.add('hidden');return true}if($('area-stats-modal')&&!$('area-stats-modal').classList.contains('hidden')){$('area-stats-modal').classList.add('hidden');return true}if($('snapshots-modal')&&!$('snapshots-modal').classList.contains('hidden')){$('snapshots-modal').classList.add('hidden');return true}if($('task-import-modal')&&!$('task-import-modal').classList.contains('hidden')){$('task-import-modal').classList.add('hidden');return true}if($('nearby-modal')&&!$('nearby-modal').classList.contains('hidden')){$('nearby-modal').classList.add('hidden');return true}if($('net-status-modal')&&!$('net-status-modal').classList.contains('hidden')){$('net-status-modal').classList.add('hidden');return true}if($('privacy-modal')&&!$('privacy-modal').classList.contains('hidden')){$('privacy-modal').classList.add('hidden');return true}if($('tasks-modal')&&!$('tasks-modal').classList.contains('hidden')){$('tasks-modal').classList.add('hidden');return true}if($('onboarding-modal')&&!$('onboarding-modal').classList.contains('hidden')){finishOnboarding();return true}if($('diff-modal')&&!$('diff-modal').classList.contains('hidden')){$('diff-modal').classList.add('hidden');return true}if(!$('migrate-modal').classList.contains('hidden')){closeMigrateModal();return true}if(!$('note-modal').classList.contains('hidden')){closeNoteModal();return true}if(!$('input-modal').classList.contains('hidden')){closeInputModal();return true}if(!$('advanced-modal').classList.contains('hidden')){closeAdvanced(false);return true}if(!$('qr-overlay').classList.contains('hidden')){$('qr-overlay').classList.add('hidden');return true;}if(!$('confirm-modal').classList.contains('hidden')){$('confirm-modal').classList.add('hidden');return true}if(!$('detail').classList.contains('hidden')){closeDetail();return true}if($('view-survey')&&!$('view-survey').classList.contains('hidden')){handleSurveyBack();return true}if(state.tab!=='query'){if(state.tab==='settings'&&$('settings-cmdk-input')&&$('settings-cmdk-input').value.trim()){$('settings-cmdk-input').value='';syncSettingsView();return true}if(state.tab==='settings'&&activeSettingsCat){activeSettingsCat='';syncSettingsView();return true}switchTab('query');return true}if(state.query.trim()){if(total>0)pushRecentQuery(state.query,state.mode);state.query='';if(state.mode==='scan'||state.mode==='boxExact')state.mode='all';$('search-input').value='';searchInputFocused=false;$('search-input').blur();updateFilters();search(false);return true}window.persistState();return false};
+  window.handleBack=function(){if(busy())return true;if(!$('confirm-modal').classList.contains('hidden')){$('confirm-modal').classList.add('hidden');return true}if(!$('input-modal').classList.contains('hidden')){closeInputModal();return true}if($('survey-more-menu')&&!$('survey-more-menu').classList.contains('hidden')){$('survey-more-menu').classList.add('hidden');if($('survey-more-btn'))$('survey-more-btn').setAttribute('aria-expanded','false');return true}if($('sv-trash-modal')&&!$('sv-trash-modal').classList.contains('hidden')){$('sv-trash-modal').classList.add('hidden');return true}if($('sv-leave-modal')&&!$('sv-leave-modal').classList.contains('hidden')){$('sv-leave-modal').classList.add('hidden');return true}if($('sv-collab-modal')&&!$('sv-collab-modal').classList.contains('hidden')){$('sv-collab-modal').classList.add('hidden');return true}if($('sv-area-pick-modal')&&!$('sv-area-pick-modal').classList.contains('hidden')){$('sv-area-pick-modal').classList.add('hidden');return true}if($('sv-missing-modal')&&!$('sv-missing-modal').classList.contains('hidden')){$('sv-missing-modal').classList.add('hidden');return true}if($('pin-tuner-modal')&&!$('pin-tuner-modal').classList.contains('hidden')){$('pin-tuner-modal').classList.add('hidden');return true}if($('gnss-modal')&&!$('gnss-modal').classList.contains('hidden')){cancelGnssModal();return true}if($('survey-slot-modal')&&!$('survey-slot-modal').classList.contains('hidden')){$('survey-slot-modal').classList.add('hidden');return true}if($('ovital-modal')&&!$('ovital-modal').classList.contains('hidden')){$('ovital-modal').classList.add('hidden');return true}if($('cat-tags-modal')&&!$('cat-tags-modal').classList.contains('hidden')){$('cat-tags-modal').classList.add('hidden');return true}if($('task-add-modal')&&!$('task-add-modal').classList.contains('hidden')){$('task-add-modal').classList.add('hidden');return true}if($('detail-copy-menu')&&!$('detail-copy-menu').classList.contains('hidden')){$('detail-copy-menu').classList.add('hidden');if($('detail-copy-toggle'))$('detail-copy-toggle').setAttribute('aria-expanded','false');return true}if($('detail-more-menu')&&!$('detail-more-menu').classList.contains('hidden')){$('detail-more-menu').classList.add('hidden');if($('detail-more-btn'))$('detail-more-btn').setAttribute('aria-expanded','false');return true}if($('box-photo-overlay')&&!$('box-photo-overlay').classList.contains('hidden')){$('box-photo-overlay').classList.add('hidden');return true}if($('photo-overlay')&&!$('photo-overlay').classList.contains('hidden')){$('photo-overlay').classList.add('hidden');return true}if($('field-edit-modal')&&!$('field-edit-modal').classList.contains('hidden')){$('field-edit-modal').classList.add('hidden');activeFieldEdit=null;return true}if($('box-profile-modal')&&!$('box-profile-modal').classList.contains('hidden')){$('box-profile-modal').classList.add('hidden');return true}if($('tail-keypad-modal')&&!$('tail-keypad-modal').classList.contains('hidden')){$('tail-keypad-modal').classList.add('hidden');return true}if($('sms-template-modal')&&!$('sms-template-modal').classList.contains('hidden')){$('sms-template-modal').classList.add('hidden');return true}if($('area-stats-modal')&&!$('area-stats-modal').classList.contains('hidden')){$('area-stats-modal').classList.add('hidden');return true}if($('snapshots-modal')&&!$('snapshots-modal').classList.contains('hidden')){$('snapshots-modal').classList.add('hidden');return true}if($('task-import-modal')&&!$('task-import-modal').classList.contains('hidden')){$('task-import-modal').classList.add('hidden');return true}if($('nearby-modal')&&!$('nearby-modal').classList.contains('hidden')){$('nearby-modal').classList.add('hidden');return true}if($('runtime-logs-modal')&&!$('runtime-logs-modal').classList.contains('hidden')){$('runtime-logs-modal').classList.add('hidden');return true}if($('net-status-modal')&&!$('net-status-modal').classList.contains('hidden')){$('net-status-modal').classList.add('hidden');return true}if($('privacy-modal')&&!$('privacy-modal').classList.contains('hidden')){$('privacy-modal').classList.add('hidden');return true}if($('tasks-modal')&&!$('tasks-modal').classList.contains('hidden')){$('tasks-modal').classList.add('hidden');return true}if($('onboarding-modal')&&!$('onboarding-modal').classList.contains('hidden')){finishOnboarding();return true}if($('diff-modal')&&!$('diff-modal').classList.contains('hidden')){$('diff-modal').classList.add('hidden');return true}if(!$('migrate-modal').classList.contains('hidden')){closeMigrateModal();return true}if(!$('note-modal').classList.contains('hidden')){closeNoteModal();return true}if(!$('input-modal').classList.contains('hidden')){closeInputModal();return true}if(!$('advanced-modal').classList.contains('hidden')){closeAdvanced(false);return true}if(!$('qr-overlay').classList.contains('hidden')){$('qr-overlay').classList.add('hidden');return true;}if(!$('confirm-modal').classList.contains('hidden')){$('confirm-modal').classList.add('hidden');return true}if(!$('detail').classList.contains('hidden')){closeDetail();return true}if($('view-survey')&&!$('view-survey').classList.contains('hidden')){handleSurveyBack();return true}if(state.tab!=='query'){if(state.tab==='settings'&&$('settings-cmdk-input')&&$('settings-cmdk-input').value.trim()){$('settings-cmdk-input').value='';syncSettingsView();return true}if(state.tab==='settings'&&activeSettingsCat){activeSettingsCat='';syncSettingsView();return true}switchTab('query');return true}if(state.query.trim()){if(total>0)pushRecentQuery(state.query,state.mode);state.query='';if(state.mode==='scan'||state.mode==='boxExact')state.mode='all';$('search-input').value='';searchInputFocused=false;$('search-input').blur();updateFilters();search(false);return true}window.persistState();return false};
   $('search-input').value=state.query;updateFilters();switchTab(state.tab);
   $('search-input').addEventListener('compositionstart',()=>{isComposing=true});
   $('search-input').addEventListener('compositionend',e=>{isComposing=false;state.query=e.target.value;queueSearch()});
@@ -3402,8 +3476,46 @@
     }
   };
   if($('setting-lock-bio'))$('setting-lock-bio').onclick=()=>send('setAppLockBiometric',[!appLockState.biometric]);
+  const RT_CAT_LABELS={GPS:'定位',SCAN:'扫码',SYNC:'同步',ERR:'异常',SYS:'系统'};
+  function renderRuntimeLogsModal(payload){
+    const meta=$('rt-logs-meta'),list=$('rt-logs-list');
+    const entries=Array.isArray(payload&&payload.entries)?payload.entries:[];
+    const totalN=Number(payload&&payload.totalCount||0);
+    const kb=Math.max(0,Math.round(Number(payload&&payload.fileBytes||0)/1024));
+    if(meta)meta.textContent='近期记录 '+totalN+' 条（本地 '+kb+' KB）· 源头脱敏，不含台账隐私与精确经纬度';
+    if(!list)return;
+    if(!entries.length){
+      list.innerHTML='<div class="migrate-empty">该分类下暂无运行日志记录</div>';
+      return;
+    }
+    list.innerHTML=entries.map(e=>{
+      const lvl=e.lvl==='E'?'E':(e.lvl==='W'?'W':'I');
+      const catLbl=RT_CAT_LABELS[e.cat]||e.cat||'系统';
+      const ts=(e.date?String(e.date).slice(5)+' ':'')+String(e.time||'').slice(0,8);
+      return '<div class="rt-log-row lvl-'+lvl+'">'
+        +'<div class="rt-log-head"><span class="rt-log-cat">'+esc(catLbl)+(lvl==='E'?'·错':(lvl==='W'?'·警':''))+'</span><span class="rt-log-time">'+esc(ts)+'</span></div>'
+        +'<div class="rt-log-msg">'+esc(e.msg||'')+'</div></div>';
+    }).join('');
+  }
+  function loadRuntimeLogs(){
+    document.querySelectorAll('[data-rt-cat]').forEach(b=>b.classList.toggle('active',b.dataset.rtCat===activeRuntimeLogCat));
+    if($('rt-logs-list'))$('rt-logs-list').innerHTML='<div class="migrate-empty">正在读取本地运行日志…</div>';
+    send('getRuntimeLogs',[activeRuntimeLogCat,160]);
+  }
+  function openRuntimeLogsModal(){
+    activeRuntimeLogCat='ALL';
+    if($('runtime-logs-modal'))$('runtime-logs-modal').classList.remove('hidden');
+    loadRuntimeLogs();
+  }
   if($('share-feedback'))$('share-feedback').onclick=()=>native('shareFeedback');
+  if($('view-runtime-logs'))$('view-runtime-logs').onclick=openRuntimeLogsModal;
+  if($('copy-feedback-summary'))$('copy-feedback-summary').onclick=()=>send('copyDiagnosticSummary',[]);
   if($('clear-crash-logs'))$('clear-crash-logs').onclick=()=>send('clearCrashLogs',[]);
+  document.querySelectorAll('[data-rt-cat]').forEach(btn=>btn.onclick=()=>{activeRuntimeLogCat=btn.dataset.rtCat||'ALL';loadRuntimeLogs();});
+  if($('rt-logs-refresh'))$('rt-logs-refresh').onclick=loadRuntimeLogs;
+  if($('rt-logs-share'))$('rt-logs-share').onclick=()=>native('shareFeedback');
+  if($('rt-logs-close'))$('rt-logs-close').onclick=()=>$('runtime-logs-modal').classList.add('hidden');
+  if($('runtime-logs-modal'))$('runtime-logs-modal').addEventListener('click',e=>{if(e.target===$('runtime-logs-modal'))$('runtime-logs-modal').classList.add('hidden');});
   $('setting-clear-cache').onclick=()=>send('clearImportCache',[]);
   $('setting-reset-defaults').onclick=()=>openConfirmDialog('恢复默认设置？','仅重置字体大小、深色模式、扫码提示音与外勤偏好。<br>本地数据库、历史查询与备注完整保留。','恢复默认',resetAllDefaults);
   if($('open-notice'))$('open-notice').onclick=()=>native('showNotice');

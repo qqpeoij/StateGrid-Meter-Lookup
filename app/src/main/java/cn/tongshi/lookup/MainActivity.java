@@ -122,11 +122,14 @@ public class MainActivity extends Activity {
         store=new DataStore(getApplicationContext());
         activeDataStore=store;
         searchExecutor.execute(()->{
+            long t0=SystemClock.elapsedRealtime();
             try{
                 store.ensureSeed();
                 store.warmSearchIndex();
+                AppLogger.i(AppLogger.CAT_SYS,"冷启动预热完成 ms="+(SystemClock.elapsedRealtime()-t0));
             }catch(Exception|LinkageError e){
                 seedError=message(e);
+                AppLogger.e(AppLogger.CAT_ERR,"冷启动预热失败",e);
             }
         });
         if(state!=null){
@@ -164,13 +167,25 @@ public class MainActivity extends Activity {
         settings.setDomStorageEnabled(true); settings.setAllowFileAccess(false); settings.setAllowContentAccess(false);
         settings.setBlockNetworkLoads(true); settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         settings.setTextZoom(100); settings.setJavaScriptCanOpenWindowsAutomatically(false); settings.setSupportMultipleWindows(false);
+        web.setWebChromeClient(new WebChromeClient(){
+            @Override public boolean onConsoleMessage(ConsoleMessage cm){
+                if(cm!=null&&cm.messageLevel()==ConsoleMessage.MessageLevel.ERROR){
+                    AppLogger.e(AppLogger.CAT_ERR,"WebViewConsole L"+cm.lineNumber()+": "+cm.message());
+                }
+                return super.onConsoleMessage(cm);
+            }
+        });
         web.addJavascriptInterface(new Bridge(),"Android");
         coreBridge=new cn.tongshi.lookup.core.bridge.BridgeRouter(this,web)
-                .register("system.info",params->new JSONObject()
-                        .put("version","4.6.2")
+                .register("system.info",params->{
+                    String ver="5.1.1";
+                    try{ver=getPackageManager().getPackageInfo(getPackageName(),0).versionName;}catch(Throwable ignored){}
+                    return new JSONObject()
+                        .put("version",ver)
                         .put("schemaVersion",cn.tongshi.lookup.core.db.SchemaMigrations.TARGET_SCHEMA_VERSION)
                         .put("sdkInt",Build.VERSION.SDK_INT)
-                        .put("meterCheckPrefix",cn.tongshi.lookup.metercheck.MeterCheckSettings.getGlobalPrefixes(MainActivity.this)))
+                        .put("meterCheckPrefix",cn.tongshi.lookup.metercheck.MeterCheckSettings.getGlobalPrefixes(MainActivity.this));
+                })
                 .register("card.setCols",params->store.setHomeCardColumns(params.optString("colsCsv","")))
                 .register("card.getCols",params->store.getHomeCardColumns())
                 .register("media.stats",params->cn.tongshi.lookup.core.media.MediaStoreManager.getStorageStats(MainActivity.this))
@@ -982,6 +997,7 @@ public class MainActivity extends Activity {
                 if(destroyed)return;
                 try{
                     AppSettings.updateFromJson(MainActivity.this,json);
+                    AppLogger.i(AppLogger.CAT_SYS,"更新原生设置："+json);
                     applyAudioStreamControl();
                     ScanSoundPlayer.warmup(MainActivity.this);
                     send("nativeSettings",id,buildNativeSettingsJson(),null);
@@ -1030,8 +1046,14 @@ public class MainActivity extends Activity {
         @JavascriptInterface public void testAmapKey(String key,String id){
             final String target=(key==null||key.trim().isEmpty())?AppSettings.amapWebKey(MainActivity.this):key.trim();
             new Thread(()->{
-                try{send("amapKeyTested",id,AmapService.testKey(target),null);}
-                catch(Exception e){send("amapKeyTested",id,null,message(e));}
+                try{
+                    JSONObject res=AmapService.testKey(target);
+                    AppLogger.i(AppLogger.CAT_SYNC,"高德 Key 连通测试："+res.optString("message","ok"));
+                    send("amapKeyTested",id,res,null);
+                }catch(Exception e){
+                    AppLogger.w(AppLogger.CAT_SYNC,"高德 Key 连通测试失败："+message(e));
+                    send("amapKeyTested",id,null,message(e));
+                }
             },"tongshi-amap-test").start();
         }
         @JavascriptInterface public void speakScanResult(String text){ScanSpeech.speak(MainActivity.this,text);}
@@ -1052,14 +1074,49 @@ public class MainActivity extends Activity {
                 catch(Exception e){send("crashStatus",id,null,message(e));}
             });
         }
+        @JavascriptInterface public void getRuntimeLogs(String category,int limit,String id){
+            worker.execute(()->{
+                try{send("runtimeLogs",id,AppLogger.queryJson(MainActivity.this,category,limit),null);}
+                catch(Exception e){send("runtimeLogs",id,null,message(e));}
+            });
+        }
+        @JavascriptInterface public void logJsError(String msg){
+            if(msg!=null&&!msg.trim().isEmpty())AppLogger.e(AppLogger.CAT_ERR,"JS: "+msg);
+        }
+        @JavascriptInterface public void copyDiagnosticSummary(String id){
+            worker.execute(()->{
+                try{
+                    String txt=CrashReporter.buildFeedbackText(MainActivity.this);
+                    send("diagnosticSummary",id,new JSONObject().put("text",txt),null);
+                }catch(Exception e){send("diagnosticSummary",id,null,message(e));}
+            });
+        }
         @JavascriptInterface public void shareFeedback(){
-            runOnUiThread(()->{
-                String text=CrashReporter.buildFeedbackText(MainActivity.this);
-                Intent share=new Intent(Intent.ACTION_SEND);share.setType("text/plain");
-                share.putExtra(Intent.EXTRA_SUBJECT,"电能表速查问题反馈");
-                share.putExtra(Intent.EXTRA_TEXT,text);
-                try{startActivity(Intent.createChooser(share,"发送问题反馈（不含用户台账）"));}
-                catch(ActivityNotFoundException e){toast("未找到可分享的应用");}
+            worker.execute(()->{
+                try{
+                    File diagFile=CrashReporter.writeDiagnosticFile(MainActivity.this);
+                    Uri uri=LocalFileProvider.uriFor("exports",diagFile.getName());
+                    runOnUiThread(()->{
+                        Intent share=new Intent(Intent.ACTION_SEND);
+                        share.setType("text/plain");
+                        share.putExtra(Intent.EXTRA_SUBJECT,"电能表速查诊断报告");
+                        share.putExtra(Intent.EXTRA_TEXT,"【电能表速查】运行与崩溃诊断报告（已脱敏，不含用户台账），请查看附件 "+diagFile.getName());
+                        share.putExtra(Intent.EXTRA_STREAM,uri);
+                        share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                        try{startActivity(Intent.createChooser(share,"分享诊断报告文件（不含台账隐私）"));}
+                        catch(ActivityNotFoundException e){toast("未找到可分享的应用");}
+                    });
+                }catch(Exception ex){
+                    AppLogger.e(AppLogger.CAT_ERR,"生成诊断报告文件失败，回退文本分享",ex);
+                    String text=CrashReporter.buildFeedbackText(MainActivity.this);
+                    runOnUiThread(()->{
+                        Intent share=new Intent(Intent.ACTION_SEND);share.setType("text/plain");
+                        share.putExtra(Intent.EXTRA_SUBJECT,"电能表速查问题反馈");
+                        share.putExtra(Intent.EXTRA_TEXT,text);
+                        try{startActivity(Intent.createChooser(share,"发送问题反馈（不含用户台账）"));}
+                        catch(ActivityNotFoundException e){toast("未找到可分享的应用");}
+                    });
+                }
             });
         }
         @JavascriptInterface public void clearCrashLogs(String id){
@@ -1151,13 +1208,18 @@ public class MainActivity extends Activity {
                             AppSettings.webDavUrl(MainActivity.this),
                             AppSettings.webDavUser(MainActivity.this),
                             AppSettings.webDavPass(MainActivity.this));
+                    AppLogger.i(AppLogger.CAT_SYNC,"WebDAV 保存并测试连通成功 files="+test.optInt("fileCount",0));
                     send("webDavSaved",id,new JSONObject().put("settings",buildNativeSettingsJson()).put("test",test),null);
-                }catch(Exception e){send("webDavSaved",id,null,message(e));}
+                }catch(Exception e){
+                    AppLogger.e(AppLogger.CAT_SYNC,"WebDAV 保存/测试失败",e);
+                    send("webDavSaved",id,null,message(e));
+                }
             });
         }
         @JavascriptInterface public void clearWebDavConfig(String id){
             runOnUiThread(()->{
                 AppSettings.clearWebDavConfig(MainActivity.this);
+                AppLogger.i(AppLogger.CAT_SYNC,"已清空 WebDAV 配置");
                 try{send("nativeSettings",id,buildNativeSettingsJson(),null);}catch(JSONException ignored){}
             });
         }
@@ -1171,6 +1233,7 @@ public class MainActivity extends Activity {
         }
         @JavascriptInterface public void syncWebDavNow(String databaseId,String id){
             networkExecutor.execute(()->{
+                long t0=SystemClock.elapsedRealtime();
                 try{
                     if(!AppSettings.isWebDavConfigured(MainActivity.this)){
                         throw new IOException("尚未配置坚果云 / WebDAV 同步信息");
@@ -1183,9 +1246,13 @@ public class MainActivity extends Activity {
                             AppSettings.webDavDeviceId(MainActivity.this));
                     AppSettings.setWebDavLastSyncAt(MainActivity.this,res.optLong("syncedAt",System.currentTimeMillis()));
                     AppSettings.setWebDavPendingUpload(MainActivity.this,false);
+                    AppLogger.i(AppLogger.CAT_SYNC,"手动 WebDAV 同步完成 peers="+res.optInt("peerFiles",0)+" loc+="+res.optInt("locationsMerged",0)+" note+="+res.optInt("notesMerged",0)+" ms="+(SystemClock.elapsedRealtime()-t0));
                     res.put("settings",buildNativeSettingsJson());
                     send("webDavSynced",id,res,null);
-                }catch(Exception e){send("webDavSynced",id,null,message(e));}
+                }catch(Exception e){
+                    AppLogger.e(AppLogger.CAT_SYNC,"手动 WebDAV 同步失败 ms="+(SystemClock.elapsedRealtime()-t0),e);
+                    send("webDavSynced",id,null,message(e));
+                }
             });
         }
         @JavascriptInterface public void scanWebDavConfigQr(){
@@ -1676,6 +1743,7 @@ public class MainActivity extends Activity {
                     if(single!=null&&!single.trim().isEmpty())arr.put(single.trim());
                 }
                 if(arr.length()>0){
+                    AppLogger.i(AppLogger.CAT_SCAN,"建档扫码返回 count="+arr.length());
                     try{
                         send("surveyScanResult","",new JSONObject().put("barcodes",arr).put("ctx",ctx),null);
                     }catch(JSONException ignored){}
@@ -1822,6 +1890,7 @@ public class MainActivity extends Activity {
             if(batch!=null&&!batch.isEmpty()){
                 pendingBatchBarcodes=batch;
                 pendingBatchFromPhoto=data.getBooleanExtra("from_photo",false);
+                AppLogger.i(AppLogger.CAT_SCAN,"连扫返回 count="+batch.size()+" fromPhoto="+pendingBatchFromPhoto);
                 if(web!=null)web.evaluateJavascript("window.onScanAvailable && window.onScanAvailable()",null);
                 return;
             }
@@ -1829,9 +1898,11 @@ public class MainActivity extends Activity {
             if(code!=null&&!code.trim().isEmpty()){
                 String trimmed=code.trim();
                 if(WebDavSync.isBundleQr(trimmed)){
+                    AppLogger.i(AppLogger.CAT_SYNC,"扫到班组全量分享二维码");
                     promptBundlePasswordAndImport(trimmed);
                     return;
                 }
+                AppLogger.i(AppLogger.CAT_SCAN,"单扫返回 code="+AppLogger.mask(trimmed)+" fromPhoto="+data.getBooleanExtra("from_photo",false));
                 if(WebDavSync.isConfigQr(trimmed)){
                     handleScannedWebDavConfig(trimmed);
                     return;
@@ -2322,46 +2393,71 @@ public class MainActivity extends Activity {
         },"tongshi-dav-qr").start();
     }
     private void requestAutoScanLocation(String locKey,String account,String asset,String label,String callbackId){
-        if(!AppSettings.isAutoScanGps(this)){
-            try{send("autoGpsRecorded",callbackId,new JSONObject().put("skipped",true),null);}catch(JSONException ignored){}
-            return;
-        }
         final String effKey=(locKey!=null&&!locKey.trim().isEmpty())?locKey.trim():
                 (!DataStore.acctLocKey(account).isEmpty()?DataStore.acctLocKey(account):DataStore.meterLocKey(asset));
+        final String masked=AppLogger.mask(effKey);
+        if(!AppSettings.isAutoScanGps(this)){
+            AppLogger.i(AppLogger.CAT_GPS,"扫码自动定位跳过(开关关闭) key="+masked);
+            try{send("autoGpsRecorded",callbackId,new JSONObject().put("skipped",true).put("reasonCode","switch_off"),null);}catch(JSONException ignored){}
+            return;
+        }
         if(effKey.isEmpty()){
-            try{send("autoGpsRecorded",callbackId,new JSONObject().put("skipped",true),null);}catch(JSONException ignored){}
+            AppLogger.w(AppLogger.CAT_GPS,"扫码自动定位跳过(无有效表箱/资产键)");
+            try{send("autoGpsRecorded",callbackId,new JSONObject().put("skipped",true).put("reasonCode","empty_key"),null);}catch(JSONException ignored){}
             return;
         }
         if(!cn.tongshi.lookup.core.location.GnssPrecisionEngine.hasFinePermission(this)){
-            try{send("autoGpsRecorded",callbackId,new JSONObject().put("skipped",true).put("reason","coarse_or_no_permission"),null);}catch(JSONException ignored){}
+            boolean coarse=cn.tongshi.lookup.core.location.GnssPrecisionEngine.isCoarseOnly(this);
+            String code=coarse?"coarse_only":"no_permission";
+            String reason=coarse?"当前仅授予模糊位置权限，请在系统权限开启确切位置":"未授予位置权限";
+            AppLogger.w(AppLogger.CAT_GPS,"扫码自动定位跳过 key="+masked+" code="+code);
+            try{send("autoGpsRecorded",callbackId,new JSONObject().put("skipped",true).put("reasonCode",code).put("reason",reason),null);}catch(JSONException ignored){}
             return;
         }
+        AppLogger.i(AppLogger.CAT_GPS,"扫码触发自动定位 key="+masked+" webDav="+AppSettings.isWebDavConfigured(this));
         cn.tongshi.lookup.core.location.GnssPrecisionEngine.getInstance(this)
-                .getWarmOrSingleGpsFix(5000L,35f,new cn.tongshi.lookup.core.location.GnssPrecisionEngine.FixCallback(){
-                    @Override public void onFix(cn.tongshi.lookup.core.location.GnssPrecisionEngine.ConvergedFix fix){
-                        saveAutoLocationAsync(effKey,account,asset,fix.lat,fix.lng,fix.accuracy,label,callbackId);
+                .acquireAutoScanFix(8000L,45f,65f,new cn.tongshi.lookup.core.location.GnssPrecisionEngine.AutoScanCallback(){
+                    @Override public void onFix(double lat,double lng,double accuracy,String source,long elapsedMs,boolean isUpgrade){
+                        saveAutoLocationAsync(effKey,account,asset,lat,lng,accuracy,label,source,elapsedMs,isUpgrade,callbackId);
                     }
-                    @Override public void onFail(String reason){
-                        try{send("autoGpsRecorded",callbackId,new JSONObject().put("skipped",true).put("reason",reason),null);}catch(JSONException ignored){}
+                    @Override public void onFail(String code,String reason,long elapsedMs){
+                        AppLogger.w(AppLogger.CAT_GPS,"扫码自动定位未落点 key="+masked+" code="+code+" ms="+elapsedMs+" reason="+reason);
+                        try{send("autoGpsRecorded",callbackId,new JSONObject().put("skipped",true).put("reasonCode",code).put("reason",reason),null);}catch(JSONException ignored){}
                     }
                 });
     }
-    private void saveAutoLocationAsync(String locKey,String account,String asset,double wLat,double wLng,double acc,String label,String id){
+    private void saveAutoLocationAsync(String locKey,String account,String asset,double wLat,double wLng,double acc,String label,String source,long elapsedMs,boolean isUpgrade,String id){
         final String key=AppSettings.amapWebKey(this);
+        final String srcTag="network".equalsIgnoreCase(source)?"auto_net":"auto";
+        final String masked=AppLogger.mask(locKey);
         new Thread(()->{
             String finalLabel=label==null?"":label.trim();
+            boolean hasGeo=false;
             if(AmapService.isValidKeyFormat(key)){
                 try{
                     double[] gcj=CoordTransform.wgs84ToGcj02(wLat,wLng);
                     String geo=AmapService.reverseGeocode(key,gcj[0],gcj[1]);
-                    if(!geo.isEmpty())finalLabel=geo;
-                }catch(Exception ignored){}
+                    if(!geo.isEmpty()){finalLabel=geo;hasGeo=true;}
+                }catch(Exception e){
+                    AppLogger.w(AppLogger.CAT_SYNC,"高德逆地理失败："+message(e));
+                }
             }
             final String resolvedLabel=finalLabel;
+            final boolean geoOk=hasGeo;
             final String author=AppSettings.webDavAuthor(MainActivity.this);
             task("autoGpsRecorded",id,()->{
-                JSONObject res=store.saveAutoScanLocation(locKey,account,asset,wLat,wLng,acc,resolvedLabel,author);
-                if(res.optBoolean("saved",false))runOnUiThread(()->triggerBackgroundWebDavSync(true,true));
+                JSONObject res=store.saveAutoScanLocation(locKey,account,asset,wLat,wLng,acc,resolvedLabel,author,srcTag);
+                res.put("locKey",locKey).put("source",source).put("isUpgrade",isUpgrade);
+                boolean saved=res.optBoolean("saved",false);
+                if(saved){
+                    AppLogger.i(AppLogger.CAT_GPS,"扫码自动定位"+(isUpgrade?"静默升精":"已保存")
+                            +" key="+masked+" src="+source+" acc=±"+Math.round(acc)+"m ms="+elapsedMs
+                            +(res.optBoolean("addedAlt",false)?" alt=true":"")+(geoOk?" geo=amap":""));
+                    runOnUiThread(()->triggerBackgroundWebDavSync(true,true));
+                }else{
+                    AppLogger.i(AppLogger.CAT_GPS,"扫码自动定位未覆盖 key="+masked+" src="+source
+                            +" acc=±"+Math.round(acc)+"m reason="+res.optString("reason","unchanged"));
+                }
                 return res;
             });
         },"tongshi-auto-gps").start();

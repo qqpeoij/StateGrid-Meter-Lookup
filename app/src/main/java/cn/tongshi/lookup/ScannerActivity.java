@@ -708,7 +708,7 @@ public final class ScannerActivity extends Activity implements SurfaceHolder.Cal
         resumed = false;
         if (gnssWarmupHeld) {
             gnssWarmupHeld = false;
-            try { cn.tongshi.lookup.core.location.GnssPrecisionEngine.getInstance(this).stopWarmup(); } catch (Throwable ignored) {}
+            try { cn.tongshi.lookup.core.location.GnssPrecisionEngine.getInstance(this).stopWarmupDelayed(6_000L); } catch (Throwable ignored) {}
         }
         closeCamera();
         // Never deliver a decoded image into another app or after the user leaves this screen.

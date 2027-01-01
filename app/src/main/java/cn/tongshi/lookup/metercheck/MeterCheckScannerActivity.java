@@ -743,7 +743,7 @@ public final class MeterCheckScannerActivity extends Activity implements Texture
         ui.removeCallbacks(hideJumpPillRunnable);
         if (gnssWarmupHeld) {
             gnssWarmupHeld = false;
-            try { cn.tongshi.lookup.core.location.GnssPrecisionEngine.getInstance(this).stopWarmup(); } catch (Throwable ignored) {}
+            try { cn.tongshi.lookup.core.location.GnssPrecisionEngine.getInstance(this).stopWarmupDelayed(6_000L); } catch (Throwable ignored) {}
         }
         releaseCamera();
         super.onPause();
@@ -755,7 +755,7 @@ public final class MeterCheckScannerActivity extends Activity implements Texture
         ui.removeCallbacks(hideJumpPillRunnable);
         if (gnssWarmupHeld) {
             gnssWarmupHeld = false;
-            try { cn.tongshi.lookup.core.location.GnssPrecisionEngine.getInstance(this).stopWarmup(); } catch (Throwable ignored) {}
+            try { cn.tongshi.lookup.core.location.GnssPrecisionEngine.getInstance(this).stopWarmupDelayed(6_000L); } catch (Throwable ignored) {}
         }
         releaseCamera();
         decoderExec.shutdownNow();
@@ -1164,6 +1164,7 @@ public final class MeterCheckScannerActivity extends Activity implements Texture
     /** Saves GPS straight into 电能表速查's shared `box_locations` table + triggers background Nutstore sync! */
     private void recordAutoGpsToLookupAsync(final String asset, final String rawBoxAsset) {
         if (!cn.tongshi.lookup.core.location.GnssPrecisionEngine.hasFinePermission(this)) {
+            cn.tongshi.lookup.AppLogger.w(cn.tongshi.lookup.AppLogger.CAT_GPS, "核表自动定位跳过：未授予确切位置权限");
             return;
         }
         final cn.tongshi.lookup.DataStore ds = cn.tongshi.lookup.MainActivity.getActiveDataStore();
@@ -1175,19 +1176,25 @@ public final class MeterCheckScannerActivity extends Activity implements Texture
         if (!gpsAttemptedKeys.add(locKey)) return;
 
         cn.tongshi.lookup.core.location.GnssPrecisionEngine.getInstance(this)
-                .getWarmOrSingleGpsFix(5000L, 35f, new cn.tongshi.lookup.core.location.GnssPrecisionEngine.FixCallback() {
-                    @Override public void onFix(cn.tongshi.lookup.core.location.GnssPrecisionEngine.ConvergedFix fix) {
-                        persistAutoGps(ds, asset, boxKey, locKey, fix.lat, fix.lng, fix.accuracy);
+                .acquireAutoScanFix(8000L, 45f, 65f, new cn.tongshi.lookup.core.location.GnssPrecisionEngine.AutoScanCallback() {
+                    @Override public void onFix(double lat, double lng, double accuracy, String source, long elapsedMs, boolean isUpgrade) {
+                        persistAutoGps(ds, asset, boxKey, locKey, lat, lng, accuracy, source, elapsedMs, isUpgrade);
                     }
-                    @Override public void onFail(String reason) {}
+                    @Override public void onFail(String code, String reason, long elapsedMs) {
+                        cn.tongshi.lookup.AppLogger.w(cn.tongshi.lookup.AppLogger.CAT_GPS,
+                                "核表自动定位失败 key=" + cn.tongshi.lookup.AppLogger.mask(locKey)
+                                        + " code=" + code + " ms=" + elapsedMs + " reason=" + reason);
+                    }
                 });
     }
 
     private void persistAutoGps(final cn.tongshi.lookup.DataStore ds, final String asset,
                                 final String boxKey, final String locKey,
-                                final double lat, final double lng, final double acc) {
+                                final double lat, final double lng, final double acc,
+                                final String source, final long elapsedMs, final boolean isUpgrade) {
         final String amapKey = cn.tongshi.lookup.AppSettings.amapWebKey(this);
         final String author = cn.tongshi.lookup.AppSettings.webDavAuthor(this);
+        final String srcTag = "network".equalsIgnoreCase(source) ? "auto_net" : "auto";
         photoExec.execute(() -> {
             String label = districtName;
             if (cn.tongshi.lookup.AmapService.isValidKeyFormat(amapKey)) {
@@ -1198,10 +1205,17 @@ public final class MeterCheckScannerActivity extends Activity implements Texture
                 } catch (Throwable ignored) {}
             }
             try {
-                ds.saveAutoScanLocation(locKey, lat, lng, acc, label, author);
+                org.json.JSONObject res = ds.saveAutoScanLocation(locKey, "", asset, lat, lng, acc, label, author, srcTag);
                 ds.recordScanFootprint(asset, boxKey, author);
+                boolean saved = res != null && res.optBoolean("saved", false);
+                cn.tongshi.lookup.AppLogger.i(cn.tongshi.lookup.AppLogger.CAT_GPS,
+                        "核表自动定位" + (saved ? (isUpgrade ? "升精" : "已保存") : ("跳过(" + (res != null ? res.optString("reason", "unchanged") : "-") + ")"))
+                                + " key=" + cn.tongshi.lookup.AppLogger.mask(locKey)
+                                + " src=" + source + " acc=±" + Math.round(acc) + "m ms=" + elapsedMs);
                 cn.tongshi.lookup.MainActivity.triggerTeamSyncIfActive();
-            } catch (Throwable ignored) {}
+            } catch (Throwable e) {
+                cn.tongshi.lookup.AppLogger.e(cn.tongshi.lookup.AppLogger.CAT_GPS, "核表保存定位异常", e);
+            }
         });
     }
 

@@ -65,6 +65,11 @@ public final class GnssPrecisionEngine {
         void onFail(String reason);
     }
 
+    public interface AutoScanCallback {
+        void onFix(double lat, double lng, double accuracy, String source, long elapsedMs, boolean isUpgrade);
+        void onFail(String code, String reason, long elapsedMs);
+    }
+
     public interface FastHybridCallback {
         void onFastFix(double lat, double lng, double accuracy, String source, boolean alreadyPrecise);
         void onSilentUpgrade(double lat, double lng, double accuracy, int sampleCount, int usedSats, int beidouSats);
@@ -325,6 +330,15 @@ public final class GnssPrecisionEngine {
             warmListener = null;
             unregisterGnssCallbackIfIdle();
         });
+    }
+
+    /** Delays stopping GNSS warmup so quick scan-to-main transitions keep hot satellite frames alive. */
+    public void stopWarmupDelayed(long delayMs) {
+        if (delayMs <= 0L) {
+            stopWarmup();
+            return;
+        }
+        main.postDelayed(this::stopWarmup, delayMs);
     }
 
     @SuppressWarnings("MissingPermission")
@@ -647,6 +661,191 @@ public final class GnssPrecisionEngine {
         }
         upgradeGpsListener = null;
         unregisterGnssCallbackIfIdle();
+    }
+
+    /**
+     * Upgraded auto-GPS acquisition for live scanning:
+     * 1. Instant warm GNSS buffer hit (<= 10s old, <= maxGpsAcc)
+     * 2. Active GNSS race (up to gpsTimeoutMs, default 8s) with 2.5s satellite head-start
+     * 3. Hybrid/Network fallback (<= maxHybridAcc, e.g. 65m) after 2.5s if pure satellite hasn't locked indoors/hallways
+     * 4. Short silent GNSS upgrade tail (up to 12s, drift-guarded) so a satellite fix upgrades a network fallback cleanly.
+     */
+    @SuppressWarnings("MissingPermission")
+    public void acquireAutoScanFix(final long gpsTimeoutMs, final float maxGpsAcc, final float maxHybridAcc, final AutoScanCallback cb) {
+        final long t0 = SystemClock.elapsedRealtime();
+        main.post(() -> {
+            if (!hasFinePermission(appContext)) {
+                boolean coarse = isCoarseOnly(appContext);
+                cb.onFail(coarse ? "coarse_only" : "no_permission",
+                        coarse ? "当前仅授予模糊位置权限，请开启确切位置" : "未授予位置权限",
+                        SystemClock.elapsedRealtime() - t0);
+                return;
+            }
+            if (lm == null) {
+                cb.onFail("gps_disabled", "设备不支持定位服务", SystemClock.elapsedRealtime() - t0);
+                return;
+            }
+            final boolean gpsEnabled = lm.isProviderEnabled(LocationManager.GPS_PROVIDER);
+            final boolean netEnabled = lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER);
+            if (!gpsEnabled && !netEnabled) {
+                cb.onFail("gps_disabled", "请先开启手机定位（GPS）服务", SystemClock.elapsedRealtime() - t0);
+                return;
+            }
+
+            // 1. Instant warm satellite cache
+            ConvergedFix warm = getBestWarmFix(10_000L);
+            if (warm != null && warm.accuracy <= maxGpsAcc) {
+                cb.onFix(warm.lat, warm.lng, warm.accuracy, "gnss", SystemClock.elapsedRealtime() - t0, false);
+                return;
+            }
+
+            final boolean[] delivered = {false};
+            final boolean[] upgraded = {false};
+            final boolean[] finished = {false};
+            final double[] anchor = {0.0, 0.0, 999.0}; // lat, lng, bestAcc
+            final Location[] bestNet = {null};
+            final List<FixSample> gpsSamples = new ArrayList<>();
+
+            // Check fresh Fused/Network cache immediately as a standby candidate (released only after 2.5s GPS head-start)
+            Location cachedHybrid = findFreshHybridCache();
+            if (cachedHybrid != null && cachedHybrid.getAccuracy() <= maxHybridAcc) {
+                bestNet[0] = cachedHybrid;
+            }
+
+            final LocationListener[] gpsRef = {null};
+            final LocationListener[] netRef = {null};
+            final Runnable[] cleanupRef = {null};
+
+            cleanupRef[0] = () -> {
+                if (finished[0]) return;
+                finished[0] = true;
+                if (gpsRef[0] != null) {
+                    try { lm.removeUpdates(gpsRef[0]); } catch (Throwable ignored) {}
+                    gpsRef[0] = null;
+                }
+                if (netRef[0] != null) {
+                    try { lm.removeUpdates(netRef[0]); } catch (Throwable ignored) {}
+                    netRef[0] = null;
+                }
+            };
+
+            if (gpsEnabled) {
+                gpsRef[0] = new LocationListener() {
+                    @Override public void onLocationChanged(Location loc) {
+                        if (finished[0] || !isValidSatelliteLocation(loc)) return;
+                        pushWarmSample(loc);
+                        if (loc.getAccuracy() > maxGpsAcc) return;
+                        gpsSamples.add(new FixSample(loc.getLatitude(), loc.getLongitude(), loc.getAccuracy(), SystemClock.elapsedRealtime()));
+                        ConvergedFix best = computeWeightedFix(gpsSamples, usedSats, beidouUsedSats);
+                        if (best == null) return;
+                        if (!delivered[0]) {
+                            delivered[0] = true;
+                            anchor[0] = best.lat; anchor[1] = best.lng; anchor[2] = best.accuracy;
+                            if (netRef[0] != null) {
+                                try { lm.removeUpdates(netRef[0]); } catch (Throwable ignored) {}
+                                netRef[0] = null;
+                            }
+                            cb.onFix(best.lat, best.lng, best.accuracy, "gnss", SystemClock.elapsedRealtime() - t0, false);
+                            if (best.accuracy <= 10.0) {
+                                cleanupRef[0].run();
+                            }
+                        } else if (!upgraded[0]) {
+                            // Drift guard + real precision improvement for silent upgrade
+                            double maxDrift = Math.max(60.0, anchor[2] * 1.8);
+                            double drift = CoordTransform.haversineMeters(anchor[0], anchor[1], best.lat, best.lng);
+                            if (drift > maxDrift) {
+                                cleanupRef[0].run();
+                                return;
+                            }
+                            if (best.accuracy <= Math.min(35.0, anchor[2] - 2.0)) {
+                                upgraded[0] = true;
+                                anchor[2] = best.accuracy;
+                                cb.onFix(best.lat, best.lng, best.accuracy, "gnss", SystemClock.elapsedRealtime() - t0, true);
+                                cleanupRef[0].run();
+                            }
+                        }
+                    }
+                    @Override public void onStatusChanged(String p, int s, Bundle e) {}
+                    @Override public void onProviderEnabled(String p) {}
+                    @Override public void onProviderDisabled(String p) {}
+                };
+                try {
+                    lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 400L, 0f, gpsRef[0], Looper.getMainLooper());
+                } catch (Throwable ignored) {
+                    gpsRef[0] = null;
+                }
+            }
+
+            if (netEnabled) {
+                netRef[0] = new LocationListener() {
+                    @Override public void onLocationChanged(Location loc) {
+                        if (finished[0] || delivered[0] || !isValidHybridLocation(loc)) return;
+                        if (loc.getAccuracy() > maxHybridAcc) return;
+                        if (bestNet[0] == null || loc.getAccuracy() < bestNet[0].getAccuracy()) {
+                            bestNet[0] = loc;
+                        }
+                    }
+                    @Override public void onStatusChanged(String p, int s, Bundle e) {}
+                    @Override public void onProviderEnabled(String p) {}
+                    @Override public void onProviderDisabled(String p) {}
+                };
+                try {
+                    lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 500L, 0f, netRef[0], Looper.getMainLooper());
+                } catch (Throwable ignored) {
+                    netRef[0] = null;
+                }
+            }
+
+            // At 2.5s: if pure GPS hasn't locked yet, release hybrid/network fallback (if available) and keep GPS tail running
+            final long headStartMs = Math.min(2500L, Math.max(1200L, gpsTimeoutMs / 3));
+            main.postDelayed(() -> {
+                if (finished[0] || delivered[0]) return;
+                Location net = bestNet[0];
+                if (net == null) {
+                    Location fb = findFallbackNetworkCache(120_000L);
+                    if (fb != null && fb.getAccuracy() <= maxHybridAcc) net = fb;
+                }
+                if (net != null) {
+                    delivered[0] = true;
+                    anchor[0] = net.getLatitude(); anchor[1] = net.getLongitude(); anchor[2] = net.getAccuracy();
+                    if (netRef[0] != null) {
+                        try { lm.removeUpdates(netRef[0]); } catch (Throwable ignored) {}
+                        netRef[0] = null;
+                    }
+                    cb.onFix(net.getLatitude(), net.getLongitude(), net.getAccuracy(), "network",
+                            SystemClock.elapsedRealtime() - t0, false);
+                    if (gpsRef[0] == null) {
+                        cleanupRef[0].run();
+                    } else {
+                        // Keep silent satellite upgrade tail for up to 12s after hybrid delivery
+                        main.postDelayed(() -> cleanupRef[0].run(), 12_000L);
+                    }
+                }
+            }, headStartMs);
+
+            // Hard timeout for initial delivery (gpsTimeoutMs, e.g., 8s)
+            main.postDelayed(() -> {
+                if (finished[0]) return;
+                if (!delivered[0]) {
+                    ConvergedFix warmLate = gpsSamples.isEmpty() ? getBestWarmFix(12_000L) : computeWeightedFix(gpsSamples, usedSats, beidouUsedSats);
+                    if (warmLate != null && warmLate.accuracy <= maxGpsAcc) {
+                        delivered[0] = true;
+                        cb.onFix(warmLate.lat, warmLate.lng, warmLate.accuracy, "gnss",
+                                SystemClock.elapsedRealtime() - t0, false);
+                    } else if (bestNet[0] != null && bestNet[0].getAccuracy() <= maxHybridAcc) {
+                        delivered[0] = true;
+                        cb.onFix(bestNet[0].getLatitude(), bestNet[0].getLongitude(), bestNet[0].getAccuracy(), "network",
+                                SystemClock.elapsedRealtime() - t0, false);
+                    } else {
+                        cleanupRef[0].run();
+                        cb.onFail("timeout", "卫星与网络定位超时（信号较弱）", SystemClock.elapsedRealtime() - t0);
+                        return;
+                    }
+                }
+                // If already delivered via gnss and still listening for optional upgrade, cap tail cleanly
+                main.postDelayed(() -> cleanupRef[0].run(), 6_000L);
+            }, gpsTimeoutMs);
+        });
     }
 
     /** Fast auto-GPS fix for live scanning: uses warm converged GPS buffer, otherwise waits briefly for GPS_PROVIDER. */

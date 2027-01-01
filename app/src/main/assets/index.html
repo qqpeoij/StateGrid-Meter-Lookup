@@ -496,17 +496,19 @@
           <button id="open-pgyer-page" type="button" class="setting-action-btn">蒲公英下载页</button>
         </div>
         <div id="update-check-status" class="sound-test-status hidden" role="status"></div>
-        <div class="setting-row" id="sr-crash"><span><strong>问题反馈与崩溃日志</strong><small id="crash-status-note">正在读取本地日志状态…</small></span></div>
+        <div class="setting-row" id="sr-crash"><span><strong>运行日志与问题反馈</strong><small id="crash-status-note">正在读取本地日志状态…</small></span></div>
         <div class="setting-inline-actions">
-          <button id="share-feedback" type="button" class="setting-action-btn">一键分享反馈</button>
-          <button id="clear-crash-logs" type="button" class="setting-action-btn">清空崩溃日志</button>
+          <button id="share-feedback" type="button" class="setting-action-btn primary-solid">分享诊断报告(文件)</button>
+          <button id="view-runtime-logs" type="button" class="setting-action-btn">查看运行日志</button>
+          <button id="copy-feedback-summary" type="button" class="setting-action-btn">复制摘要</button>
+          <button id="clear-crash-logs" type="button" class="setting-action-btn">清空日志</button>
         </div>
         <div class="setting-row" id="sr-clear-cache"><span><strong>导入临时解析缓存</strong><small>清理大文件解析残余，绝不影响数据库和备注</small></span><button id="setting-clear-cache" type="button" class="setting-action-btn">清理缓存</button></div>
         <div class="setting-row" id="sr-reset"><span><strong>恢复默认外观与扫码设置</strong><small>仅重置皮肤、字体、深色、提示音、震动等选项（不删数据）</small></span><button id="setting-reset-defaults" type="button" class="setting-action-btn danger">恢复默认</button></div>
         <div class="setting-row" id="sr-onboarding"><span><strong>重新查看新手引导</strong><small>3 屏快速了解模板导入、扫码导航与数据隐私</small></span><button id="open-onboarding" type="button" class="setting-action-btn">查看引导</button></div>
       </section>
       <div class="privacy" id="settings-privacy-card"><svg aria-hidden="true"><use href="#i-shield"/></svg><div><strong>核心台账保存在本机 · 云服务按需开启</strong><br>用户台账、历史查询与现场照片保存在本机；仅在您主动配置坚果云 WebDAV、高德地图 Key、百度云 OCR 识图或检查版本更新时发起对应网络请求。</div></div>
-      <button id="open-licenses" class="license-button">开源许可</button><div class="app-version">电能表速查 · 5.1.0</div>
+      <button id="open-licenses" class="license-button">开源许可</button><div class="app-version">电能表速查 · 5.1.1</div>
     </div>
   </main>
   <main id="view-survey" class="view hidden" aria-label="新台区表箱建档">
@@ -664,6 +666,26 @@
       </div>
       <p class="net-modal-foot">核心台账与查表记录始终保存在本机，以上联网增强服务均可按需开启或随时停用。</p>
       <div class="modal-actions"><button id="net-status-close" type="button" class="confirm">关闭</button></div>
+    </div>
+  </div>
+  <div id="runtime-logs-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="rt-logs-title">
+    <div class="modal diff-modal-card rt-logs-modal-card">
+      <h3 id="rt-logs-title">近期运行诊断日志</h3>
+      <p id="rt-logs-meta" class="rt-logs-meta">正在读取本地运行日志（源头脱敏，不含台账隐私与精确经纬度）…</p>
+      <div id="rt-logs-tabs" class="rt-logs-tabs" role="tablist" aria-label="日志分类筛选">
+        <button type="button" class="rt-log-tab active" data-rt-cat="ALL">全部</button>
+        <button type="button" class="rt-log-tab" data-rt-cat="GPS">定位</button>
+        <button type="button" class="rt-log-tab" data-rt-cat="SCAN">扫码</button>
+        <button type="button" class="rt-log-tab" data-rt-cat="SYNC">同步</button>
+        <button type="button" class="rt-log-tab" data-rt-cat="ERR">异常</button>
+        <button type="button" class="rt-log-tab" data-rt-cat="SYS">系统</button>
+      </div>
+      <div id="rt-logs-list" class="rt-logs-list" role="log" aria-live="polite"></div>
+      <div class="modal-actions">
+        <button id="rt-logs-refresh" type="button">刷新</button>
+        <button id="rt-logs-share" type="button">分享报告</button>
+        <button id="rt-logs-close" type="button" class="confirm">关闭</button>
+      </div>
     </div>
   </div>
   <div id="tasks-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="tasks-title">

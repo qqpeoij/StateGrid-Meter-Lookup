@@ -3118,23 +3118,51 @@ public final class DataStore {
     public synchronized JSONObject saveAutoScanLocation(String locKey, String account, String asset,
                                                         double lat, double lng, double accuracy, String label, String author)
             throws JSONException {
+        return saveAutoScanLocation(locKey, account, asset, lat, lng, accuracy, label, author, "auto");
+    }
+
+    public synchronized JSONObject saveAutoScanLocation(String locKey, String account, String asset,
+                                                        double lat, double lng, double accuracy, String label, String author, String sourceTag)
+            throws JSONException {
         requireReady();
         String key = locKey == null ? "" : locKey.trim();
         if (key.isEmpty()) key = !acctLocKey(account).isEmpty() ? acctLocKey(account) : meterLocKey(asset);
         if (key.isEmpty()) return new JSONObject().put("saved", false);
+        String effSrc = "auto_net".equalsIgnoreCase(sourceTag) ? "auto_net" : "auto";
+        boolean isNetFallback = "auto_net".equals(effSrc);
         JSONArray all = listBoxLocationsForKey(key);
         long now = System.currentTimeMillis();
         String accKey = acctLocKey(account);
         if (all.length() == 0) {
-            JSONObject saved = saveBoxLocation(key, lat, lng, accuracy, label, author, "auto");
+            JSONObject saved = saveBoxLocation(key, lat, lng, accuracy, label, author, effSrc);
             if (!accKey.isEmpty() && !accKey.equalsIgnoreCase(key)) {
                 JSONObject existingAcc = getBoxLocation(accKey);
                 if (existingAcc == null || (!isManualCalibrated(existingAcc.optString("source", ""), existingAcc.optDouble("accuracy", 0))
+                        && (!isNetFallback || "auto_net".equalsIgnoreCase(existingAcc.optString("source", "")))
                         && (existingAcc.optDouble("accuracy", 0) <= 0 || accuracy <= existingAcc.optDouble("accuracy", 0) + 1.5))) {
-                    saveBoxLocation(accKey, lat, lng, accuracy, label, author, "auto");
+                    saveBoxLocation(accKey, lat, lng, accuracy, label, author, effSrc);
                 }
             }
             return new JSONObject().put("saved", true).put("addedAlt", false).put("location", saved);
+        }
+
+        // Strict guard: hybrid/network fallback only fills blank boxes (or improves an existing auto_net point within 100m),
+        // NEVER overwrites satellite/manual pins or creates noisy >100m #alt points!
+        if (isNetFallback) {
+            for (int i = 0; i < all.length(); i++) {
+                JSONObject ex = all.getJSONObject(i);
+                String exSrc = ex.optString("source", "");
+                double exAcc = ex.optDouble("accuracy", 0);
+                double exLat = ex.optDouble("lat", Double.NaN);
+                double exLng = ex.optDouble("lng", Double.NaN);
+                if (Double.isNaN(exLat) || Double.isNaN(exLng)) continue;
+                double distM = CoordTransform.haversineMeters(exLat, exLng, lat, lng);
+                if (distM <= 100.0 && "auto_net".equalsIgnoreCase(exSrc) && exAcc > accuracy + 3.0) {
+                    JSONObject saved = saveBoxLocation(ex.getString("boxAsset"), lat, lng, accuracy, label, author, effSrc);
+                    return new JSONObject().put("saved", true).put("addedAlt", false).put("location", saved);
+                }
+            }
+            return new JSONObject().put("saved", false).put("reason", "existing_higher_trust").put("location", all.getJSONObject(0));
         }
 
         // Check if within 100m of any existing saved spot (anti-degradation lock)
@@ -3151,19 +3179,20 @@ public final class DataStore {
                 if (isManualCalibrated(exSrc, exAcc)) {
                     return new JSONObject().put("saved", false).put("reason", "manual_protected").put("location", ex);
                 }
-                // Never degrade a noticeably better fix (e.g., ±3m overwritten by ±15m)
-                if (exAcc > 0 && accuracy > 0 && exAcc + 1.5 < accuracy) {
+                // Satellite fix always upgrades a previous auto_net fallback; otherwise enforce anti-degradation lock
+                boolean prevWasNet = "auto_net".equalsIgnoreCase(exSrc) || "network".equalsIgnoreCase(exSrc);
+                if (!prevWasNet && exAcc > 0 && accuracy > 0 && exAcc + 1.5 < accuracy) {
                     return new JSONObject().put("saved", false).put("reason", "worse_accuracy").put("location", ex);
                 }
                 long age = now - ex.optLong("updatedAt", 0L);
-                if (age < 5L * 60L * 1000L && exAcc > 0 && accuracy > 0 && exAcc <= accuracy) {
-                    return new JSONObject().put("saved", false).put("location", ex);
+                if (!prevWasNet && age < 5L * 60L * 1000L && exAcc > 0 && accuracy > 0 && exAcc <= accuracy) {
+                    return new JSONObject().put("saved", false).put("reason", "recent_fresh").put("location", ex);
                 }
-                JSONObject saved = saveBoxLocation(ex.getString("boxAsset"), lat, lng, accuracy, label, author, "auto");
+                JSONObject saved = saveBoxLocation(ex.getString("boxAsset"), lat, lng, accuracy, label, author, effSrc);
                 if (!accKey.isEmpty() && !accKey.equalsIgnoreCase(ex.getString("boxAsset"))) {
                     JSONObject ea = getBoxLocation(accKey);
                     if (ea == null || !isManualCalibrated(ea.optString("source", ""), ea.optDouble("accuracy", 0))) {
-                        saveBoxLocation(accKey, lat, lng, accuracy, label, author, "auto");
+                        saveBoxLocation(accKey, lat, lng, accuracy, label, author, effSrc);
                     }
                 }
                 return new JSONObject().put("saved", true).put("addedAlt", false).put("location", saved);

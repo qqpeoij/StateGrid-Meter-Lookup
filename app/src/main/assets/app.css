@@ -290,6 +290,83 @@ svg {
   color: #FFFFFF;
 }
 
+/* Runtime Diagnostic Log Viewer Modal */
+.modal.rt-logs-modal-card { text-align: left; max-width: 480px; }
+.modal.rt-logs-modal-card h3 { text-align: center; }
+.rt-logs-meta {
+  font-size: calc(11.5px * var(--ts-font-scale)) !important;
+  color: var(--ts-muted) !important;
+  text-align: center;
+  margin: 0 0 10px !important;
+}
+.rt-logs-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-bottom: 10px;
+}
+.rt-log-tab {
+  min-height: 30px;
+  padding: 4px 10px;
+  border-radius: var(--ts-radius-xs);
+  border: var(--ts-border-w) solid var(--ts-line);
+  background: var(--ts-surface-tint);
+  color: var(--ts-sub);
+  font-size: calc(11.5px * var(--ts-font-scale));
+  font-weight: 700;
+}
+.rt-log-tab.active {
+  background: var(--ts-primary-btn);
+  border-color: var(--ts-primary-btn);
+  color: #FFFFFF;
+}
+.rt-logs-list {
+  max-height: 46vh;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 2px 1px;
+  overscroll-behavior: contain;
+}
+.rt-log-row {
+  padding: 8px 10px;
+  border-radius: var(--ts-radius-xs);
+  border: 1px solid var(--ts-line-soft);
+  background: var(--ts-surface-tint);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.rt-log-row.lvl-W { border-color: var(--ts-amber-border); background: var(--ts-amber-soft); }
+.rt-log-row.lvl-E { border-color: var(--ts-red-border); background: var(--ts-red-soft); }
+.rt-log-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  font-size: calc(10.5px * var(--ts-font-scale));
+  font-variant-numeric: tabular-nums;
+}
+.rt-log-cat {
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-weight: 750;
+  background: var(--ts-primary-soft);
+  color: var(--ts-primary);
+  border: 1px solid var(--ts-primary-border);
+}
+.rt-log-row.lvl-W .rt-log-cat { background: var(--ts-surface); color: var(--ts-amber-ink); border-color: var(--ts-amber-border); }
+.rt-log-row.lvl-E .rt-log-cat { background: var(--ts-surface); color: var(--ts-red-ink); border-color: var(--ts-red-border); }
+.rt-log-time { color: var(--ts-muted); font-weight: 600; }
+.rt-log-msg {
+  font-size: calc(12px * var(--ts-font-scale));
+  line-height: 1.45;
+  color: var(--ts-ink);
+  word-break: break-word;
+  font-variant-numeric: tabular-nums;
+}
+
 /* --- Chrome Scroll-Collapse --- */
 .chrome-collapse { overflow: hidden; flex-shrink: 0; transition: height 0.28s cubic-bezier(0.22, 1, 0.36, 1); }
 .chrome-collapse-inner { transition: transform 0.26s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.22s ease 0.03s; will-change: transform, opacity; }
